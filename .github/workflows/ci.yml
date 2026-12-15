@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in sync with rust-toolchain.toml.
+  RUST_TOOLCHAIN: "1.96.1"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build workspace
+        run: cargo build --workspace --all-targets --locked
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+  # Replay the traces of the Quint models on the real code. These tests need
+  # the Quint CLI, so `cargo test` does not run them: each one has the
+  # attribute `ignore`. This job runs each of them, in each package. Seed 1
+  # selects the fixed corpus of each test, with its coverage minima, and no
+  # random pass. The one other test with `ignore` is a manual benchmark.
+  model-replay:
+    name: Replay the model traces on the real code
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      QUINT_VERSION: "0.33.1"
+      QUINT_SEED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install the Quint CLI
+        run: npm install --global "@informalsystems/quint@${QUINT_VERSION}"
+
+      - name: Replay each model trace
+        run: >
+          cargo test --workspace --locked --lib --bins --tests --
+          --ignored --skip platform_measure_durable_control_latency

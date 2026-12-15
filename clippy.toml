@@ -1,0 +1,4 @@
+# Allow `.unwrap()` and `.expect()` in tests.
+# Workspace lints deny them in non-test code.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

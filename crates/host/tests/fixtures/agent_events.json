@@ -1,0 +1,160 @@
+[
+  {
+    "type": "agent_start"
+  },
+  {
+    "type": "run_blocked",
+    "reason": "blocked"
+  },
+  {
+    "type": "run_error",
+    "error": "failed"
+  },
+  {
+    "type": "tool_recovery_required",
+    "toolCallId": "call",
+    "toolName": "tool",
+    "reason": "lost"
+  },
+  {
+    "type": "agent_end",
+    "messages": [
+      {
+        "role": "user",
+        "content": "input",
+        "timestamp": 123
+      }
+    ]
+  },
+  {
+    "type": "turn_start"
+  },
+  {
+    "type": "turn_end",
+    "message": {
+      "role": "user",
+      "content": "input",
+      "timestamp": 123
+    },
+    "toolResults": [
+      {
+        "toolCallId": "call",
+        "toolName": "tool",
+        "content": [
+          {
+            "type": "text",
+            "text": "result"
+          }
+        ],
+        "isError": true,
+        "timestamp": 456
+      }
+    ]
+  },
+  {
+    "type": "message_start",
+    "message": {
+      "role": "user",
+      "content": "input",
+      "timestamp": 123
+    }
+  },
+  {
+    "type": "message_update",
+    "assistantMessageEvent": {
+      "type": "text_delta",
+      "contentIndex": 2,
+      "delta": "chunk"
+    }
+  },
+  {
+    "type": "message_end",
+    "message": {
+      "role": "user",
+      "content": "input",
+      "timestamp": 123
+    }
+  },
+  {
+    "type": "tool_execution_start",
+    "toolCallId": "call",
+    "toolName": "tool",
+    "args": {
+      "path": "x"
+    }
+  },
+  {
+    "type": "tool_execution_update",
+    "toolCallId": "call",
+    "toolName": "tool",
+    "args": {
+      "path": "x"
+    },
+    "partialResult": {
+      "content": [
+        {
+          "type": "text",
+          "text": "partial"
+        }
+      ],
+      "details": null,
+      "terminate": false
+    }
+  },
+  {
+    "type": "tool_execution_end",
+    "toolCallId": "call",
+    "toolName": "tool",
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "result"
+        }
+      ],
+      "details": null,
+      "terminate": false
+    },
+    "isError": true
+  },
+  {
+    "type": "tool_execution_skipped",
+    "toolCallId": "call",
+    "toolName": "tool",
+    "cause": "invalid_arguments",
+    "reason": "invalid",
+    "isError": true
+  },
+  {
+    "type": "compaction",
+    "tokensBefore": 100,
+    "tokensAfter": 40,
+    "omittedMessages": 3,
+    "truncatedItems": 2
+  },
+  {
+    "type": "compaction_failed",
+    "error": "no summary"
+  },
+  {
+    "type": "retry",
+    "attempt": 2,
+    "maxAttempts": 4,
+    "delayMs": 1000,
+    "errorMessage": "retry"
+  },
+  {
+    "type": "max_turns",
+    "maxTurns": 5
+  },
+  {
+    "type": "truncated",
+    "maxTokens": 100,
+    "hasText": true
+  },
+  {
+    "type": "truncated",
+    "maxTokens": null,
+    "hasText": false
+  }
+]

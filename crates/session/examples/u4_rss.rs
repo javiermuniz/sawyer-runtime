@@ -1,0 +1,60 @@
+//! Run one phase per process. See `../bench/u4-rss.md`.
+#![allow(clippy::unwrap_used)]
+#[path = "../tests/support/u4.rs"]
+mod u4;
+use sawyer_runtime::protocol::Id;
+use sawyer_runtime_session::{
+    owned::SessionService, read_only::read_canonical, runtime_profile::SawyerProfile,
+};
+use std::{env, fs, path::PathBuf};
+
+fn main() {
+    let args: Vec<_> = env::args().collect();
+    let [_, phase, root, archives] = args.as_slice() else {
+        panic!("expected PHASE ROOT ARCHIVES")
+    };
+    let root = PathBuf::from(root);
+    let service = SessionService::new(
+        root.clone(),
+        "folder".into(),
+        "scope".into(),
+        Default::default(),
+    );
+    let profile = SawyerProfile::new("scope".into(), Default::default());
+    let dir = root.join("folder/.runtime");
+    let source = dir.join("id-00000.session");
+    match phase.as_str() {
+        "prepare" => {
+            fs::create_dir_all(&dir).unwrap();
+            let image = u4::image(&service, &profile, archives.parse().unwrap());
+            fs::write(source, image.encode(&profile).unwrap()).unwrap();
+        }
+        "open" => {
+            let _repo = service.open_existing("id-00000", None).unwrap();
+        }
+        "fork" => {
+            let view = read_canonical(&source, "id-00000", &profile).unwrap();
+            service
+                .fork(&view, "fork", "cancel", "example:session-fork")
+                .unwrap();
+        }
+        "check" => {
+            let src = read_canonical(&source, "id-00000", &profile).unwrap();
+            let dst = read_canonical(&dir.join("fork.session"), "fork", &profile).unwrap();
+            assert!(!src.torn_tail && !dst.torn_tail);
+            let expected = sawyer_runtime_session::fork::checkpoint(
+                &src.checkpoint,
+                "fork",
+                Id("cancel".into()),
+                "example:session-fork",
+                &profile,
+            )
+            .unwrap();
+            assert!(
+                *dst.checkpoint == expected,
+                "installed checkpoint differs from the expected fork"
+            );
+        }
+        _ => panic!("unknown phase: {phase}"),
+    }
+}

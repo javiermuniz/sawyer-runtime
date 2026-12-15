@@ -1,0 +1,573 @@
+{
+  "first": {
+    "api": "",
+    "content": [
+      {
+        "arguments": {
+          "index": 0
+        },
+        "id": "call:0",
+        "name": "fixture",
+        "type": "toolCall"
+      },
+      {
+        "arguments": {
+          "index": 1
+        },
+        "id": "call:1",
+        "name": "fixture",
+        "type": "toolCall"
+      }
+    ],
+    "model": "",
+    "provider": "",
+    "stopReason": "stop",
+    "timestamp": 123,
+    "usage": {
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "cost": {
+        "cacheRead": 0.0,
+        "cacheWrite": 0.0,
+        "input": 0.0,
+        "output": 0.0,
+        "total": 0.0
+      },
+      "input": 0,
+      "output": 0,
+      "totalTokens": 0
+    }
+  },
+  "last": {
+    "api": "",
+    "content": [
+      {
+        "text": "answer",
+        "type": "text"
+      }
+    ],
+    "model": "",
+    "provider": "",
+    "stopReason": "stop",
+    "timestamp": 124,
+    "usage": {
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "cost": {
+        "cacheRead": 0.0,
+        "cacheWrite": 0.0,
+        "input": 0.0,
+        "output": 0.0,
+        "total": 0.0
+      },
+      "input": 0,
+      "output": 0,
+      "totalTokens": 0
+    }
+  },
+  "scope": "native loop order and full wire; tool clocks captured once and supplied as runtime replay inputs, never stripped",
+  "tool_clocks": [
+    1795498957619,
+    1795498957619
+  ],
+  "wire": [
+    {
+      "type": "agent_start"
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "message": {
+        "api": "",
+        "content": [
+          {
+            "arguments": {
+              "index": 0
+            },
+            "id": "call:0",
+            "name": "fixture",
+            "type": "toolCall"
+          },
+          {
+            "arguments": {
+              "index": 1
+            },
+            "id": "call:1",
+            "name": "fixture",
+            "type": "toolCall"
+          }
+        ],
+        "model": "",
+        "provider": "",
+        "role": "assistant",
+        "stopReason": "stop",
+        "timestamp": 123,
+        "usage": {
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "cost": {
+            "cacheRead": 0.0,
+            "cacheWrite": 0.0,
+            "input": 0.0,
+            "output": 0.0,
+            "total": 0.0
+          },
+          "input": 0,
+          "output": 0,
+          "totalTokens": 0
+        }
+      },
+      "type": "message_start"
+    },
+    {
+      "message": {
+        "api": "",
+        "content": [
+          {
+            "arguments": {
+              "index": 0
+            },
+            "id": "call:0",
+            "name": "fixture",
+            "type": "toolCall"
+          },
+          {
+            "arguments": {
+              "index": 1
+            },
+            "id": "call:1",
+            "name": "fixture",
+            "type": "toolCall"
+          }
+        ],
+        "model": "",
+        "provider": "",
+        "role": "assistant",
+        "stopReason": "stop",
+        "timestamp": 123,
+        "usage": {
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "cost": {
+            "cacheRead": 0.0,
+            "cacheWrite": 0.0,
+            "input": 0.0,
+            "output": 0.0,
+            "total": 0.0
+          },
+          "input": 0,
+          "output": 0,
+          "totalTokens": 0
+        }
+      },
+      "type": "message_end"
+    },
+    {
+      "args": {
+        "index": 0
+      },
+      "toolCallId": "call:0",
+      "toolName": "fixture",
+      "type": "tool_execution_start"
+    },
+    {
+      "args": {
+        "index": 1
+      },
+      "toolCallId": "call:1",
+      "toolName": "fixture",
+      "type": "tool_execution_start"
+    },
+    {
+      "isError": false,
+      "result": {
+        "content": [
+          {
+            "text": "done",
+            "type": "text"
+          }
+        ],
+        "details": null,
+        "terminate": false
+      },
+      "toolCallId": "call:0",
+      "toolName": "fixture",
+      "type": "tool_execution_end"
+    },
+    {
+      "message": {
+        "content": [
+          {
+            "text": "done",
+            "type": "text"
+          }
+        ],
+        "details": null,
+        "isError": false,
+        "role": "toolResult",
+        "timestamp": 1795498957619,
+        "toolCallId": "call:0",
+        "toolName": "fixture"
+      },
+      "type": "message_start"
+    },
+    {
+      "message": {
+        "content": [
+          {
+            "text": "done",
+            "type": "text"
+          }
+        ],
+        "details": null,
+        "isError": false,
+        "role": "toolResult",
+        "timestamp": 1795498957619,
+        "toolCallId": "call:0",
+        "toolName": "fixture"
+      },
+      "type": "message_end"
+    },
+    {
+      "isError": false,
+      "result": {
+        "content": [
+          {
+            "text": "done",
+            "type": "text"
+          }
+        ],
+        "details": null,
+        "terminate": false
+      },
+      "toolCallId": "call:1",
+      "toolName": "fixture",
+      "type": "tool_execution_end"
+    },
+    {
+      "message": {
+        "content": [
+          {
+            "text": "done",
+            "type": "text"
+          }
+        ],
+        "details": null,
+        "isError": false,
+        "role": "toolResult",
+        "timestamp": 1795498957619,
+        "toolCallId": "call:1",
+        "toolName": "fixture"
+      },
+      "type": "message_start"
+    },
+    {
+      "message": {
+        "content": [
+          {
+            "text": "done",
+            "type": "text"
+          }
+        ],
+        "details": null,
+        "isError": false,
+        "role": "toolResult",
+        "timestamp": 1795498957619,
+        "toolCallId": "call:1",
+        "toolName": "fixture"
+      },
+      "type": "message_end"
+    },
+    {
+      "message": {
+        "api": "",
+        "content": [
+          {
+            "arguments": {
+              "index": 0
+            },
+            "id": "call:0",
+            "name": "fixture",
+            "type": "toolCall"
+          },
+          {
+            "arguments": {
+              "index": 1
+            },
+            "id": "call:1",
+            "name": "fixture",
+            "type": "toolCall"
+          }
+        ],
+        "model": "",
+        "provider": "",
+        "role": "assistant",
+        "stopReason": "stop",
+        "timestamp": 123,
+        "usage": {
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "cost": {
+            "cacheRead": 0.0,
+            "cacheWrite": 0.0,
+            "input": 0.0,
+            "output": 0.0,
+            "total": 0.0
+          },
+          "input": 0,
+          "output": 0,
+          "totalTokens": 0
+        }
+      },
+      "toolResults": [
+        {
+          "content": [
+            {
+              "text": "done",
+              "type": "text"
+            }
+          ],
+          "details": null,
+          "isError": false,
+          "timestamp": 1795498957619,
+          "toolCallId": "call:0",
+          "toolName": "fixture"
+        },
+        {
+          "content": [
+            {
+              "text": "done",
+              "type": "text"
+            }
+          ],
+          "details": null,
+          "isError": false,
+          "timestamp": 1795498957619,
+          "toolCallId": "call:1",
+          "toolName": "fixture"
+        }
+      ],
+      "type": "turn_end"
+    },
+    {
+      "type": "turn_start"
+    },
+    {
+      "message": {
+        "content": "next input",
+        "role": "user",
+        "timestamp": 123
+      },
+      "type": "message_start"
+    },
+    {
+      "message": {
+        "content": "next input",
+        "role": "user",
+        "timestamp": 123
+      },
+      "type": "message_end"
+    },
+    {
+      "message": {
+        "api": "",
+        "content": [
+          {
+            "text": "answer",
+            "type": "text"
+          }
+        ],
+        "model": "",
+        "provider": "",
+        "role": "assistant",
+        "stopReason": "stop",
+        "timestamp": 124,
+        "usage": {
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "cost": {
+            "cacheRead": 0.0,
+            "cacheWrite": 0.0,
+            "input": 0.0,
+            "output": 0.0,
+            "total": 0.0
+          },
+          "input": 0,
+          "output": 0,
+          "totalTokens": 0
+        }
+      },
+      "type": "message_start"
+    },
+    {
+      "message": {
+        "api": "",
+        "content": [
+          {
+            "text": "answer",
+            "type": "text"
+          }
+        ],
+        "model": "",
+        "provider": "",
+        "role": "assistant",
+        "stopReason": "stop",
+        "timestamp": 124,
+        "usage": {
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "cost": {
+            "cacheRead": 0.0,
+            "cacheWrite": 0.0,
+            "input": 0.0,
+            "output": 0.0,
+            "total": 0.0
+          },
+          "input": 0,
+          "output": 0,
+          "totalTokens": 0
+        }
+      },
+      "type": "message_end"
+    },
+    {
+      "message": {
+        "api": "",
+        "content": [
+          {
+            "text": "answer",
+            "type": "text"
+          }
+        ],
+        "model": "",
+        "provider": "",
+        "role": "assistant",
+        "stopReason": "stop",
+        "timestamp": 124,
+        "usage": {
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "cost": {
+            "cacheRead": 0.0,
+            "cacheWrite": 0.0,
+            "input": 0.0,
+            "output": 0.0,
+            "total": 0.0
+          },
+          "input": 0,
+          "output": 0,
+          "totalTokens": 0
+        }
+      },
+      "toolResults": [],
+      "type": "turn_end"
+    },
+    {
+      "messages": [
+        {
+          "api": "",
+          "content": [
+            {
+              "arguments": {
+                "index": 0
+              },
+              "id": "call:0",
+              "name": "fixture",
+              "type": "toolCall"
+            },
+            {
+              "arguments": {
+                "index": 1
+              },
+              "id": "call:1",
+              "name": "fixture",
+              "type": "toolCall"
+            }
+          ],
+          "model": "",
+          "provider": "",
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 123,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0.0,
+              "cacheWrite": 0.0,
+              "input": 0.0,
+              "output": 0.0,
+              "total": 0.0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        },
+        {
+          "content": [
+            {
+              "text": "done",
+              "type": "text"
+            }
+          ],
+          "details": null,
+          "isError": false,
+          "role": "toolResult",
+          "timestamp": 1795498957619,
+          "toolCallId": "call:0",
+          "toolName": "fixture"
+        },
+        {
+          "content": [
+            {
+              "text": "done",
+              "type": "text"
+            }
+          ],
+          "details": null,
+          "isError": false,
+          "role": "toolResult",
+          "timestamp": 1795498957619,
+          "toolCallId": "call:1",
+          "toolName": "fixture"
+        },
+        {
+          "content": "next input",
+          "role": "user",
+          "timestamp": 123
+        },
+        {
+          "api": "",
+          "content": [
+            {
+              "text": "answer",
+              "type": "text"
+            }
+          ],
+          "model": "",
+          "provider": "",
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 124,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0.0,
+              "cacheWrite": 0.0,
+              "input": 0.0,
+              "output": 0.0,
+              "total": 0.0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      ],
+      "type": "agent_end"
+    }
+  ]
+}

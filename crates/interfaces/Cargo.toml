@@ -1,0 +1,27 @@
+[package]
+name = "sawyer-runtime-interfaces"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Host-neutral model, tool and skill source seams"
+readme = "../../README.md"
+keywords = ["agent", "runtime", "llm", "traits", "tools"]
+categories = ["asynchronous", "development-tools"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+thiserror = "2"
+sawyer-runtime-messages = { version = "0.4.0", path = "../messages" }
+
+[dev-dependencies]
+proptest = "1.12"
+quint-connect = "0.1.2"
+anyhow = "1"
+
+[lints]
+workspace = true

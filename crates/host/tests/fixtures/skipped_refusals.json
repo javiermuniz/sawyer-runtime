@@ -1,0 +1,8 @@
+{
+  "unknown": {"type":"tool_execution_skipped","toolCallId":"call","toolName":"absent","cause":"preflight_unknown_tool","reason":"Tool absent not found","isError":true},
+  "missing": {"type":"tool_execution_skipped","toolCallId":"call","toolName":"known","cause":"preflight_arguments","reason":"Validation failed for tool \"known\":\n  - count: missing required property\n\nReceived arguments:\n{}","isError":true},
+  "wrong_type": {"type":"tool_execution_skipped","toolCallId":"call","toolName":"known","cause":"preflight_arguments","reason":"Validation failed for tool \"known\":\n  - count: expected integer, got object\n\nReceived arguments:\n{\n  \"count\": {}\n}","isError":true},
+  "scalar": {"type":"tool_execution_skipped","toolCallId":"call","toolName":"known","cause":"preflight_arguments","reason":"Validation failed for tool \"known\":\n  - root: expected object, got string\n\nReceived arguments:\n\"bad\"","isError":true},
+  "null": {"type":"tool_execution_skipped","toolCallId":"call","toolName":"known","cause":"preflight_arguments","reason":"Validation failed for tool \"known\":\n  - root: expected object, got null\n\nReceived arguments:\nnull","isError":true},
+  "cut_missing_required": {"type":"tool_execution_skipped","toolCallId":"call","toolName":"fixture","cause":"preflight_arguments","reason":"Validation failed for tool \"fixture\":\n  - index: missing required property\n\nReceived arguments:\n{}","isError":true}
+}

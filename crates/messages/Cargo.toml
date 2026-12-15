@@ -1,0 +1,23 @@
+[package]
+name = "sawyer-runtime-messages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Host-neutral typed model messages and stream events"
+readme = "../../README.md"
+keywords = ["agent", "runtime", "llm", "messages", "streaming"]
+categories = ["asynchronous", "development-tools"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+
+[dev-dependencies]
+proptest = "1.12"
+
+[lints]
+workspace = true
