@@ -86,23 +86,24 @@ fn identity(cp: &Checkpoint, expected: &str) -> Result<(), String> {
     Ok(())
 }
 struct SawyerLegacySource {
-    document: LegacyDocument<'static>,
+    plan: import::ImportPlan,
+    complete: bool,
 }
 
 impl LegacySource for SawyerLegacySource {
     fn is_complete(&self) -> bool {
-        self.document.complete()
+        self.complete
     }
     fn as_any(&self) -> &dyn Any {
         self
     }
 }
 
-fn downcast_legacy(legacy: &dyn LegacySource) -> Result<&LegacyDocument<'static>, RepositoryError> {
+fn downcast_legacy(legacy: &dyn LegacySource) -> Result<&import::ImportPlan, RepositoryError> {
     legacy
         .as_any()
         .downcast_ref::<SawyerLegacySource>()
-        .map(|source| &source.document)
+        .map(|source| &source.plan)
         .ok_or_else(|| {
             RepositoryError::Profile("legacy source was not decoded by SawyerProfile".into())
         })
@@ -259,16 +260,26 @@ impl Profile for SawyerProfile {
         bytes: &[u8],
         id: &str,
     ) -> Result<Arc<dyn LegacySource>, RepositoryError> {
-        let document = LegacyDocument::decode(bytes, id)
+        self.decode_owned_legacy_source(bytes.to_vec(), id)
+    }
+    fn decode_owned_legacy_source(
+        &self,
+        bytes: Vec<u8>,
+        id: &str,
+    ) -> Result<Arc<dyn LegacySource>, RepositoryError> {
+        let document = LegacyDocument::decode_owned(bytes, id)
             .map_err(|e| RepositoryError::Profile(e.to_string()))?;
-        Ok(Arc::new(SawyerLegacySource { document }))
+        Ok(Arc::new(SawyerLegacySource {
+            complete: document.complete(),
+            plan: import::ImportPlan::new(&document).map_err(RepositoryError::Profile)?,
+        }))
     }
     fn checkpoint_for_legacy(
         &self,
         legacy: &dyn LegacySource,
     ) -> Result<Checkpoint, RepositoryError> {
-        let doc = downcast_legacy(legacy)?;
-        import::convert(doc, &self.scope_for(doc.identity()), self.limits.clone())
+        let plan = downcast_legacy(legacy)?;
+        plan.convert(&self.scope_for(&plan.header.id), self.limits.clone())
             .map_err(RepositoryError::Profile)
     }
     fn validate_legacy_import(
@@ -276,8 +287,8 @@ impl Profile for SawyerProfile {
         legacy: &dyn LegacySource,
         cp: &Checkpoint,
     ) -> Result<(), RepositoryError> {
-        let doc = downcast_legacy(legacy)?;
-        import::validate_import(doc, cp, &self.scope_for(doc.identity()), &self.limits)
+        let plan = downcast_legacy(legacy)?;
+        plan.validate(cp, &self.scope_for(&plan.header.id), &self.limits)
             .map_err(RepositoryError::Profile)
     }
     fn legacy_list_metadata(&self, bytes: &[u8], id: &str) -> Result<Value, String> {

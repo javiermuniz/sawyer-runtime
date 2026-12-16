@@ -240,6 +240,12 @@ pub fn leaf_id_after_entry(entry: &SessionEntry) -> Option<String> {
 ///
 /// The path accepts owned entries or references to avoid unnecessary copies.
 pub fn build_session_context<E: Borrow<SessionEntry>>(path: &[E]) -> SessionContext {
+    let mut ctx = context_settings(path);
+    visit_context_messages(path, |_, message| ctx.messages.push(message));
+    ctx
+}
+
+fn context_settings<E: Borrow<SessionEntry>>(path: &[E]) -> SessionContext {
     let mut ctx = SessionContext::default();
 
     // State is cumulative regardless of compaction.
@@ -273,7 +279,6 @@ pub fn build_session_context<E: Borrow<SessionEntry>>(path: &[E]) -> SessionCont
         }
     }
 
-    visit_context_messages(path, |_, message| ctx.messages.push(message));
     ctx
 }
 
@@ -284,49 +289,50 @@ pub fn visit_context_messages<E: Borrow<SessionEntry>>(
     path: &[E],
     mut visit: impl FnMut(&str, Message),
 ) {
+    for index in replay_indices(path) {
+        let entry = path[index].borrow();
+        if let Some(message) = replay_message(entry) {
+            visit(entry.id(), message);
+        }
+    }
+}
+
+// Only the last compaction emits a summary, even if the retained range
+// includes earlier compactions. Import uses the same order to index lines.
+fn replay_indices<E: Borrow<SessionEntry>>(path: &[E]) -> impl Iterator<Item = usize> + '_ {
+    let cut = path
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, entry)| match entry.borrow() {
+            SessionEntry::Compaction {
+                first_kept_entry_id,
+                ..
+            } => Some((i, first_kept_entry_id)),
+            _ => None,
+        });
+    let start = cut.map_or(0, |(index, kept)| {
+        path[..index]
+            .iter()
+            .position(|entry| entry.borrow().id() == kept)
+            .unwrap_or(index)
+    });
+    cut.map(|(index, _)| index).into_iter().chain(
+        (start..path.len())
+            .filter(|&i| !matches!(path[i].borrow(), SessionEntry::Compaction { .. })),
+    )
+}
+
+pub(crate) fn replay_message(entry: &SessionEntry) -> Option<Message> {
     use crate::replay::{
         entry_to_message, user_text_message, COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_SUFFIX,
     };
-    let last_compaction =
-        path.iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, entry)| match entry.borrow() {
-                SessionEntry::Compaction {
-                    id,
-                    summary,
-                    first_kept_entry_id,
-                    ..
-                } => Some((index, id, summary, first_kept_entry_id)),
-                _ => None,
-            });
-    let mut visit_entry = |entry: &SessionEntry| {
-        if let Some(message) = entry_to_message(entry, 0) {
-            visit(entry.id(), message);
-        }
-    };
-    let Some((index, id, summary, first_kept_entry_id)) = last_compaction else {
-        for entry in path {
-            visit_entry(entry.borrow());
-        }
-        return;
-    };
-    visit(
-        id,
-        user_text_message(
+    match entry {
+        SessionEntry::Compaction { summary, .. } => Some(user_text_message(
             format!("{COMPACTION_SUMMARY_PREFIX}{summary}{COMPACTION_SUMMARY_SUFFIX}"),
             0,
-        ),
-    );
-    let retained = path[..index]
-        .iter()
-        .position(|entry| entry.borrow().id() == first_kept_entry_id)
-        .unwrap_or(index);
-    for entry in path[retained..index].iter().chain(&path[index + 1..]) {
-        let entry = entry.borrow();
-        if let Some(message) = entry_to_message(entry, 0) {
-            visit(entry.id(), message);
-        }
+        )),
+        _ => entry_to_message(entry, 0),
     }
 }
 

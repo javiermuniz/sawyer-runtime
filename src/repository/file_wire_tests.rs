@@ -473,6 +473,7 @@ fn linked_inputs_restore_the_original_control_rows_and_refuse_bad_links() {
     let owner = cp.claim_owner().unwrap();
     let pending = cp.clone();
     cp.advance(&owner).unwrap();
+    cp.host = json!({"import":"host"}).into();
     live.checkpoint = cp.clone().into();
     let bytes = snapshot(image.clone()).unwrap();
     let mut frame = Vec::new();
@@ -547,6 +548,19 @@ fn linked_inputs_restore_the_original_control_rows_and_refuse_bad_links() {
     ));
     let original = documents(&bytes);
     assert_eq!(original[0]["sections"][2]["inputs"], json!([[0, 0]]));
+    // Import already has the checkpoint. Invalid row values prove that the
+    // host-only pass neither reads a message nor expands a control link.
+    let mut skipped = original.clone();
+    skipped[1] = Value::Null;
+    skipped[3] = Value::Null;
+    let data = pack(&skipped);
+    let mut lines = PayloadLines::new(data.as_slice(), data.len());
+    let pin = PinSource {
+        file: &|| panic!("no pinned host values"),
+        selects: &|_| false,
+        payload_start: 0,
+    };
+    assert_eq!(imported_host(&mut lines, pin).unwrap(), cp.host);
     for bad in [json!([[0, 1]]), json!([[1, 0]]), json!([[0, 0], [0, 0]])] {
         let mut lines = original.clone();
         lines[0]["sections"][2]["inputs"] = bad;
