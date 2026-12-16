@@ -30,7 +30,7 @@ pub struct Diagnostic {
 
 /// An immutable selection and its source, not a live run or published catalog.
 pub struct Catalog {
-    source: Arc<dyn SkillSource>,
+    source: Option<Arc<dyn SkillSource>>,
     entries: Vec<Descriptor>,
 }
 
@@ -55,7 +55,7 @@ impl OpenedSkill {
 
 impl Catalog {
     pub async fn load(
-        source: Arc<dyn SkillSource>,
+        mut source: Arc<dyn SkillSource>,
         keys: impl IntoIterator<Item = SkillKey>,
         signal: AbortSignal,
     ) -> Result<(Self, Vec<Diagnostic>), SkillLoadError> {
@@ -120,6 +120,15 @@ impl Catalog {
         if signal.aborted() {
             return Err(SkillLoadError::Cancelled);
         }
+        let source = if entries.is_empty() {
+            None
+        } else {
+            // Another catalog or the caller can still need the full source.
+            if let Some(exclusive) = Arc::get_mut(&mut source) {
+                exclusive.retain_for_open(&accepted_keys);
+            }
+            Some(source)
+        };
         Ok((Self { source, entries }, diagnostics))
     }
 
@@ -142,10 +151,10 @@ impl Catalog {
             &entry.key == key
                 && (access == Access::Host || !entry.metadata.disable_model_invocation)
         });
-        if !found {
+        let Some(source) = self.source.as_ref().filter(|_| found) else {
             return Err(SkillLoadError::NotFound(key.0.clone()));
-        }
-        let result = self.source.load(key.clone(), signal.clone()).await;
+        };
+        let result = source.load(key.clone(), signal.clone()).await;
         if signal.aborted() {
             return Err(SkillLoadError::Cancelled);
         }
@@ -368,12 +377,12 @@ mod tests {
         ));
         assert_eq!(source.calls.lock().unwrap().len(), 1);
         // Construct a source that cancels after loading, without a clock or thread race.
-        catalog.source = cancelling;
+        catalog.source = Some(cancelling);
         assert!(matches!(
             block_on(catalog.open(&key(0), Access::Host, AbortSignal::new())),
             Err(SkillLoadError::Cancelled)
         ));
-        catalog.source = Arc::new(MemorySource::default());
+        catalog.source = Some(Arc::new(MemorySource::default()));
         assert!(matches!(
             block_on(catalog.open(&key(0), Access::Host, AbortSignal::new())),
             Err(SkillLoadError::NotFound(_))
