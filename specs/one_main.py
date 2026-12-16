@@ -5,7 +5,7 @@ The Quint tool puts each module of a file into the text that it sends to
 Apalache or TLC, also the modules that the main module does not use. That
 text is one string, and Node limits the length of a string. A file with many
 fault modules is above the limit. Quint 0.33.1 then ends with exit code 0 and
-no result: see sawyer-runtime#17.
+no result: see sawyer-runtime#14.
 
 The output has the text before the first module, the main module, and each
 module of the file that a kept module imports. A module starts at a line
