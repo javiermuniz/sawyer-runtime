@@ -769,6 +769,9 @@ impl<F: FsOps> Backend for Native<F> {
         });
         Ok(())
     }
+    fn imported_host(&self, profile: &dyn Profile) -> Option<crate::host_value::HostValue> {
+        file_codec::imported_host(File::open(&self.image).ok()?, profile).ok()
+    }
     fn position(&self) -> Option<Position> {
         self.position
     }
@@ -836,7 +839,7 @@ impl<F: FsOps> Native<F> {
         let legacy = if matches!(image, Ok(None)) {
             match read_optional(&self.source) {
                 Ok(Some(bytes)) if !bytes.is_empty() => {
-                    Some(profile.decode_legacy_source(&bytes, identity))
+                    Some(profile.decode_owned_legacy_source(bytes, identity))
                 }
                 Ok(_) => None,
                 Err(error) => Some(Err(error)),

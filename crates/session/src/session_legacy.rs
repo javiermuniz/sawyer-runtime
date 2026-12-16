@@ -5,10 +5,18 @@ use super::{
     visit_context_messages, Message, ReadError, SessionContext, SessionEntry, SessionHeader,
     SessionMetadata,
 };
-use std::{borrow::Cow, collections::HashMap, path::Path};
+use sawyer_runtime::records::Record;
+use serde_json::Value;
+use std::{collections::HashMap, path::Path};
+
+// The owned prefix can go directly into the immutable host namespace.
+enum SourceText<'a> {
+    Borrowed(&'a str),
+    Shared(Record<Value>),
+}
 
 pub struct LegacyDocument<'a> {
-    text: Cow<'a, str>,
+    text: SourceText<'a>,
     complete: bool,
     header: SessionHeader,
     entries: Vec<SessionEntry>,
@@ -20,16 +28,28 @@ impl LegacyDocument<'static> {
     /// The caller obtains identity before the lease; this parse checks it again
     /// against the bytes actually read under that lease. No I/O occurs here.
     pub fn decode(bytes: &[u8], identity: &str) -> Result<Self, ReadError> {
+        Self::decode_owned(bytes.to_vec(), identity)
+    }
+
+    pub(crate) fn decode_owned(mut bytes: Vec<u8>, identity: &str) -> Result<Self, ReadError> {
+        let doc = LegacyDocument::borrowed(&bytes, identity)?;
+        let valid = doc.text().len();
         let LegacyDocument {
-            text,
+            text: _,
             complete,
             header,
             entries,
             leaf,
             path,
-        } = LegacyDocument::borrowed(bytes, identity)?;
+        } = doc;
+        if !complete {
+            bytes.truncate(valid);
+            bytes.shrink_to_fit();
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|e| ReadError::invalid(Path::new("<legacy input>"), e.to_string()))?;
         Ok(Self {
-            text: Cow::Owned(text.into_owned()),
+            text: SourceText::Shared(Value::String(text).into()),
             complete,
             header,
             entries,
@@ -68,7 +88,7 @@ impl<'a> LegacyDocument<'a> {
         }
         path.reverse();
         Ok(Self {
-            text: Cow::Borrowed(text),
+            text: SourceText::Borrowed(text),
             complete,
             header,
             entries,
@@ -78,14 +98,36 @@ impl<'a> LegacyDocument<'a> {
     }
 
     pub fn text(&self) -> &str {
-        &self.text
+        match &self.text {
+            SourceText::Borrowed(text) => text,
+            SourceText::Shared(value) => match &**value {
+                Value::String(text) => text,
+                _ => unreachable!("a shared source is always text"),
+            },
+        }
+    }
+    pub(crate) fn source_record(&self) -> Record<Value> {
+        match &self.text {
+            SourceText::Borrowed(text) => Value::String((*text).into()).into(),
+            SourceText::Shared(value) => value.clone(),
+        }
     }
     pub fn complete(&self) -> bool {
         self.complete
     }
-    /// Session id checked when the document was decoded.
-    pub(crate) fn identity(&self) -> &str {
-        &self.header.id
+    pub(crate) fn settings(&self) -> SessionContext {
+        super::context_settings(&self.path_refs())
+    }
+
+    pub(crate) fn replay_ordinals(&self) -> Vec<usize> {
+        let path = self.path_refs();
+        super::replay_indices(&path)
+            .filter(|&i| {
+                matches!(path[i], SessionEntry::Message { .. })
+                    || super::replay_message(path[i]).is_some()
+            })
+            .map(|i| self.path[i])
+            .collect()
     }
 
     /// Provenance only: the selected native path is deliberately absent.
@@ -117,32 +159,18 @@ impl<'a> LegacyDocument<'a> {
     /// Used at import/full validation; ordinary commits retain the immutable
     /// seed metadata and do not replay the legacy document again.
     pub fn preview_message(&self) -> Option<usize> {
+        self.preview_in(&self.replay_ordinals())
+    }
+    pub(crate) fn preview_in(&self, replay: &[usize]) -> Option<usize> {
         use sawyer_runtime_messages::{UserContent, UserMessage};
-        let genuine: std::collections::HashSet<_> = self
-            .entries
-            .iter()
-            .filter_map(|entry| {
-                let SessionEntry::Message { id, message, .. } = entry else {
-                    return None;
-                };
-                match message.as_ref() {
-                    Message::User(UserMessage {
-                        content: UserContent::Text(text),
-                        ..
-                    }) if crate::preview::eligible_line(text).is_some() => Some(id.as_str()),
-                    _ => None,
-                }
-            })
-            .collect();
-        let mut result = None;
-        let mut ordinal = 0;
-        visit_context_messages(&self.path_refs(), |id, _| {
-            if result.is_none() && genuine.contains(id) {
-                result = Some(ordinal);
-            }
-            ordinal += 1;
-        });
-        result
+        replay.iter().position(|&i| {
+            let SessionEntry::Message { message, .. } = &self.entries[i] else {
+                return false;
+            };
+            matches!(message.as_ref(), Message::User(UserMessage {
+                content: UserContent::Text(text), ..
+            }) if crate::preview::eligible_line(text).is_some())
+        })
     }
     pub fn context_messages(&self) -> Vec<(String, Message)> {
         let mut messages = Vec::new();

@@ -56,8 +56,9 @@ proptest! {
         }
         let borrowed = LegacyDocument::borrowed(input.as_bytes(), "source").unwrap();
         prop_assert_eq!(borrowed.text().as_ptr(), input.as_ptr());
-        prop_assert!(matches!(doc.text, Cow::Owned(_)));
-        prop_assert!(matches!(borrowed.text, Cow::Borrowed(_)));
+        prop_assert!(matches!(doc.text, SourceText::Shared(_)));
+        prop_assert!(matches!(borrowed.text, SourceText::Borrowed(_)));
+        prop_assert_eq!(doc.source_record().as_str().unwrap().as_ptr(), doc.text().as_ptr());
         prop_assert_eq!(borrowed.text(), doc.text());
         prop_assert_eq!(borrowed.complete(), doc.complete());
         prop_assert_eq!(borrowed.leaf_ordinal(), doc.leaf_ordinal());

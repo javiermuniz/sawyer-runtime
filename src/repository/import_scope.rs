@@ -96,7 +96,46 @@ impl Inner {
         scope.stage(&mut self.state, self.profile.as_ref())
     }
     pub(super) fn commit_import(&mut self, scope: &mut ImportScope) -> Result<(), Error> {
-        scope.commit(|| self.commit())
+        scope.commit(|| self.commit())?;
+        self.pin_import();
+        Ok(())
+    }
+
+    // The replacement is durable. Keep the validated inline record on any
+    // read error or mismatch. Pinning must not change the import receipt.
+    fn pin_import(&mut self) {
+        use crate::host_value::NamespaceRecord;
+        let Some(image) = &mut self.state.image else {
+            return;
+        };
+        let super::Body::Live(live) = &mut image.body else {
+            return;
+        };
+        let Some(host) = live.checkpoint.host.as_object_mut() else {
+            return;
+        };
+        if !host
+            .records()
+            .keys()
+            .any(|key| self.profile.pin_text_namespace(key))
+        {
+            return;
+        }
+        let Some(stored) = self.backend.imported_host(self.profile.as_ref()) else {
+            return;
+        };
+        let Some(records) = stored.as_object() else {
+            return;
+        };
+        for (key, record) in records.records() {
+            // Equality checks every decoded byte and the digest on the same handle.
+            if matches!(record, NamespaceRecord::Pinned(_))
+                && self.profile.pin_text_namespace(key)
+                && host.records().get(key) == Some(record)
+            {
+                host.insert_shared(key.clone(), record.clone());
+            }
+        }
     }
     pub(super) fn cleanup_import(&mut self, scope: &mut ImportScope) -> Result<(), Error> {
         scope.require(COMMITTED)?;
