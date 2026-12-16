@@ -626,6 +626,21 @@ fn visit_projected_host<R: Read, V: RecordVisitor>(
     }
 }
 
+/// Read the host after import without rebuilding the checkpoint sections.
+pub(super) fn imported_host<R: Read>(
+    lines: &mut PayloadLines<R>,
+    pin: PinSource<'_>,
+) -> Result<HostValue, CodecError> {
+    struct SkipRows;
+    impl RecordVisitor for SkipRows {}
+    let BareSnapshotHead { sections, host, .. } = read(lines)?;
+    let shape = host.ok_or_else(|| CodecError::Format("missing import host".into()))?;
+    visit_projected_sections(lines, sections, &mut SkipRows, true)?;
+    let host = read_host(lines, shape, Some(pin))?;
+    lines.finish()?;
+    Ok(host)
+}
+
 pub(super) fn project_snapshot<R: Read, P: Projection>(
     header: &Header,
     lines: &mut PayloadLines<R>,

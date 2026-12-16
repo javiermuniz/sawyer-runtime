@@ -124,6 +124,14 @@ pub trait Profile: Send + Sync {
         let complete = self.legacy_complete(&value);
         Ok(Arc::new(JsonLegacySource { value, complete }))
     }
+    /// Take the native read buffer when the source retains the original bytes.
+    fn decode_owned_legacy_source(
+        &self,
+        bytes: Vec<u8>,
+        identity: &str,
+    ) -> Result<Arc<dyn LegacySource>, RepositoryError> {
+        self.decode_legacy_source(&bytes, identity)
+    }
     /// Convert a previously decoded legacy source into a candidate checkpoint.
     fn checkpoint_for_legacy(
         &self,

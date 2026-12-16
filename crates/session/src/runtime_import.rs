@@ -1,4 +1,4 @@
-//! Pure legacy conversion. No file access and no production caller yet.
+//! Pure legacy conversion and independent validation of the selected replay.
 use crate::{
     runtime_adapter::decode,
     runtime_archive::{self as archive, LegacySeed, TreeMetadata},
@@ -7,11 +7,13 @@ use crate::{
 };
 use sawyer_runtime::{
     checkpoint::Checkpoint,
+    host_value::NamespaceRecord,
     protocol::{Id, Limits},
+    records::Record,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Range};
 
 pub const HEADER: &str = "sawyer.header.v1";
 
@@ -106,7 +108,7 @@ pub(crate) fn header(doc: &LegacyDocument) -> Header {
     }
 }
 fn settings(doc: &LegacyDocument) -> Settings {
-    let context = doc.context();
+    let context = doc.settings();
     Settings {
         model: context.model,
         thinking_level: context.thinking_level,
@@ -118,108 +120,165 @@ fn err(error: impl ToString) -> String {
 }
 
 pub fn convert(doc: &LegacyDocument, scope: &str, limits: Limits) -> Result<Checkpoint, String> {
-    let mut ids = BTreeSet::new();
-    let messages = doc
-        .context_messages()
-        .into_iter()
-        .map(|(id, message)| {
-            if !ids.insert(id.clone()) {
-                return Err("duplicate legacy replay id".into());
-            }
-            encode(Id(id), &message).map_err(err)
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let header = header(doc);
-    let seed = LegacySeed {
-        seed_len: messages.len(),
-        leaf_ordinal: doc.leaf_ordinal(),
-        preview_message: doc.preview_message(),
-        count: crate::count::LegacyCount::from_document(doc).map_err(err)?,
-    };
-    let mut cp = Checkpoint::new_closed(Id(header.id.clone()), scope.into(), messages, limits);
-    cp.configure_execution_policy(crate::execution_policy::sawyer())
-        .map_err(err)?;
-    crate::execution_policy::configure_context(&mut cp).map_err(err)?;
-    *cp.host.inline_mut(HEADER)? = serde_json::to_value(header).map_err(err)?;
-    *cp.host.inline_mut(archive::SETTINGS)? = serde_json::to_value(settings(doc)).map_err(err)?;
-    *cp.host.inline_mut(archive::LEGACY)? = Value::String(doc.text().into());
-    *cp.host.inline_mut(archive::TREE)? = serde_json::to_value(TreeMetadata {
-        legacy: Some(seed),
-        ..Default::default()
-    })
-    .map_err(err)?;
-    cp.validate().map_err(err)?;
-    Ok(cp)
+    ImportPlan::new(doc)?.convert(scope, limits)
 }
 
-/// Read candidate fields directly; never obtain the expected image by calling
-/// convert. Old replay defines meaning; independent replay properties test it.
 pub fn validate_import(
     doc: &LegacyDocument,
     cp: &Checkpoint,
     scope: &str,
     limits: &Limits,
 ) -> Result<(), String> {
-    cp.validate().map_err(err)?;
-    let object = cp.host.as_object().ok_or("import host is not an object")?;
-    let keys: BTreeSet<_> = object.records().keys().map(String::as_str).collect();
-    if keys != BTreeSet::from([HEADER, archive::SETTINGS, archive::LEGACY, archive::TREE]) {
-        return Err("unexpected import host namespaces".into());
+    ImportPlan::new(doc)?.validate(cp, scope, limits)
+}
+
+/// Keep the checked source and its selection, not a second tree of message bodies.
+/// The native path drops the parsed document before it builds the checkpoint.
+pub(crate) struct ImportPlan {
+    source: Record<Value>,
+    replay: Vec<Range<usize>>,
+    pub header: Header,
+    settings: Settings,
+    seed: LegacySeed,
+}
+
+impl ImportPlan {
+    pub fn new(doc: &LegacyDocument) -> Result<Self, String> {
+        let mut offset = 0;
+        let lines: Vec<_> = doc
+            .text()
+            .split_inclusive('\n')
+            .map(|line| {
+                let start = offset;
+                offset += line.len();
+                start..offset
+            })
+            .skip(1)
+            .collect();
+        let selected = doc.replay_ordinals();
+        let preview_message = doc.preview_in(&selected);
+        let replay: Vec<_> = selected.into_iter().map(|i| lines[i].clone()).collect();
+        Ok(Self {
+            source: doc.source_record(),
+            seed: LegacySeed {
+                seed_len: replay.len(),
+                leaf_ordinal: doc.leaf_ordinal(),
+                preview_message,
+                count: crate::count::LegacyCount::from_document(doc).map_err(err)?,
+            },
+            replay,
+            header: header(doc),
+            settings: settings(doc),
+        })
     }
-    if archive::legacy_text(cp).map_err(err)?.as_deref() != Some(doc.text()) {
-        return Err("import changes the original source bytes".into());
+
+    fn replay(
+        &self,
+    ) -> impl Iterator<Item = Result<(String, sawyer_runtime_messages::Message), String>> + '_ {
+        self.replay.iter().map(|range| {
+            let text = self.source.as_str().ok_or("legacy source is not text")?;
+            let entry: SessionEntry = serde_json::from_str(&text[range.clone()]).map_err(err)?;
+            match entry {
+                SessionEntry::Message { id, message, .. } => Ok((id, *message)),
+                other => crate::session::replay_message(&other)
+                    .map(|message| (other.id().to_owned(), message))
+                    .ok_or_else(|| "invalid selected replay entry".into()),
+            }
+        })
     }
-    let candidate_header = Header::deserialize(cp.host.inline(HEADER)?).map_err(err)?;
-    if candidate_header != header(doc) || cp.lane.0 != doc.metadata().id {
-        return Err("import changes the session header or identity".into());
-    }
-    let candidate_settings =
-        Settings::deserialize(cp.host.inline(archive::SETTINGS)?).map_err(err)?;
-    if candidate_settings != settings(doc) {
-        return Err("import changes effective settings".into());
-    }
-    let tree = archive::active_tree(cp).map_err(err)?;
-    let expected_seed = LegacySeed {
-        seed_len: cp.messages.len(),
-        leaf_ordinal: doc.leaf_ordinal(),
-        preview_message: doc.preview_message(),
-        count: crate::count::LegacyCount::from_document(doc).map_err(err)?,
-    };
-    if tree.legacy != Some(expected_seed)
-        || !tree.records.is_empty()
-        || !tree.parents.is_empty()
-        || !tree.timestamps.is_empty()
-    {
-        return Err("import changes the selected tree".into());
-    }
-    let replay = doc.context_messages();
-    if replay.len() != cp.messages.len() {
-        return Err("import changes replay length".into());
-    }
-    let mut ids = BTreeSet::new();
-    for ((id, original), candidate) in replay.iter().zip(cp.messages.iter()) {
-        if !ids.insert(id)
-            || candidate.id.0 != *id
-            || decode(candidate)? != *original
-            || !matches_import(candidate, original).map_err(err)?
-        {
-            return Err("import changes a replay message or source identity".into());
+
+    pub fn convert(&self, scope: &str, limits: Limits) -> Result<Checkpoint, String> {
+        let mut ids = BTreeSet::new();
+        let mut cp =
+            Checkpoint::new_closed(Id(self.header.id.clone()), scope.into(), vec![], limits);
+        for item in self.replay() {
+            let (id, message) = item?;
+            if !ids.insert(id.clone()) {
+                return Err("duplicate legacy replay id".into());
+            }
+            cp.messages.push(encode(Id(id), &message).map_err(err)?);
         }
-    }
-    // Equality includes future execution fields. Only previously checked payload
-    // records are reused; no converter call or deep message copy supplies the
-    // expected state, and imported input-turn provenance stays empty.
-    let mut initial = Checkpoint::new_closed(cp.lane.clone(), scope.into(), vec![], limits.clone());
-    initial
-        .configure_execution_policy(crate::execution_policy::sawyer())
+        cp.configure_execution_policy(crate::execution_policy::sawyer())
+            .map_err(err)?;
+        crate::execution_policy::configure_context(&mut cp).map_err(err)?;
+        *cp.host.inline_mut(HEADER)? = serde_json::to_value(&self.header).map_err(err)?;
+        *cp.host.inline_mut(archive::SETTINGS)? =
+            serde_json::to_value(&self.settings).map_err(err)?;
+        cp.host
+            .as_object_mut()
+            .ok_or("import host is not an object")?
+            .insert_shared(
+                archive::LEGACY.into(),
+                NamespaceRecord::Json(self.source.clone()),
+            );
+        *cp.host.inline_mut(archive::TREE)? = serde_json::to_value(TreeMetadata {
+            legacy: Some(self.seed.clone()),
+            ..Default::default()
+        })
         .map_err(err)?;
-    initial.messages = cp.messages.clone();
-    crate::execution_policy::configure_context(&mut initial).map_err(err)?;
-    initial.host = cp.host.clone();
-    if cp != &initial {
-        return Err("import installs noninitial execution state".into());
+        cp.validate().map_err(err)?;
+        Ok(cp)
     }
-    archive::validate_active(cp).map_err(err)
+
+    /// Read each candidate field directly. Derive each expected message from
+    /// the selected source line, never from the converter or its output.
+    pub fn validate(&self, cp: &Checkpoint, scope: &str, limits: &Limits) -> Result<(), String> {
+        cp.validate().map_err(err)?;
+        let object = cp.host.as_object().ok_or("import host is not an object")?;
+        let keys: BTreeSet<_> = object.records().keys().map(String::as_str).collect();
+        if keys != BTreeSet::from([HEADER, archive::SETTINGS, archive::LEGACY, archive::TREE]) {
+            return Err("unexpected import host namespaces".into());
+        }
+        if archive::source_record(cp) != Some(&NamespaceRecord::Json(self.source.clone())) {
+            return Err("import changes the original source bytes".into());
+        }
+        let candidate_header = Header::deserialize(cp.host.inline(HEADER)?).map_err(err)?;
+        if candidate_header != self.header || cp.lane.0 != self.header.id {
+            return Err("import changes the session header or identity".into());
+        }
+        let candidate_settings =
+            Settings::deserialize(cp.host.inline(archive::SETTINGS)?).map_err(err)?;
+        if candidate_settings != self.settings {
+            return Err("import changes effective settings".into());
+        }
+        let tree = archive::active_tree(cp).map_err(err)?;
+        if tree.legacy.as_ref() != Some(&self.seed)
+            || !tree.records.is_empty()
+            || !tree.parents.is_empty()
+            || !tree.timestamps.is_empty()
+        {
+            return Err("import changes the selected tree".into());
+        }
+        if self.replay.len() != cp.messages.len() {
+            return Err("import changes replay length".into());
+        }
+        let mut ids = BTreeSet::new();
+        for (item, candidate) in self.replay().zip(cp.messages.iter()) {
+            let (id, original) = item?;
+            if !ids.insert(&candidate.id.0)
+                || candidate.id.0 != id
+                || decode(candidate)? != original
+                || !matches_import(candidate, &original).map_err(err)?
+            {
+                return Err("import changes a replay message or source identity".into());
+            }
+        }
+        // Equality includes future execution fields. Only previously checked payload
+        // records are reused; no converter call or deep message copy supplies the
+        // expected state, and imported input-turn provenance stays empty.
+        let mut initial =
+            Checkpoint::new_closed(cp.lane.clone(), scope.into(), vec![], limits.clone());
+        initial
+            .configure_execution_policy(crate::execution_policy::sawyer())
+            .map_err(err)?;
+        initial.messages = cp.messages.clone();
+        crate::execution_policy::configure_context(&mut initial).map_err(err)?;
+        initial.host = cp.host.clone();
+        if cp != &initial {
+            return Err("import installs noninitial execution state".into());
+        }
+        archive::validate_active(cp).map_err(err)
+    }
 }
 
 /// Mutable name and time share the same namespace as immutable identity,

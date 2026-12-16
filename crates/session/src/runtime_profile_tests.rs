@@ -109,6 +109,24 @@ fn imports_parse_completeness_and_identity_from_source_only() {
 }
 
 #[test]
+fn import_shares_the_input_buffer_but_checks_detached_candidate_records() {
+    let p = profile();
+    let input = bytes();
+    let start = input.as_ptr();
+    let source = p.decode_owned_legacy_source(input, "source").unwrap();
+    let cp = p.checkpoint_for_legacy(&*source).unwrap();
+    let text = cp.host.inline(archive::LEGACY).unwrap().as_str().unwrap();
+    assert_eq!(text.as_ptr(), start);
+    let mut changed = cp.clone();
+    *changed.host.inline_mut(archive::LEGACY).unwrap() = json!(text.replace("hello", "other"));
+    assert!(p.validate_legacy_import(&*source, &changed).is_err());
+    let mut changed = cp.clone();
+    changed.messages[0].content = vec![sawyer_runtime::protocol::Content::Text("other".into())];
+    assert!(p.validate_legacy_import(&*source, &changed).is_err());
+    p.validate_legacy_import(&*source, &cp).unwrap();
+}
+
+#[test]
 fn updated_at_alone_keeps_the_bounded_header() {
     let before = checkpoint();
     let mut after = before.clone();
@@ -357,6 +375,46 @@ fn platform_open_rejects_changed_pinned_legacy_with_equal_seed_facts() {
     file.write_all(b"when").unwrap();
     let error = profile().validate_checkpoint(&cp, "source").unwrap_err();
     assert!(error.contains("invalid pinned text range"), "{error}");
+}
+
+#[test]
+fn native_import_pins_exact_prefix_and_selected_replay_before_reopen() {
+    use sawyer_runtime::host_value::NamespaceRecord;
+    for torn in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("old.jsonl");
+        let mut prefix = String::from_utf8(bytes()).unwrap().replace('\n', "\r\n");
+        let skipped = json!({"type":"message","id":"off","parentId":"m","timestamp":"then",
+            "message":{"role":"user","timestamp":2,"content":"λ\\\"".repeat(20000)}});
+        let leaf = json!({"type":"leaf","id":"leaf","timestamp":"now","targetId":"m"});
+        prefix.push_str(&format!("{skipped}\r\n{leaf}"));
+        if torn {
+            prefix.push_str("\r\n");
+        }
+        let mut input = prefix.as_bytes().to_vec();
+        if torn {
+            input.extend_from_slice(b"{\"type\":\"message\"");
+        }
+        fs::write(&source, &input).unwrap();
+        let p = profile();
+        let legacy = p.decode_legacy_source(&input, "source").unwrap();
+        for import in [true, false] {
+            let repo = selected(root.path(), &source, import).unwrap();
+            let cp = repo.read_checkpoint().unwrap().unwrap();
+            let Some(NamespaceRecord::Pinned(pin)) = archive::source_record(&cp) else {
+                panic!("expected a file-backed source");
+            };
+            assert_eq!(pin.read().unwrap(), prefix);
+            assert_eq!(cp.messages.len(), 1);
+            assert_eq!(cp.messages[0].id.0, "m");
+            p.validate_legacy_import(&*legacy, &cp).unwrap();
+            if torn {
+                assert_eq!(fs::read(&source).unwrap(), input);
+            } else {
+                assert!(!source.exists());
+            }
+        }
+    }
 }
 
 #[test]
