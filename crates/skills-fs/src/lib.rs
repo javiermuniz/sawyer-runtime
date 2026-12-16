@@ -6,7 +6,7 @@
 //! can pass a [`BlockingRunner`] through [`FileSource::with_runner`] to offload reads.
 //! Cancellation is checked before starting the read and before returning the document.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,16 +44,37 @@ pub struct FileInput {
     pub display_location: Option<String>,
 }
 
+enum Files {
+    Candidates(BTreeMap<SkillKey, FileInput>),
+    // The descriptors own the display locations. Open needs only the sorted keys and paths.
+    Selected(Box<[(SkillKey, PathBuf)]>),
+}
+
+impl Files {
+    fn get(&self, key: &SkillKey) -> Option<(&Path, Option<&FileInput>)> {
+        match self {
+            Self::Candidates(files) => {
+                let input = files.get(key)?;
+                Some((&input.path, Some(input)))
+            }
+            Self::Selected(files) => {
+                let i = files.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
+                Some((&files[i].1, None))
+            }
+        }
+    }
+}
+
 /// Keys are opaque: a requested key is never parsed or joined to a directory.
 pub struct FileSource {
-    files: BTreeMap<SkillKey, FileInput>,
+    files: Files,
     runner: Option<Arc<dyn BlockingRunner>>,
 }
 
 impl FileSource {
     pub fn new(files: BTreeMap<SkillKey, FileInput>) -> Self {
         Self {
-            files,
+            files: Files::Candidates(files),
             runner: None,
         }
     }
@@ -64,7 +85,7 @@ impl FileSource {
         runner: Arc<dyn BlockingRunner>,
     ) -> Self {
         Self {
-            files,
+            files: Files::Candidates(files),
             runner: Some(runner),
         }
     }
@@ -84,7 +105,7 @@ pub fn read_file(path: &Path) -> io::Result<String> {
 
 fn complete_read(
     text: io::Result<String>,
-    input: &FileInput,
+    input: Option<&FileInput>,
     signal: &AbortSignal,
 ) -> Result<SkillDocument, SkillLoadError> {
     if signal.aborted() {
@@ -92,8 +113,8 @@ fn complete_read(
     }
     Ok(SkillDocument {
         text: text.map_err(|error| SkillLoadError::Source(error.to_string()))?,
-        fallback_name: input.fallback_name.clone(),
-        display_location: input.display_location.clone(),
+        fallback_name: input.map(|i| i.fallback_name.clone()).unwrap_or_default(),
+        display_location: input.and_then(|i| i.display_location.clone()),
     })
 }
 
@@ -107,19 +128,30 @@ impl SkillSource for FileSource {
             if signal.aborted() {
                 return Err(SkillLoadError::Cancelled);
             }
-            let input = self
+            let (path, input) = self
                 .files
                 .get(&key)
                 .ok_or(SkillLoadError::NotFound(key.0))?;
             let text = match &self.runner {
                 Some(runner) => {
-                    let path = input.path.clone();
+                    let path = path.to_owned();
                     runner.run(Box::new(move || read_file(&path))).await
                 }
-                None => read_file(&input.path),
+                None => read_file(path),
             };
             complete_read(text, input, &signal)
         })
+    }
+
+    fn retain_for_open(&mut self, accepted: &BTreeSet<SkillKey>) {
+        if let Files::Candidates(files) = &mut self.files {
+            let selected = std::mem::take(files)
+                .into_iter()
+                .filter(|(key, _)| accepted.contains(key))
+                .map(|(key, input)| (key, input.path))
+                .collect();
+            self.files = Files::Selected(selected);
+        }
     }
 }
 
@@ -128,6 +160,8 @@ mod platform_tests {
     use super::*;
     use futures::executor::block_on;
     use proptest::prelude::*;
+    use sawyer_runtime_skills::{Access, Catalog, DiagnosticKind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn input(path: PathBuf) -> FileInput {
         FileInput {
@@ -196,7 +230,7 @@ mod platform_tests {
         let text = read_file(&file.path);
         signal.abort();
         assert_eq!(
-            complete_read(text, &file, &signal),
+            complete_read(text, Some(&file), &signal),
             Err(SkillLoadError::Cancelled)
         );
     }
@@ -220,8 +254,82 @@ mod platform_tests {
     }
 
     #[test]
+    fn catalog_keeps_loader_metadata_and_reads_fresh_text_by_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("first.md");
+        let other = dir.path().join("other.md");
+        std::fs::write(&path, "---\nname: loaded\ndescription: first\n---\nold").unwrap();
+        std::fs::write(&other, "---\ndescription: second\n---\nbody").unwrap();
+        let first = SkillKey("z".into());
+        let second = SkillKey("a".into());
+        let duplicate = SkillKey("b".into());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let runner = move |work: Box<dyn FnOnce() -> io::Result<String> + Send>| {
+            count.fetch_add(1, Ordering::Relaxed);
+            async move { work() }
+        };
+        let files = [
+            (first.clone(), input(path.clone())),
+            (second.clone(), input(other)),
+            (duplicate.clone(), input(path.clone())),
+        ];
+        let source = FileSource::with_runner(files.into(), Arc::new(runner));
+        let (catalog, diagnostics) = block_on(Catalog::load(
+            Arc::new(source),
+            [first.clone(), duplicate.clone(), second.clone()],
+            AbortSignal::new(),
+        ))
+        .unwrap();
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(
+            diagnostics[0].kind,
+            DiagnosticKind::DuplicateName("loaded".into())
+        );
+        let entries = catalog.entries();
+        assert_eq!(entries[0].metadata.name, "loaded");
+        assert_eq!(entries[0].metadata.description, "first");
+        assert_eq!(entries[0].display_location.as_deref(), Some("display-only"));
+        assert_eq!(entries[1].metadata.name, "fallback");
+
+        std::fs::write(path, "new").unwrap();
+        let open = |key| block_on(catalog.open(key, Access::Model, AbortSignal::new()));
+        assert_eq!(open(&first).unwrap().text, "new");
+        assert!(open(&second).unwrap().text.ends_with("body"));
+        assert!(matches!(open(&duplicate), Err(SkillLoadError::NotFound(_))));
+        assert_eq!(calls.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn catalog_does_not_prune_a_shared_file_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("valid.md");
+        let other = dir.path().join("refused.md");
+        std::fs::write(&path, "---\ndescription: useful\n---\n").unwrap();
+        std::fs::write(&other, "no description").unwrap();
+        let accepted = SkillKey("accepted".into());
+        let refused = SkillKey("refused".into());
+        let files = [
+            (accepted.clone(), input(path)),
+            (refused.clone(), input(other)),
+        ];
+        let source = Arc::new(FileSource::new(files.into()));
+        let (catalog, _) = block_on(Catalog::load(
+            source.clone(),
+            [accepted.clone(), refused.clone()],
+            AbortSignal::new(),
+        ))
+        .unwrap();
+        assert_eq!(catalog.entries().len(), 1);
+        for key in [accepted, refused] {
+            let doc = block_on(source.load(key, AbortSignal::new())).unwrap();
+            assert_eq!(doc.fallback_name, "fallback");
+            assert_eq!(doc.display_location.as_deref(), Some("display-only"));
+        }
+    }
+
+    #[test]
     fn blocking_runner_seam_offloads_read_and_respects_cancellation() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("offloaded.md");
         std::fs::write(&path, "offloaded payload").unwrap();
