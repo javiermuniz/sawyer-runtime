@@ -1,0 +1,1929 @@
+{
+  "clock_ms": 1700000000123,
+  "rows": [
+    {
+      "case": "unknown",
+      "wire": [
+        {
+          "type": "agent_start"
+        },
+        {
+          "type": "turn_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-0",
+            "content": [],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "id": "call",
+            "name": "absent",
+            "type": "toolcall_start"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "delta": "{}",
+            "type": "toolcall_delta"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "toolCall": {
+              "arguments": {},
+              "id": "call",
+              "name": "absent"
+            },
+            "type": "toolcall_end"
+          },
+          "type": "message_update"
+        },
+        {
+          "message": {
+            "api": "faux-0",
+            "content": [
+              {
+                "arguments": {},
+                "id": "call",
+                "name": "absent",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "args": {},
+          "toolCallId": "call",
+          "toolName": "absent",
+          "type": "tool_execution_start"
+        },
+        {
+          "isError": true,
+          "result": {
+            "content": [
+              {
+                "text": "Tool absent not found",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "terminate": false
+          },
+          "toolCallId": "call",
+          "toolName": "absent",
+          "type": "tool_execution_end"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "Tool absent not found",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": true,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "absent"
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "Tool absent not found",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": true,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "absent"
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-0",
+            "content": [
+              {
+                "arguments": {},
+                "id": "call",
+                "name": "absent",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "toolResults": [
+            {
+              "content": [
+                {
+                  "text": "Tool absent not found",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": true,
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "absent"
+            }
+          ],
+          "type": "turn_end"
+        },
+        {
+          "maxTurns": 1,
+          "type": "max_turns"
+        },
+        {
+          "messages": [
+            {
+              "content": "fixture",
+              "role": "user",
+              "timestamp": 1700000000123
+            },
+            {
+              "api": "faux-0",
+              "content": [
+                {
+                  "arguments": {},
+                  "id": "call",
+                  "name": "absent",
+                  "type": "toolCall"
+                }
+              ],
+              "model": "faux-1",
+              "provider": "faux",
+              "role": "assistant",
+              "stopReason": "toolUse",
+              "timestamp": 0,
+              "usage": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cost": {
+                  "cacheRead": 0.0,
+                  "cacheWrite": 0.0,
+                  "input": 0.0,
+                  "output": 0.0,
+                  "total": 0.0
+                },
+                "input": 39,
+                "output": 3,
+                "totalTokens": 42
+              }
+            },
+            {
+              "content": [
+                {
+                  "text": "Tool absent not found",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": true,
+              "role": "toolResult",
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "absent"
+            }
+          ],
+          "type": "agent_end"
+        }
+      ],
+      "provider_frames": [
+        {
+          "partial": {
+            "api": "faux-0",
+            "content": [],
+            "model": "faux-1",
+            "provider": "faux",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "type": "start"
+        },
+        {
+          "contentIndex": 0,
+          "id": "call",
+          "name": "absent",
+          "type": "toolcall_start"
+        },
+        {
+          "contentIndex": 0,
+          "delta": "{}",
+          "type": "toolcall_delta"
+        },
+        {
+          "contentIndex": 0,
+          "toolCall": {
+            "arguments": {},
+            "id": "call",
+            "name": "absent"
+          },
+          "type": "toolcall_end"
+        },
+        {
+          "message": {
+            "api": "faux-0",
+            "content": [
+              {
+                "arguments": {},
+                "id": "call",
+                "name": "absent",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "reason": "toolUse",
+          "type": "done"
+        }
+      ],
+      "prompt": {
+        "content": "fixture",
+        "role": "user",
+        "timestamp": 1700000000123
+      },
+      "model": {
+        "api": "faux-0",
+        "baseUrl": "http://localhost:0",
+        "contextWindow": 128000,
+        "cost": {
+          "cacheRead": 0.0,
+          "cacheWrite": 0.0,
+          "input": 0.0,
+          "output": 0.0
+        },
+        "id": "faux-1",
+        "input": [
+          "text",
+          "image"
+        ],
+        "maxTokens": 16384,
+        "name": "Faux Model",
+        "provider": "faux",
+        "reasoning": false
+      }
+    },
+    {
+      "case": "missing",
+      "wire": [
+        {
+          "type": "agent_start"
+        },
+        {
+          "type": "turn_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-2",
+            "content": [],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 2,
+              "totalTokens": 41
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "id": "call",
+            "name": "known",
+            "type": "toolcall_start"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "delta": "{}",
+            "type": "toolcall_delta"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "toolCall": {
+              "arguments": {},
+              "id": "call",
+              "name": "known"
+            },
+            "type": "toolcall_end"
+          },
+          "type": "message_update"
+        },
+        {
+          "message": {
+            "api": "faux-2",
+            "content": [
+              {
+                "arguments": {},
+                "id": "call",
+                "name": "known",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 2,
+              "totalTokens": 41
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "args": {},
+          "toolCallId": "call",
+          "toolName": "known",
+          "type": "tool_execution_start"
+        },
+        {
+          "isError": true,
+          "result": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"known\":\n  - count: missing required property\n\nReceived arguments:\n{}",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "terminate": false
+          },
+          "toolCallId": "call",
+          "toolName": "known",
+          "type": "tool_execution_end"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"known\":\n  - count: missing required property\n\nReceived arguments:\n{}",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": true,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "known"
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"known\":\n  - count: missing required property\n\nReceived arguments:\n{}",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": true,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "known"
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-2",
+            "content": [
+              {
+                "arguments": {},
+                "id": "call",
+                "name": "known",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 2,
+              "totalTokens": 41
+            }
+          },
+          "toolResults": [
+            {
+              "content": [
+                {
+                  "text": "Validation failed for tool \"known\":\n  - count: missing required property\n\nReceived arguments:\n{}",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": true,
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "known"
+            }
+          ],
+          "type": "turn_end"
+        },
+        {
+          "maxTurns": 1,
+          "type": "max_turns"
+        },
+        {
+          "messages": [
+            {
+              "content": "fixture",
+              "role": "user",
+              "timestamp": 1700000000123
+            },
+            {
+              "api": "faux-2",
+              "content": [
+                {
+                  "arguments": {},
+                  "id": "call",
+                  "name": "known",
+                  "type": "toolCall"
+                }
+              ],
+              "model": "faux-1",
+              "provider": "faux",
+              "role": "assistant",
+              "stopReason": "toolUse",
+              "timestamp": 0,
+              "usage": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cost": {
+                  "cacheRead": 0.0,
+                  "cacheWrite": 0.0,
+                  "input": 0.0,
+                  "output": 0.0,
+                  "total": 0.0
+                },
+                "input": 39,
+                "output": 2,
+                "totalTokens": 41
+              }
+            },
+            {
+              "content": [
+                {
+                  "text": "Validation failed for tool \"known\":\n  - count: missing required property\n\nReceived arguments:\n{}",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": true,
+              "role": "toolResult",
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "known"
+            }
+          ],
+          "type": "agent_end"
+        }
+      ],
+      "provider_frames": [
+        {
+          "partial": {
+            "api": "faux-2",
+            "content": [],
+            "model": "faux-1",
+            "provider": "faux",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 2,
+              "totalTokens": 41
+            }
+          },
+          "type": "start"
+        },
+        {
+          "contentIndex": 0,
+          "id": "call",
+          "name": "known",
+          "type": "toolcall_start"
+        },
+        {
+          "contentIndex": 0,
+          "delta": "{}",
+          "type": "toolcall_delta"
+        },
+        {
+          "contentIndex": 0,
+          "toolCall": {
+            "arguments": {},
+            "id": "call",
+            "name": "known"
+          },
+          "type": "toolcall_end"
+        },
+        {
+          "message": {
+            "api": "faux-2",
+            "content": [
+              {
+                "arguments": {},
+                "id": "call",
+                "name": "known",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 2,
+              "totalTokens": 41
+            }
+          },
+          "reason": "toolUse",
+          "type": "done"
+        }
+      ],
+      "prompt": {
+        "content": "fixture",
+        "role": "user",
+        "timestamp": 1700000000123
+      },
+      "model": {
+        "api": "faux-2",
+        "baseUrl": "http://localhost:0",
+        "contextWindow": 128000,
+        "cost": {
+          "cacheRead": 0.0,
+          "cacheWrite": 0.0,
+          "input": 0.0,
+          "output": 0.0
+        },
+        "id": "faux-1",
+        "input": [
+          "text",
+          "image"
+        ],
+        "maxTokens": 16384,
+        "name": "Faux Model",
+        "provider": "faux",
+        "reasoning": false
+      }
+    },
+    {
+      "case": "wrong_type",
+      "wire": [
+        {
+          "type": "agent_start"
+        },
+        {
+          "type": "turn_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-4",
+            "content": [],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 5,
+              "totalTokens": 44
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "id": "call",
+            "name": "known",
+            "type": "toolcall_start"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "delta": "{\"count\":{}}",
+            "type": "toolcall_delta"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "toolCall": {
+              "arguments": {
+                "count": {}
+              },
+              "id": "call",
+              "name": "known"
+            },
+            "type": "toolcall_end"
+          },
+          "type": "message_update"
+        },
+        {
+          "message": {
+            "api": "faux-4",
+            "content": [
+              {
+                "arguments": {
+                  "count": {}
+                },
+                "id": "call",
+                "name": "known",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 5,
+              "totalTokens": 44
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "args": {
+            "count": {}
+          },
+          "toolCallId": "call",
+          "toolName": "known",
+          "type": "tool_execution_start"
+        },
+        {
+          "isError": true,
+          "result": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"known\":\n  - count: expected integer, got object\n\nReceived arguments:\n{\n  \"count\": {}\n}",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "terminate": false
+          },
+          "toolCallId": "call",
+          "toolName": "known",
+          "type": "tool_execution_end"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"known\":\n  - count: expected integer, got object\n\nReceived arguments:\n{\n  \"count\": {}\n}",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": true,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "known"
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"known\":\n  - count: expected integer, got object\n\nReceived arguments:\n{\n  \"count\": {}\n}",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": true,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "known"
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-4",
+            "content": [
+              {
+                "arguments": {
+                  "count": {}
+                },
+                "id": "call",
+                "name": "known",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 5,
+              "totalTokens": 44
+            }
+          },
+          "toolResults": [
+            {
+              "content": [
+                {
+                  "text": "Validation failed for tool \"known\":\n  - count: expected integer, got object\n\nReceived arguments:\n{\n  \"count\": {}\n}",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": true,
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "known"
+            }
+          ],
+          "type": "turn_end"
+        },
+        {
+          "maxTurns": 1,
+          "type": "max_turns"
+        },
+        {
+          "messages": [
+            {
+              "content": "fixture",
+              "role": "user",
+              "timestamp": 1700000000123
+            },
+            {
+              "api": "faux-4",
+              "content": [
+                {
+                  "arguments": {
+                    "count": {}
+                  },
+                  "id": "call",
+                  "name": "known",
+                  "type": "toolCall"
+                }
+              ],
+              "model": "faux-1",
+              "provider": "faux",
+              "role": "assistant",
+              "stopReason": "toolUse",
+              "timestamp": 0,
+              "usage": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cost": {
+                  "cacheRead": 0.0,
+                  "cacheWrite": 0.0,
+                  "input": 0.0,
+                  "output": 0.0,
+                  "total": 0.0
+                },
+                "input": 39,
+                "output": 5,
+                "totalTokens": 44
+              }
+            },
+            {
+              "content": [
+                {
+                  "text": "Validation failed for tool \"known\":\n  - count: expected integer, got object\n\nReceived arguments:\n{\n  \"count\": {}\n}",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": true,
+              "role": "toolResult",
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "known"
+            }
+          ],
+          "type": "agent_end"
+        }
+      ],
+      "provider_frames": [
+        {
+          "partial": {
+            "api": "faux-4",
+            "content": [],
+            "model": "faux-1",
+            "provider": "faux",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 5,
+              "totalTokens": 44
+            }
+          },
+          "type": "start"
+        },
+        {
+          "contentIndex": 0,
+          "id": "call",
+          "name": "known",
+          "type": "toolcall_start"
+        },
+        {
+          "contentIndex": 0,
+          "delta": "{\"count\":{}}",
+          "type": "toolcall_delta"
+        },
+        {
+          "contentIndex": 0,
+          "toolCall": {
+            "arguments": {
+              "count": {}
+            },
+            "id": "call",
+            "name": "known"
+          },
+          "type": "toolcall_end"
+        },
+        {
+          "message": {
+            "api": "faux-4",
+            "content": [
+              {
+                "arguments": {
+                  "count": {}
+                },
+                "id": "call",
+                "name": "known",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 5,
+              "totalTokens": 44
+            }
+          },
+          "reason": "toolUse",
+          "type": "done"
+        }
+      ],
+      "prompt": {
+        "content": "fixture",
+        "role": "user",
+        "timestamp": 1700000000123
+      },
+      "model": {
+        "api": "faux-4",
+        "baseUrl": "http://localhost:0",
+        "contextWindow": 128000,
+        "cost": {
+          "cacheRead": 0.0,
+          "cacheWrite": 0.0,
+          "input": 0.0,
+          "output": 0.0
+        },
+        "id": "faux-1",
+        "input": [
+          "text",
+          "image"
+        ],
+        "maxTokens": 16384,
+        "name": "Faux Model",
+        "provider": "faux",
+        "reasoning": false
+      }
+    },
+    {
+      "case": "scalar",
+      "wire": [
+        {
+          "type": "agent_start"
+        },
+        {
+          "type": "turn_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-6",
+            "content": [],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "id": "call",
+            "name": "known",
+            "type": "toolcall_start"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "delta": "\"bad\"",
+            "type": "toolcall_delta"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "toolCall": {
+              "arguments": "bad",
+              "id": "call",
+              "name": "known"
+            },
+            "type": "toolcall_end"
+          },
+          "type": "message_update"
+        },
+        {
+          "message": {
+            "api": "faux-6",
+            "content": [
+              {
+                "arguments": "bad",
+                "id": "call",
+                "name": "known",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "args": "bad",
+          "toolCallId": "call",
+          "toolName": "known",
+          "type": "tool_execution_start"
+        },
+        {
+          "isError": true,
+          "result": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"known\":\n  - root: expected object, got string\n\nReceived arguments:\n\"bad\"",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "terminate": false
+          },
+          "toolCallId": "call",
+          "toolName": "known",
+          "type": "tool_execution_end"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"known\":\n  - root: expected object, got string\n\nReceived arguments:\n\"bad\"",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": true,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "known"
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"known\":\n  - root: expected object, got string\n\nReceived arguments:\n\"bad\"",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": true,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "known"
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-6",
+            "content": [
+              {
+                "arguments": "bad",
+                "id": "call",
+                "name": "known",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "toolResults": [
+            {
+              "content": [
+                {
+                  "text": "Validation failed for tool \"known\":\n  - root: expected object, got string\n\nReceived arguments:\n\"bad\"",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": true,
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "known"
+            }
+          ],
+          "type": "turn_end"
+        },
+        {
+          "maxTurns": 1,
+          "type": "max_turns"
+        },
+        {
+          "messages": [
+            {
+              "content": "fixture",
+              "role": "user",
+              "timestamp": 1700000000123
+            },
+            {
+              "api": "faux-6",
+              "content": [
+                {
+                  "arguments": "bad",
+                  "id": "call",
+                  "name": "known",
+                  "type": "toolCall"
+                }
+              ],
+              "model": "faux-1",
+              "provider": "faux",
+              "role": "assistant",
+              "stopReason": "toolUse",
+              "timestamp": 0,
+              "usage": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cost": {
+                  "cacheRead": 0.0,
+                  "cacheWrite": 0.0,
+                  "input": 0.0,
+                  "output": 0.0,
+                  "total": 0.0
+                },
+                "input": 39,
+                "output": 3,
+                "totalTokens": 42
+              }
+            },
+            {
+              "content": [
+                {
+                  "text": "Validation failed for tool \"known\":\n  - root: expected object, got string\n\nReceived arguments:\n\"bad\"",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": true,
+              "role": "toolResult",
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "known"
+            }
+          ],
+          "type": "agent_end"
+        }
+      ],
+      "provider_frames": [
+        {
+          "partial": {
+            "api": "faux-6",
+            "content": [],
+            "model": "faux-1",
+            "provider": "faux",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "type": "start"
+        },
+        {
+          "contentIndex": 0,
+          "id": "call",
+          "name": "known",
+          "type": "toolcall_start"
+        },
+        {
+          "contentIndex": 0,
+          "delta": "\"bad\"",
+          "type": "toolcall_delta"
+        },
+        {
+          "contentIndex": 0,
+          "toolCall": {
+            "arguments": "bad",
+            "id": "call",
+            "name": "known"
+          },
+          "type": "toolcall_end"
+        },
+        {
+          "message": {
+            "api": "faux-6",
+            "content": [
+              {
+                "arguments": "bad",
+                "id": "call",
+                "name": "known",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "reason": "toolUse",
+          "type": "done"
+        }
+      ],
+      "prompt": {
+        "content": "fixture",
+        "role": "user",
+        "timestamp": 1700000000123
+      },
+      "model": {
+        "api": "faux-6",
+        "baseUrl": "http://localhost:0",
+        "contextWindow": 128000,
+        "cost": {
+          "cacheRead": 0.0,
+          "cacheWrite": 0.0,
+          "input": 0.0,
+          "output": 0.0
+        },
+        "id": "faux-1",
+        "input": [
+          "text",
+          "image"
+        ],
+        "maxTokens": 16384,
+        "name": "Faux Model",
+        "provider": "faux",
+        "reasoning": false
+      }
+    },
+    {
+      "case": "null",
+      "wire": [
+        {
+          "type": "agent_start"
+        },
+        {
+          "type": "turn_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-8",
+            "content": [],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "id": "call",
+            "name": "known",
+            "type": "toolcall_start"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "delta": "null",
+            "type": "toolcall_delta"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "toolCall": {
+              "arguments": null,
+              "id": "call",
+              "name": "known"
+            },
+            "type": "toolcall_end"
+          },
+          "type": "message_update"
+        },
+        {
+          "message": {
+            "api": "faux-8",
+            "content": [
+              {
+                "arguments": null,
+                "id": "call",
+                "name": "known",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "args": null,
+          "toolCallId": "call",
+          "toolName": "known",
+          "type": "tool_execution_start"
+        },
+        {
+          "isError": true,
+          "result": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"known\":\n  - root: expected object, got null\n\nReceived arguments:\nnull",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "terminate": false
+          },
+          "toolCallId": "call",
+          "toolName": "known",
+          "type": "tool_execution_end"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"known\":\n  - root: expected object, got null\n\nReceived arguments:\nnull",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": true,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "known"
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"known\":\n  - root: expected object, got null\n\nReceived arguments:\nnull",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": true,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "known"
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-8",
+            "content": [
+              {
+                "arguments": null,
+                "id": "call",
+                "name": "known",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "toolResults": [
+            {
+              "content": [
+                {
+                  "text": "Validation failed for tool \"known\":\n  - root: expected object, got null\n\nReceived arguments:\nnull",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": true,
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "known"
+            }
+          ],
+          "type": "turn_end"
+        },
+        {
+          "maxTurns": 1,
+          "type": "max_turns"
+        },
+        {
+          "messages": [
+            {
+              "content": "fixture",
+              "role": "user",
+              "timestamp": 1700000000123
+            },
+            {
+              "api": "faux-8",
+              "content": [
+                {
+                  "arguments": null,
+                  "id": "call",
+                  "name": "known",
+                  "type": "toolCall"
+                }
+              ],
+              "model": "faux-1",
+              "provider": "faux",
+              "role": "assistant",
+              "stopReason": "toolUse",
+              "timestamp": 0,
+              "usage": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cost": {
+                  "cacheRead": 0.0,
+                  "cacheWrite": 0.0,
+                  "input": 0.0,
+                  "output": 0.0,
+                  "total": 0.0
+                },
+                "input": 39,
+                "output": 3,
+                "totalTokens": 42
+              }
+            },
+            {
+              "content": [
+                {
+                  "text": "Validation failed for tool \"known\":\n  - root: expected object, got null\n\nReceived arguments:\nnull",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": true,
+              "role": "toolResult",
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "known"
+            }
+          ],
+          "type": "agent_end"
+        }
+      ],
+      "provider_frames": [
+        {
+          "partial": {
+            "api": "faux-8",
+            "content": [],
+            "model": "faux-1",
+            "provider": "faux",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "type": "start"
+        },
+        {
+          "contentIndex": 0,
+          "id": "call",
+          "name": "known",
+          "type": "toolcall_start"
+        },
+        {
+          "contentIndex": 0,
+          "delta": "null",
+          "type": "toolcall_delta"
+        },
+        {
+          "contentIndex": 0,
+          "toolCall": {
+            "arguments": null,
+            "id": "call",
+            "name": "known"
+          },
+          "type": "toolcall_end"
+        },
+        {
+          "message": {
+            "api": "faux-8",
+            "content": [
+              {
+                "arguments": null,
+                "id": "call",
+                "name": "known",
+                "type": "toolCall"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "stopReason": "toolUse",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 39,
+              "output": 3,
+              "totalTokens": 42
+            }
+          },
+          "reason": "toolUse",
+          "type": "done"
+        }
+      ],
+      "prompt": {
+        "content": "fixture",
+        "role": "user",
+        "timestamp": 1700000000123
+      },
+      "model": {
+        "api": "faux-8",
+        "baseUrl": "http://localhost:0",
+        "contextWindow": 128000,
+        "cost": {
+          "cacheRead": 0.0,
+          "cacheWrite": 0.0,
+          "input": 0.0,
+          "output": 0.0
+        },
+        "id": "faux-1",
+        "input": [
+          "text",
+          "image"
+        ],
+        "maxTokens": 16384,
+        "name": "Faux Model",
+        "provider": "faux",
+        "reasoning": false
+      }
+    }
+  ]
+}

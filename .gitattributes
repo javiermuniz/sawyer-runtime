@@ -1,0 +1,13 @@
+# Prompt text and wire fixtures are compared byte for byte. Pin them to LF.
+prompts/** text eol=lf
+**/prompts/** text eol=lf
+crates/host/tests/fixtures/agent_events.json text eol=lf
+crates/host/tests/fixtures/skipped_refusals.json text eol=lf
+src/repository/fixtures/v17-*.json text eol=lf
+src/repository/fixtures/v18-*.json text eol=lf
+src/repository/fixtures/v19-*.json text eol=lf
+*.sh text eol=lf
+
+# Stored session fixtures must keep their exact bytes.
+src/repository/fixtures/*.session binary
+crates/session/src/fixtures/schema8_kernel_keys.chat binary

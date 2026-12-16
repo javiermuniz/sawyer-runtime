@@ -1,0 +1,59 @@
+[package]
+name = "sawyer-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Host-neutral durable model and tool execution kernel"
+readme = "README.md"
+keywords = ["agent", "runtime", "llm", "durable", "execution"]
+categories = ["asynchronous", "development-tools"]
+
+[workspace]
+resolver = "2"
+members = ["crates/messages", "crates/interfaces", "crates/providers", "crates/host", "crates/skills", "crates/skills-fs", "crates/mcp", "crates/session", "crates/session-traces"]
+
+[workspace.package]
+version = "0.2.1"
+edition = "2021"
+license = "MIT"
+authors = ["Sawyer Contributors"]
+repository = "https://github.com/javiermuniz/sawyer-runtime"
+homepage = "https://github.com/javiermuniz/sawyer-runtime"
+
+[dependencies]
+quint-connect = { version = "0.1.2", optional = true }
+anyhow = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"] }
+# Checkpoints retain opaque provider/host numbers exactly across restart.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+futures = "0.3"
+async-stream = "0.3"
+tempfile = "3"
+sha2 = "0.10"
+# Bounded line readers scan payload bytes without per-byte parser dispatch.
+memchr = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
+
+[dev-dependencies]
+# Integration traces exercise the real private import owner, never production consumers.
+sawyer-runtime = { path = ".", features = ["trace-support"] }
+proptest = "1.12"
+quint-connect = "0.1.2"
+anyhow = "1"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[lints]
+workspace = true
+
+[features]
+test-support = []
+trace-support = ["test-support", "dep:quint-connect", "dep:anyhow"]

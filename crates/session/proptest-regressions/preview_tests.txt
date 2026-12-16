@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 86999ca48baa7aa1b73b4bc9cb2366f2e2a93fc5e6f0f4ac243ba879d16831b3 # shrinks to chars = ['\0', '\0', 'a', '¡', 'a', '¡', ' ', '\0', '¡', '0', 'a', '¡', '¡', '0', '\0', '0', '¡', ' ', 'A', '\u{e000}', '\0', '¡', ' ', '¡', '0', 'a', '¡', 'A', '¡', 'a', ' ', ' ', ' ', 'A', '0', '0', '0', '0', '¡', 'A', ' ', '¡', 'A', '¡', 'A', ' ', 'A', ' ', '¡', 'a', '0', '¡', '\0', 'A', '¡', '\u{e000}', ' ', ' ', '\0', '\t', 'a']

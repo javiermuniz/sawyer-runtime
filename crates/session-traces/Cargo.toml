@@ -1,0 +1,26 @@
+[package]
+name = "sawyer-runtime-session-traces"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The archive code of the session crate as a fixture of the kernel trace tests"
+publish = false
+
+# The session crate must not use the feature `trace-support` of the kernel:
+# `tests/session_boundary.rs` of the kernel refuses that edge. This crate
+# joins the two, so the session crate keeps its reviewed edges. It is for
+# tests only: its own tests, and the trace tests of a host that seals a
+# branch with the session crate.
+[dependencies]
+sawyer-runtime = { version = "0.2.1", path = "../..", features = ["trace-support"] }
+sawyer-runtime-session = { version = "0.2.1", path = "../session" }
+serde_json = "1"
+
+[dev-dependencies]
+quint-connect = "0.1.2"
+
+[lints]
+workspace = true

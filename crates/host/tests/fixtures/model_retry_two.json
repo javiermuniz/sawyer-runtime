@@ -1,0 +1,744 @@
+{
+  "scope": "Two explicit provider failures then success through the unchanged native loop; zero retry base delay and fixed provider timestamps. No EOF case.",
+  "rows": [
+    {
+      "case": "terminal_no_start",
+      "event_types": [
+        "agent_start",
+        "turn_start",
+        "message_start",
+        "message_end",
+        "message_start",
+        "message_end",
+        "retry",
+        "message_start",
+        "message_end",
+        "retry",
+        "message_start",
+        "message_end",
+        "turn_end",
+        "agent_end"
+      ],
+      "max_retries": 2,
+      "provided_terminal": {
+        "api": "faux-0",
+        "content": [],
+        "errorMessage": "service unavailable",
+        "failure": {
+          "class": "service",
+          "retryAfterMs": 0,
+          "status": 503
+        },
+        "model": "faux-1",
+        "provider": "faux",
+        "responseId": "terminal-only-id",
+        "stopReason": "error",
+        "timestamp": 1700000000123,
+        "usage": {
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "cost": {
+            "cacheRead": 0.0,
+            "cacheWrite": 0.0,
+            "input": 0.0,
+            "output": 0.0,
+            "total": 0.0
+          },
+          "input": 11,
+          "output": 7,
+          "totalTokens": 0
+        }
+      },
+      "provider_calls": 3,
+      "wire": [
+        {
+          "type": "agent_start"
+        },
+        {
+          "type": "turn_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-0",
+            "content": [],
+            "errorMessage": "service unavailable",
+            "failure": {
+              "class": "service",
+              "retryAfterMs": 0,
+              "status": 503
+            },
+            "model": "faux-1",
+            "provider": "faux",
+            "responseId": "terminal-only-id",
+            "role": "assistant",
+            "stopReason": "error",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 11,
+              "output": 7,
+              "totalTokens": 0
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "api": "faux-0",
+            "content": [],
+            "errorMessage": "service unavailable",
+            "failure": {
+              "class": "service",
+              "retryAfterMs": 0,
+              "status": 503
+            },
+            "model": "faux-1",
+            "provider": "faux",
+            "responseId": "terminal-only-id",
+            "role": "assistant",
+            "stopReason": "error",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 11,
+              "output": 7,
+              "totalTokens": 0
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "attempt": 1,
+          "delayMs": 0,
+          "errorMessage": "service unavailable",
+          "maxAttempts": 2,
+          "type": "retry"
+        },
+        {
+          "message": {
+            "api": "faux-0",
+            "content": [],
+            "errorMessage": "service unavailable",
+            "failure": {
+              "class": "service",
+              "retryAfterMs": 0,
+              "status": 503
+            },
+            "model": "faux-1",
+            "provider": "faux",
+            "responseId": "terminal-only-id",
+            "role": "assistant",
+            "stopReason": "error",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 11,
+              "output": 7,
+              "totalTokens": 0
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "api": "faux-0",
+            "content": [],
+            "errorMessage": "service unavailable",
+            "failure": {
+              "class": "service",
+              "retryAfterMs": 0,
+              "status": 503
+            },
+            "model": "faux-1",
+            "provider": "faux",
+            "responseId": "terminal-only-id",
+            "role": "assistant",
+            "stopReason": "error",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 11,
+              "output": 7,
+              "totalTokens": 0
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "attempt": 2,
+          "delayMs": 0,
+          "errorMessage": "service unavailable",
+          "maxAttempts": 2,
+          "type": "retry"
+        },
+        {
+          "message": {
+            "api": "faux-0",
+            "content": [
+              {
+                "text": "answer",
+                "type": "text"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "stop",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 0,
+              "output": 0,
+              "totalTokens": 0
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "api": "faux-0",
+            "content": [
+              {
+                "text": "answer",
+                "type": "text"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "stop",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 0,
+              "output": 0,
+              "totalTokens": 0
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-0",
+            "content": [
+              {
+                "text": "answer",
+                "type": "text"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "stop",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 0,
+              "output": 0,
+              "totalTokens": 0
+            }
+          },
+          "toolResults": [],
+          "type": "turn_end"
+        },
+        {
+          "messages": [
+            {
+              "content": "fixture",
+              "role": "user",
+              "timestamp": 1700000000123
+            },
+            {
+              "api": "faux-0",
+              "content": [
+                {
+                  "text": "answer",
+                  "type": "text"
+                }
+              ],
+              "model": "faux-1",
+              "provider": "faux",
+              "role": "assistant",
+              "stopReason": "stop",
+              "timestamp": 1700000000123,
+              "usage": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cost": {
+                  "cacheRead": 0.0,
+                  "cacheWrite": 0.0,
+                  "input": 0.0,
+                  "output": 0.0,
+                  "total": 0.0
+                },
+                "input": 0,
+                "output": 0,
+                "totalTokens": 0
+              }
+            }
+          ],
+          "type": "agent_end"
+        }
+      ]
+    },
+    {
+      "case": "partial_terminal",
+      "event_types": [
+        "agent_start",
+        "turn_start",
+        "message_start",
+        "message_end",
+        "message_start",
+        "message_update",
+        "message_update",
+        "message_end",
+        "retry",
+        "message_start",
+        "message_update",
+        "message_update",
+        "message_end",
+        "retry",
+        "message_start",
+        "message_end",
+        "turn_end",
+        "agent_end"
+      ],
+      "max_retries": 2,
+      "provided_terminal": {
+        "api": "faux-2",
+        "content": [
+          {
+            "text": "provider final partial",
+            "type": "text"
+          }
+        ],
+        "errorMessage": "service unavailable",
+        "failure": {
+          "class": "service",
+          "retryAfterMs": 0,
+          "status": 503
+        },
+        "model": "faux-1",
+        "provider": "faux",
+        "responseId": "terminal-only-id",
+        "stopReason": "error",
+        "timestamp": 1700000000123,
+        "usage": {
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "cost": {
+            "cacheRead": 0.0,
+            "cacheWrite": 0.0,
+            "input": 0.0,
+            "output": 0.0,
+            "total": 0.0
+          },
+          "input": 11,
+          "output": 7,
+          "totalTokens": 0
+        }
+      },
+      "provider_calls": 3,
+      "wire": [
+        {
+          "type": "agent_start"
+        },
+        {
+          "type": "turn_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": "fixture",
+            "role": "user",
+            "timestamp": 1700000000123
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-2",
+            "content": [],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "stop",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 0,
+              "output": 0,
+              "totalTokens": 0
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "type": "text_start"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "delta": "visible partial",
+            "type": "text_delta"
+          },
+          "type": "message_update"
+        },
+        {
+          "message": {
+            "api": "faux-2",
+            "content": [
+              {
+                "text": "provider final partial",
+                "type": "text"
+              }
+            ],
+            "errorMessage": "service unavailable",
+            "failure": {
+              "class": "service",
+              "retryAfterMs": 0,
+              "status": 503
+            },
+            "model": "faux-1",
+            "provider": "faux",
+            "responseId": "terminal-only-id",
+            "role": "assistant",
+            "stopReason": "error",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 11,
+              "output": 7,
+              "totalTokens": 0
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "attempt": 1,
+          "delayMs": 0,
+          "errorMessage": "service unavailable",
+          "maxAttempts": 2,
+          "type": "retry"
+        },
+        {
+          "message": {
+            "api": "faux-2",
+            "content": [],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "stop",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 0,
+              "output": 0,
+              "totalTokens": 0
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "type": "text_start"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "delta": "visible partial",
+            "type": "text_delta"
+          },
+          "type": "message_update"
+        },
+        {
+          "message": {
+            "api": "faux-2",
+            "content": [
+              {
+                "text": "provider final partial",
+                "type": "text"
+              }
+            ],
+            "errorMessage": "service unavailable",
+            "failure": {
+              "class": "service",
+              "retryAfterMs": 0,
+              "status": 503
+            },
+            "model": "faux-1",
+            "provider": "faux",
+            "responseId": "terminal-only-id",
+            "role": "assistant",
+            "stopReason": "error",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 11,
+              "output": 7,
+              "totalTokens": 0
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "attempt": 2,
+          "delayMs": 0,
+          "errorMessage": "service unavailable",
+          "maxAttempts": 2,
+          "type": "retry"
+        },
+        {
+          "message": {
+            "api": "faux-2",
+            "content": [
+              {
+                "text": "answer",
+                "type": "text"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "stop",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 0,
+              "output": 0,
+              "totalTokens": 0
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "api": "faux-2",
+            "content": [
+              {
+                "text": "answer",
+                "type": "text"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "stop",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 0,
+              "output": 0,
+              "totalTokens": 0
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "faux-2",
+            "content": [
+              {
+                "text": "answer",
+                "type": "text"
+              }
+            ],
+            "model": "faux-1",
+            "provider": "faux",
+            "role": "assistant",
+            "stopReason": "stop",
+            "timestamp": 1700000000123,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 0,
+              "output": 0,
+              "totalTokens": 0
+            }
+          },
+          "toolResults": [],
+          "type": "turn_end"
+        },
+        {
+          "messages": [
+            {
+              "content": "fixture",
+              "role": "user",
+              "timestamp": 1700000000123
+            },
+            {
+              "api": "faux-2",
+              "content": [
+                {
+                  "text": "answer",
+                  "type": "text"
+                }
+              ],
+              "model": "faux-1",
+              "provider": "faux",
+              "role": "assistant",
+              "stopReason": "stop",
+              "timestamp": 1700000000123,
+              "usage": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cost": {
+                  "cacheRead": 0.0,
+                  "cacheWrite": 0.0,
+                  "input": 0.0,
+                  "output": 0.0,
+                  "total": 0.0
+                },
+                "input": 0,
+                "output": 0,
+                "totalTokens": 0
+              }
+            }
+          ],
+          "type": "agent_end"
+        }
+      ]
+    }
+  ]
+}

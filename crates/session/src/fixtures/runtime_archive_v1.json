@@ -1,0 +1,502 @@
+{
+  "version": 1,
+  "lane": "lane",
+  "run": 2,
+  "epoch": 3,
+  "messages": [
+    {
+      "id": "same",
+      "role": "User",
+      "content": [
+        {
+          "Text": "question"
+        }
+      ],
+      "metadata": {
+        "responses_replay": {
+          "version": 1,
+          "items": [
+            {
+              "encrypted_content": "opaque replay"
+            }
+          ]
+        },
+        "future": {
+          "nested": [
+            null,
+            true,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "id": "same",
+      "role": "Assistant",
+      "content": [
+        {
+          "Text": "thinking"
+        },
+        {
+          "Image": {
+            "mime": "image/png",
+            "source": {
+              "uri": "opaque image"
+            }
+          }
+        },
+        {
+          "Extension": {
+            "namespace": "provider.reasoning",
+            "value": {
+              "encrypted": "secret"
+            }
+          }
+        },
+        {
+          "ToolCall": {
+            "id": "call",
+            "name": "write",
+            "arguments": {
+              "Complete": {
+                "path": "é/日本語",
+                "content": "text"
+              }
+            },
+            "metadata": {
+              "thought_signature": "opaque signature"
+            }
+          }
+        }
+      ],
+      "metadata": {
+        "responses_replay": {
+          "version": 1,
+          "items": [
+            {
+              "encrypted_content": "opaque replay"
+            }
+          ]
+        },
+        "future": {
+          "nested": [
+            null,
+            true,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "id": "result",
+      "role": "Tool",
+      "content": [
+        {
+          "ToolResult": {
+            "call": "call",
+            "value": {
+              "content": "saved"
+            },
+            "error": false
+          }
+        }
+      ],
+      "metadata": {
+        "responses_replay": {
+          "version": 1,
+          "items": [
+            {
+              "encrypted_content": "opaque replay"
+            }
+          ]
+        },
+        "future": {
+          "nested": [
+            null,
+            true,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "id": "answer",
+      "role": "Assistant",
+      "content": [
+        {
+          "Text": "answer"
+        }
+      ],
+      "metadata": {
+        "responses_replay": {
+          "version": 1,
+          "items": [
+            {
+              "encrypted_content": "opaque replay"
+            }
+          ]
+        },
+        "future": {
+          "nested": [
+            null,
+            true,
+            1
+          ]
+        }
+      }
+    }
+  ],
+  "input_turns": [
+    0
+  ],
+  "tree": {
+    "records": [
+      {
+        "before_message": 0,
+        "parent": "Source",
+        "entry": {
+          "type": "custom",
+          "id": "custom",
+          "parentId": null,
+          "timestamp": "2026-11-15T00:00:00Z",
+          "customType": "extension",
+          "data": {
+            "full": "value"
+          }
+        }
+      },
+      {
+        "before_message": 4,
+        "parent": "Source",
+        "entry": {
+          "type": "leaf",
+          "id": "leaf",
+          "parentId": "answer",
+          "timestamp": "2026-11-15T00:01:00Z",
+          "targetId": "answer"
+        }
+      }
+    ],
+    "timestamps": {
+      "0": "2026-11-15T00:00:01Z"
+    },
+    "parents": {
+      "0": null,
+      "1": "same"
+    }
+  },
+  "settings": {
+    "model": {
+      "provider": "test",
+      "id": "model"
+    },
+    "thinking": "high",
+    "tools": [
+      "read",
+      "write"
+    ]
+  },
+  "interrupted": [
+    {
+      "operation": {
+        "lane": "lane",
+        "owner": 4,
+        "run": 2,
+        "sequence": 9
+      },
+      "message_count": 4,
+      "message": {
+        "id": "raw",
+        "role": "Assistant",
+        "content": [
+          {
+            "Text": "interrupted text"
+          },
+          {
+            "ToolCall": {
+              "id": "call",
+              "name": "write",
+              "arguments": {
+                "Invalid": {
+                  "raw": "{unfinished",
+                  "reason": "truncated arguments"
+                }
+              },
+              "metadata": {
+                "thought_signature": "opaque signature"
+              }
+            }
+          }
+        ],
+        "metadata": {
+          "responses_replay": {
+            "version": 1,
+            "items": [
+              {
+                "encrypted_content": "opaque replay"
+              }
+            ]
+          },
+          "future": {
+            "nested": [
+              null,
+              true,
+              1
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "pending_interruption": {
+    "operation": {
+      "lane": "lane",
+      "owner": 4,
+      "run": 2,
+      "sequence": 9
+    },
+    "message": {
+      "id": "partial",
+      "role": "Assistant",
+      "content": [
+        {
+          "Text": "safe visible projection"
+        }
+      ],
+      "metadata": {
+        "responses_replay": {
+          "version": 1,
+          "items": [
+            {
+              "encrypted_content": "opaque replay"
+            }
+          ]
+        },
+        "future": {
+          "nested": [
+            null,
+            true,
+            1
+          ]
+        }
+      }
+    }
+  },
+  "context": {
+    "pinned": [
+      {
+        "id": "pinned",
+        "role": "System",
+        "content": [
+          {
+            "Text": "pinned"
+          }
+        ],
+        "metadata": {
+          "responses_replay": {
+            "version": 1,
+            "items": [
+              {
+                "encrypted_content": "opaque replay"
+              }
+            ]
+          },
+          "future": {
+            "nested": [
+              null,
+              true,
+              1
+            ]
+          }
+        }
+      }
+    ],
+    "durable": {
+      "cut": 1,
+      "summary": [
+        {
+          "id": "summary",
+          "role": "User",
+          "content": [
+            {
+              "Text": "durable summary"
+            }
+          ],
+          "metadata": {
+            "responses_replay": {
+              "version": 1,
+              "items": [
+                {
+                  "encrypted_content": "opaque replay"
+                }
+              ]
+            },
+            "future": {
+              "nested": [
+                null,
+                true,
+                1
+              ]
+            }
+          }
+        }
+      ],
+      "kind": "Compacted",
+      "stamp": 4
+    },
+    "view": {
+      "cut": 4,
+      "summary": [
+        {
+          "id": "view",
+          "role": "User",
+          "content": [
+            {
+              "Text": "view provenance"
+            }
+          ],
+          "metadata": {
+            "responses_replay": {
+              "version": 1,
+              "items": [
+                {
+                  "encrypted_content": "opaque replay"
+                }
+              ]
+            },
+            "future": {
+              "nested": [
+                null,
+                true,
+                1
+              ]
+            }
+          }
+        }
+      ],
+      "kind": "RequestOnly",
+      "stamp": 4
+    },
+    "frontier": 4
+  },
+  "historical_unknown": [
+    {
+      "operation": {
+        "lane": "lane",
+        "owner": 4,
+        "run": 2,
+        "sequence": 6
+      },
+      "call": {
+        "id": "call",
+        "name": "write",
+        "arguments": {
+          "Complete": {
+            "path": "é/日本語",
+            "content": "text"
+          }
+        },
+        "metadata": {
+          "thought_signature": "opaque signature"
+        }
+      },
+      "reason": "lost response"
+    }
+  ],
+  "current_unknown": [
+    {
+      "operation": {
+        "lane": "lane",
+        "owner": 4,
+        "run": 2,
+        "sequence": 7
+      },
+      "call": {
+        "id": "call",
+        "name": "write",
+        "arguments": {
+          "Invalid": {
+            "raw": "{unfinished",
+            "reason": "truncated arguments"
+          }
+        },
+        "metadata": {
+          "thought_signature": "opaque signature"
+        }
+      },
+      "reason": "unknown raw arguments"
+    }
+  ],
+  "pending_inputs": [
+    {
+      "id": "control-1",
+      "sequence": 8,
+      "admission_run": 2,
+      "run": 2,
+      "principal": "operator",
+      "scope": "scope",
+      "kind": "Steer",
+      "message": {
+        "id": "prompt-id",
+        "role": "User",
+        "content": [
+          {
+            "Text": "pending steer"
+          }
+        ],
+        "metadata": {
+          "responses_replay": {
+            "version": 1,
+            "items": [
+              {
+                "encrypted_content": "opaque replay"
+              }
+            ]
+          },
+          "future": {
+            "nested": [
+              null,
+              true,
+              1
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "control-2",
+      "sequence": 9,
+      "admission_run": 2,
+      "run": 2,
+      "principal": "operator",
+      "scope": "scope",
+      "kind": "FollowUp",
+      "message": {
+        "id": "prompt-id",
+        "role": "User",
+        "content": [
+          {
+            "Text": "pending followup"
+          }
+        ],
+        "metadata": {
+          "responses_replay": {
+            "version": 1,
+            "items": [
+              {
+                "encrypted_content": "opaque replay"
+              }
+            ]
+          },
+          "future": {
+            "nested": [
+              null,
+              true,
+              1
+            ]
+          }
+        }
+      }
+    }
+  ]
+}
