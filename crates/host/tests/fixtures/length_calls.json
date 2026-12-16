@@ -1,0 +1,929 @@
+{
+  "clock_ms": 1700000000123,
+  "source": "real Anthropic provider and native run_agent_loop; Linux process-local realtime clock shim; assistant timestamps remain provider zero; no wire normalization",
+  "rows": [
+    {
+      "case": "complete",
+      "executed_arguments": [
+        {
+          "index": 1
+        }
+      ],
+      "provider_final": {
+        "api": "anthropic-messages",
+        "content": [
+          {
+            "arguments": {
+              "index": 1
+            },
+            "id": "call",
+            "name": "fixture",
+            "type": "toolCall"
+          }
+        ],
+        "model": "fixture",
+        "provider": "fixture",
+        "responseId": "fixture",
+        "stopReason": "length",
+        "timestamp": 0,
+        "usage": {
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "cost": {
+            "cacheRead": 0.0,
+            "cacheWrite": 0.0,
+            "input": 0.0,
+            "output": 0.0,
+            "total": 0.0
+          },
+          "input": 1,
+          "output": 512,
+          "totalTokens": 513
+        }
+      },
+      "raw_arguments": "{\"index\":1}",
+      "wire": [
+        {
+          "type": "agent_start"
+        },
+        {
+          "type": "turn_start"
+        },
+        {
+          "message": {
+            "api": "anthropic-messages",
+            "content": [],
+            "model": "fixture",
+            "provider": "fixture",
+            "responseId": "fixture",
+            "role": "assistant",
+            "stopReason": "stop",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 1,
+              "output": 0,
+              "totalTokens": 1
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "id": "call",
+            "name": "fixture",
+            "type": "toolcall_start"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "delta": "{\"index\":1}",
+            "type": "toolcall_delta"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "toolCall": {
+              "arguments": {
+                "index": 1
+              },
+              "id": "call",
+              "name": "fixture"
+            },
+            "type": "toolcall_end"
+          },
+          "type": "message_update"
+        },
+        {
+          "message": {
+            "api": "anthropic-messages",
+            "content": [
+              {
+                "arguments": {
+                  "index": 1
+                },
+                "id": "call",
+                "name": "fixture",
+                "type": "toolCall"
+              }
+            ],
+            "model": "fixture",
+            "provider": "fixture",
+            "responseId": "fixture",
+            "role": "assistant",
+            "stopReason": "length",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 1,
+              "output": 512,
+              "totalTokens": 513
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "hasText": false,
+          "maxTokens": null,
+          "type": "truncated"
+        },
+        {
+          "args": {
+            "index": 1
+          },
+          "toolCallId": "call",
+          "toolName": "fixture",
+          "type": "tool_execution_start"
+        },
+        {
+          "isError": false,
+          "result": {
+            "content": [
+              {
+                "text": "executed local fixture",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "terminate": false
+          },
+          "toolCallId": "call",
+          "toolName": "fixture",
+          "type": "tool_execution_end"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "executed local fixture",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": false,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "fixture"
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "executed local fixture",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": false,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "fixture"
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "anthropic-messages",
+            "content": [
+              {
+                "arguments": {
+                  "index": 1
+                },
+                "id": "call",
+                "name": "fixture",
+                "type": "toolCall"
+              }
+            ],
+            "model": "fixture",
+            "provider": "fixture",
+            "responseId": "fixture",
+            "role": "assistant",
+            "stopReason": "length",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 1,
+              "output": 512,
+              "totalTokens": 513
+            }
+          },
+          "toolResults": [
+            {
+              "content": [
+                {
+                  "text": "executed local fixture",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": false,
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "fixture"
+            }
+          ],
+          "type": "turn_end"
+        },
+        {
+          "maxTurns": 1,
+          "type": "max_turns"
+        },
+        {
+          "messages": [
+            {
+              "api": "anthropic-messages",
+              "content": [
+                {
+                  "arguments": {
+                    "index": 1
+                  },
+                  "id": "call",
+                  "name": "fixture",
+                  "type": "toolCall"
+                }
+              ],
+              "model": "fixture",
+              "provider": "fixture",
+              "responseId": "fixture",
+              "role": "assistant",
+              "stopReason": "length",
+              "timestamp": 0,
+              "usage": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cost": {
+                  "cacheRead": 0.0,
+                  "cacheWrite": 0.0,
+                  "input": 0.0,
+                  "output": 0.0,
+                  "total": 0.0
+                },
+                "input": 1,
+                "output": 512,
+                "totalTokens": 513
+              }
+            },
+            {
+              "content": [
+                {
+                  "text": "executed local fixture",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": false,
+              "role": "toolResult",
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "fixture"
+            }
+          ],
+          "type": "agent_end"
+        }
+      ]
+    },
+    {
+      "case": "cut_repaired",
+      "executed_arguments": [
+        {
+          "index": 1
+        }
+      ],
+      "provider_final": {
+        "api": "anthropic-messages",
+        "content": [
+          {
+            "arguments": {
+              "index": 1
+            },
+            "id": "call",
+            "name": "fixture",
+            "type": "toolCall"
+          }
+        ],
+        "model": "fixture",
+        "provider": "fixture",
+        "responseId": "fixture",
+        "stopReason": "length",
+        "timestamp": 0,
+        "usage": {
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "cost": {
+            "cacheRead": 0.0,
+            "cacheWrite": 0.0,
+            "input": 0.0,
+            "output": 0.0,
+            "total": 0.0
+          },
+          "input": 1,
+          "output": 512,
+          "totalTokens": 513
+        }
+      },
+      "raw_arguments": "{\"index\":1",
+      "wire": [
+        {
+          "type": "agent_start"
+        },
+        {
+          "type": "turn_start"
+        },
+        {
+          "message": {
+            "api": "anthropic-messages",
+            "content": [],
+            "model": "fixture",
+            "provider": "fixture",
+            "responseId": "fixture",
+            "role": "assistant",
+            "stopReason": "stop",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 1,
+              "output": 0,
+              "totalTokens": 1
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "id": "call",
+            "name": "fixture",
+            "type": "toolcall_start"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "delta": "{\"index\":1",
+            "type": "toolcall_delta"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "toolCall": {
+              "arguments": {
+                "index": 1
+              },
+              "id": "call",
+              "name": "fixture"
+            },
+            "type": "toolcall_end"
+          },
+          "type": "message_update"
+        },
+        {
+          "message": {
+            "api": "anthropic-messages",
+            "content": [
+              {
+                "arguments": {
+                  "index": 1
+                },
+                "id": "call",
+                "name": "fixture",
+                "type": "toolCall"
+              }
+            ],
+            "model": "fixture",
+            "provider": "fixture",
+            "responseId": "fixture",
+            "role": "assistant",
+            "stopReason": "length",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 1,
+              "output": 512,
+              "totalTokens": 513
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "hasText": false,
+          "maxTokens": null,
+          "type": "truncated"
+        },
+        {
+          "args": {
+            "index": 1
+          },
+          "toolCallId": "call",
+          "toolName": "fixture",
+          "type": "tool_execution_start"
+        },
+        {
+          "isError": false,
+          "result": {
+            "content": [
+              {
+                "text": "executed local fixture",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "terminate": false
+          },
+          "toolCallId": "call",
+          "toolName": "fixture",
+          "type": "tool_execution_end"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "executed local fixture",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": false,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "fixture"
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "executed local fixture",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": false,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "fixture"
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "anthropic-messages",
+            "content": [
+              {
+                "arguments": {
+                  "index": 1
+                },
+                "id": "call",
+                "name": "fixture",
+                "type": "toolCall"
+              }
+            ],
+            "model": "fixture",
+            "provider": "fixture",
+            "responseId": "fixture",
+            "role": "assistant",
+            "stopReason": "length",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 1,
+              "output": 512,
+              "totalTokens": 513
+            }
+          },
+          "toolResults": [
+            {
+              "content": [
+                {
+                  "text": "executed local fixture",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": false,
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "fixture"
+            }
+          ],
+          "type": "turn_end"
+        },
+        {
+          "maxTurns": 1,
+          "type": "max_turns"
+        },
+        {
+          "messages": [
+            {
+              "api": "anthropic-messages",
+              "content": [
+                {
+                  "arguments": {
+                    "index": 1
+                  },
+                  "id": "call",
+                  "name": "fixture",
+                  "type": "toolCall"
+                }
+              ],
+              "model": "fixture",
+              "provider": "fixture",
+              "responseId": "fixture",
+              "role": "assistant",
+              "stopReason": "length",
+              "timestamp": 0,
+              "usage": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cost": {
+                  "cacheRead": 0.0,
+                  "cacheWrite": 0.0,
+                  "input": 0.0,
+                  "output": 0.0,
+                  "total": 0.0
+                },
+                "input": 1,
+                "output": 512,
+                "totalTokens": 513
+              }
+            },
+            {
+              "content": [
+                {
+                  "text": "executed local fixture",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": false,
+              "role": "toolResult",
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "fixture"
+            }
+          ],
+          "type": "agent_end"
+        }
+      ]
+    },
+    {
+      "case": "cut_missing_required",
+      "executed_arguments": [],
+      "provider_final": {
+        "api": "anthropic-messages",
+        "content": [
+          {
+            "arguments": {},
+            "id": "call",
+            "name": "fixture",
+            "type": "toolCall"
+          }
+        ],
+        "model": "fixture",
+        "provider": "fixture",
+        "responseId": "fixture",
+        "stopReason": "length",
+        "timestamp": 0,
+        "usage": {
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "cost": {
+            "cacheRead": 0.0,
+            "cacheWrite": 0.0,
+            "input": 0.0,
+            "output": 0.0,
+            "total": 0.0
+          },
+          "input": 1,
+          "output": 512,
+          "totalTokens": 513
+        }
+      },
+      "raw_arguments": "{\"index\":",
+      "wire": [
+        {
+          "type": "agent_start"
+        },
+        {
+          "type": "turn_start"
+        },
+        {
+          "message": {
+            "api": "anthropic-messages",
+            "content": [],
+            "model": "fixture",
+            "provider": "fixture",
+            "responseId": "fixture",
+            "role": "assistant",
+            "stopReason": "stop",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 1,
+              "output": 0,
+              "totalTokens": 1
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "id": "call",
+            "name": "fixture",
+            "type": "toolcall_start"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "delta": "{\"index\":",
+            "type": "toolcall_delta"
+          },
+          "type": "message_update"
+        },
+        {
+          "assistantMessageEvent": {
+            "contentIndex": 0,
+            "toolCall": {
+              "arguments": {},
+              "id": "call",
+              "name": "fixture"
+            },
+            "type": "toolcall_end"
+          },
+          "type": "message_update"
+        },
+        {
+          "message": {
+            "api": "anthropic-messages",
+            "content": [
+              {
+                "arguments": {},
+                "id": "call",
+                "name": "fixture",
+                "type": "toolCall"
+              }
+            ],
+            "model": "fixture",
+            "provider": "fixture",
+            "responseId": "fixture",
+            "role": "assistant",
+            "stopReason": "length",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 1,
+              "output": 512,
+              "totalTokens": 513
+            }
+          },
+          "type": "message_end"
+        },
+        {
+          "hasText": false,
+          "maxTokens": null,
+          "type": "truncated"
+        },
+        {
+          "args": {},
+          "toolCallId": "call",
+          "toolName": "fixture",
+          "type": "tool_execution_start"
+        },
+        {
+          "isError": true,
+          "result": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"fixture\":\n  - index: missing required property\n\nReceived arguments:\n{}",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "terminate": false
+          },
+          "toolCallId": "call",
+          "toolName": "fixture",
+          "type": "tool_execution_end"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"fixture\":\n  - index: missing required property\n\nReceived arguments:\n{}",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": true,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "fixture"
+          },
+          "type": "message_start"
+        },
+        {
+          "message": {
+            "content": [
+              {
+                "text": "Validation failed for tool \"fixture\":\n  - index: missing required property\n\nReceived arguments:\n{}",
+                "type": "text"
+              }
+            ],
+            "details": null,
+            "isError": true,
+            "role": "toolResult",
+            "timestamp": 1700000000123,
+            "toolCallId": "call",
+            "toolName": "fixture"
+          },
+          "type": "message_end"
+        },
+        {
+          "message": {
+            "api": "anthropic-messages",
+            "content": [
+              {
+                "arguments": {},
+                "id": "call",
+                "name": "fixture",
+                "type": "toolCall"
+              }
+            ],
+            "model": "fixture",
+            "provider": "fixture",
+            "responseId": "fixture",
+            "role": "assistant",
+            "stopReason": "length",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 1,
+              "output": 512,
+              "totalTokens": 513
+            }
+          },
+          "toolResults": [
+            {
+              "content": [
+                {
+                  "text": "Validation failed for tool \"fixture\":\n  - index: missing required property\n\nReceived arguments:\n{}",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": true,
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "fixture"
+            }
+          ],
+          "type": "turn_end"
+        },
+        {
+          "maxTurns": 1,
+          "type": "max_turns"
+        },
+        {
+          "messages": [
+            {
+              "api": "anthropic-messages",
+              "content": [
+                {
+                  "arguments": {},
+                  "id": "call",
+                  "name": "fixture",
+                  "type": "toolCall"
+                }
+              ],
+              "model": "fixture",
+              "provider": "fixture",
+              "responseId": "fixture",
+              "role": "assistant",
+              "stopReason": "length",
+              "timestamp": 0,
+              "usage": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "cost": {
+                  "cacheRead": 0.0,
+                  "cacheWrite": 0.0,
+                  "input": 0.0,
+                  "output": 0.0,
+                  "total": 0.0
+                },
+                "input": 1,
+                "output": 512,
+                "totalTokens": 513
+              }
+            },
+            {
+              "content": [
+                {
+                  "text": "Validation failed for tool \"fixture\":\n  - index: missing required property\n\nReceived arguments:\n{}",
+                  "type": "text"
+                }
+              ],
+              "details": null,
+              "isError": true,
+              "role": "toolResult",
+              "timestamp": 1700000000123,
+              "toolCallId": "call",
+              "toolName": "fixture"
+            }
+          ],
+          "type": "agent_end"
+        }
+      ]
+    }
+  ]
+}

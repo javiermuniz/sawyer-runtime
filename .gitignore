@@ -1,0 +1,11 @@
+/target/
+_apalache-out/
+tmp/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+__pycache__/
+# A copy of a model file that the gate writes for one proof.
+.one-*.qnt

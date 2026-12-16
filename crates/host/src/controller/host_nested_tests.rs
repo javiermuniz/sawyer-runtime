@@ -1,0 +1,921 @@
+//! Nested tool calls through the full controller host. A script tool makes
+//! calls with its `NestedCalls` handle. Each call goes through the real
+//! catalog, the schema validation, `Tool::check`, the injected `Authorizer`,
+//! a committed grant, the grant verifier, and a committed receipt.
+use super::*;
+use sawyer_runtime::checkpoint::{NestedState, ToolState};
+
+/// What the script does with its calls.
+#[derive(Clone, Copy, PartialEq)]
+enum Order {
+    OneAtATime,
+    Together,
+}
+
+/// The definition of each script tool of this file.
+fn script_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: "script".into(),
+        label: "script".into(),
+        description: String::new(),
+        parameters: json!({"type":"object","properties":{"paths":{"type":"array"}},"required":["paths"]}),
+    }
+}
+
+/// The call of the model for the script tool.
+fn script_call(arguments: Value) -> ToolCall {
+    ToolCall {
+        id: "call".into(),
+        name: "script".into(),
+        arguments,
+        thought_signature: None,
+    }
+}
+
+/// One turn of the executor: the task gives its turn one time.
+async fn one_turn() {
+    let mut turned = false;
+    futures::future::poll_fn(|cx| {
+        if std::mem::replace(&mut turned, true) {
+            std::task::Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// A tool that calls `read` for each of its `paths` arguments.
+struct ScriptTool {
+    order: Order,
+    called: &'static str,
+    /// One line for each start notice that the script got.
+    trace: Arc<Mutex<Vec<String>>>,
+}
+impl Tool for ScriptTool {
+    fn definition(&self) -> ToolDefinition {
+        script_definition()
+    }
+    fn execute(&self, _: ToolInvocation, _: AbortSignal) -> ToolEventStream<'_> {
+        panic!("the controller calls execute_nested")
+    }
+    fn execute_nested(
+        &self,
+        input: ToolInvocation,
+        _: AbortSignal,
+        calls: NestedCalls,
+    ) -> ToolEventStream<'_> {
+        Box::pin(async_stream::stream! {
+            let paths = input.arguments["paths"].as_array().cloned().unwrap_or_default();
+            yield ToolEvent::Progress(ToolOutput::text("script progress"));
+            let one = |path: Value| {
+                let calls = calls.clone();
+                async move {
+                    let name = path["path"].as_str().unwrap_or("none").to_owned();
+                    let mut pending = calls.begin(self.called, path);
+                    // The notice comes when the called tool starts. It is
+                    // false for a call that ends with no dispatch.
+                    let started = pending.started().await;
+                    self.trace.lock().unwrap().push(format!("{name} started={started}"));
+                    describe(pending.outcome().await)
+                }
+            };
+            let seen = match self.order {
+                Order::OneAtATime => {
+                    let mut seen = Vec::new();
+                    for path in paths {
+                        seen.push(one(path).await);
+                    }
+                    seen
+                }
+                Order::Together => futures::future::join_all(paths.into_iter().map(one)).await,
+            };
+            yield ToolEvent::Complete(ToolCompletion::Known {
+                output: ToolOutput::text(seen.join("|")),
+                error: false,
+            });
+        })
+    }
+}
+
+fn describe(outcome: NestedOutcome) -> String {
+    match outcome {
+        NestedOutcome::Completed { output, error } => {
+            let text = match output.content.first() {
+                Some(sawyer_runtime_messages::InputContent::Text(text)) => text.text.clone(),
+                _ => String::new(),
+            };
+            format!("{text} error={error}")
+        }
+        NestedOutcome::Skipped { code, text } => format!("{code}: {text}"),
+        NestedOutcome::Unknown { reason } => format!("unknown: {reason}"),
+    }
+}
+
+struct ReadTool {
+    calls: Arc<Calls>,
+}
+impl Tool for ReadTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "read".into(),
+            label: "read".into(),
+            description: String::new(),
+            parameters: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+        }
+    }
+    fn check(&self, arguments: &Value) -> Result<ToolCheck, ToolError> {
+        if arguments["path"] == "check.txt" {
+            return Err(ToolError("fixture check failure".into()));
+        }
+        Ok(ToolCheck {
+            effect: ToolEffect::ReadOnly,
+        })
+    }
+    fn execute(&self, input: ToolInvocation, _: AbortSignal) -> ToolEventStream<'_> {
+        Box::pin(async_stream::stream! {
+            let path = input.arguments["path"].as_str().unwrap_or_default().to_owned();
+            self.calls.invoked.lock().unwrap().push(input);
+            let count = self.calls.active.fetch_add(1, Ordering::Relaxed) + 1;
+            self.calls.peak.fetch_max(count, Ordering::Relaxed);
+            let _active = Active(self.calls.clone());
+            yield ToolEvent::Progress(ToolOutput::text("read progress"));
+            // One turn of the executor, so that calls can overlap.
+            one_turn().await;
+            yield ToolEvent::Complete(ToolCompletion::Known {
+                output: ToolOutput::text(format!("text of {path}")),
+                error: false,
+            });
+        })
+    }
+}
+
+/// The policy of the host. It decides from the original arguments.
+#[derive(Default)]
+struct NestedPolicy {
+    seen: Mutex<Vec<(String, String, u64, u64)>>,
+    /// The parent call of each request, and its nested flag.
+    parents: Mutex<Vec<(Option<String>, bool)>>,
+    /// The open question for `ask.txt`. Send to allow the call.
+    question: Mutex<Option<oneshot::Sender<()>>>,
+    dismissed: Arc<AtomicUsize>,
+}
+struct Question(Arc<AtomicUsize>);
+impl Drop for Question {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+impl Authorizer for NestedPolicy {
+    fn decide<'a>(&'a self, request: Request<'a>) -> BoxFuture<'a, Decision> {
+        let identity = request.identity;
+        self.seen.lock().unwrap().push((
+            identity.call.id.0.clone(),
+            identity.call.name.clone(),
+            identity.round,
+            identity.epoch,
+        ));
+        self.parents.lock().unwrap().push((
+            identity.parent.as_ref().map(|id| id.0.clone()),
+            identity.is_nested(),
+        ));
+        let allow = |host: &str| Decision::Allow {
+            effect: EffectClass::ReadOnly,
+            parallel: true,
+            host: json!(host),
+        };
+        let path = identity
+            .call
+            .arguments
+            .parsed()
+            .and_then(|arguments| arguments["path"].as_str().map(str::to_owned));
+        match path.as_deref() {
+            Some("denied.txt") => {
+                futures::future::ready(Decision::Deny("fixture policy".into())).boxed()
+            }
+            // The verifier of the fixture refuses this host value.
+            Some("forged.txt") => futures::future::ready(allow("forged")).boxed(),
+            Some("ask.txt") => {
+                let (answer, asked) = oneshot::channel();
+                *self.question.lock().unwrap() = Some(answer);
+                let open = Question(self.dismissed.clone());
+                async move {
+                    let answered = asked.await;
+                    // An answered question is not a dismissed question.
+                    std::mem::forget(open);
+                    match answered {
+                        Ok(()) => allow("checked"),
+                        Err(_) => Decision::Deny("the question ended".into()),
+                    }
+                }
+                .boxed()
+            }
+            _ => futures::future::ready(allow("checked")).boxed(),
+        }
+    }
+}
+
+struct Fixture {
+    runtime: Runtime,
+    host: Arc<ControllerHost>,
+    policy: Arc<NestedPolicy>,
+    reads: Arc<Calls>,
+    trace: Arc<Mutex<Vec<String>>>,
+}
+
+fn fixture(
+    paths: Value,
+    order: Order,
+    read_mode: ToolExecutionMode,
+    called: &'static str,
+) -> Fixture {
+    fixture_with(paths, order, ToolExecutionMode::Parallel, read_mode, called)
+}
+
+fn fixture_with(
+    paths: Value,
+    order: Order,
+    script_mode: ToolExecutionMode,
+    read_mode: ToolExecutionMode,
+    called: &'static str,
+) -> Fixture {
+    let reads = Arc::new(Calls::default());
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let script = ScriptTool {
+        order,
+        called,
+        trace: trace.clone(),
+    };
+    Fixture {
+        trace,
+        ..fixture_of(
+            vec![script_call(json!({ "paths": paths }))],
+            vec![(Arc::new(script), script_mode)],
+            read_mode,
+            reads,
+        )
+    }
+}
+
+/// A run in which the model makes `calls`. The host has `tools`, and the
+/// tool `read` with the mode `read_mode`.
+fn fixture_of(
+    calls: Vec<ToolCall>,
+    mut tools: Vec<(Arc<dyn Tool>, ToolExecutionMode)>,
+    read_mode: ToolExecutionMode,
+    reads: Arc<Calls>,
+) -> Fixture {
+    let header = reply(vec![], StopReason::Stop);
+    let first = reply(calls, StopReason::ToolUse);
+    tools.push((
+        Arc::new(ReadTool {
+            calls: reads.clone(),
+        }),
+        read_mode,
+    ));
+    let (base, _, _) = make_host(
+        &header,
+        vec![done(first), done(header.clone())],
+        tools,
+        None,
+        ToolExecutionMode::Parallel,
+    );
+    let policy = Arc::new(NestedPolicy::default());
+    let host = Arc::new(ControllerHost {
+        model: base.model.clone(),
+        context: base.context.clone(),
+        dispatch: base.dispatch.clone(),
+        authorizer: policy.clone(),
+        delay: base.delay.clone(),
+    });
+    Fixture {
+        runtime: runtime(),
+        host,
+        policy,
+        reads,
+        trace: Default::default(),
+    }
+}
+
+fn paths(names: &[&str]) -> Value {
+    names.iter().map(|name| json!({ "path": name })).collect()
+}
+
+/// The events of a run that the test polls, in their wire form.
+struct Run {
+    events: crate::AgentEventStream,
+    wire: Vec<Value>,
+}
+impl Run {
+    /// Poll until the stream waits. A poll can wake the stream, so poll
+    /// again until two polls in sequence give nothing. The answer is true
+    /// if the stream ended.
+    fn settle(&mut self) -> bool {
+        let mut idle = 0;
+        while idle < 2 {
+            match self.events.next().now_or_never() {
+                Some(Some(event)) => {
+                    idle = 0;
+                    self.wire.push(serde_json::to_value(event).unwrap());
+                }
+                Some(None) => return true,
+                None => idle += 1,
+            }
+        }
+        false
+    }
+    /// Run to the end of the stream.
+    fn finish(mut self) -> Vec<Value> {
+        while let Some(event) = block_on(self.events.next()) {
+            self.wire.push(serde_json::to_value(event).unwrap());
+        }
+        self.wire
+    }
+}
+
+impl Fixture {
+    fn start(&self) -> Run {
+        let (events, _) = run_owned(self.runtime.claim().unwrap(), self.host.clone(), None);
+        Run {
+            events,
+            wire: Vec::new(),
+        }
+    }
+    fn run(&self) -> Vec<Value> {
+        self.start().finish()
+    }
+    fn starts(&self) -> Vec<String> {
+        self.trace.lock().unwrap().clone()
+    }
+    fn seen(&self) -> Vec<String> {
+        let seen = self.policy.seen.lock().unwrap();
+        seen.iter().map(|(id, ..)| id.clone()).collect()
+    }
+    fn read_calls(&self) -> Vec<(String, String)> {
+        let invoked = self.reads.invoked.lock().unwrap();
+        invoked
+            .iter()
+            .map(|call| {
+                (
+                    call.call_id.clone(),
+                    call.arguments["path"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// The text of the tool result that the model gets for the script call.
+fn script_result(wire: &[Value]) -> String {
+    let results: Vec<_> = wire
+        .iter()
+        .filter(|event| event["type"] == "message_end" && event["message"]["role"] == "toolResult")
+        .collect();
+    assert_eq!(results.len(), 1, "the model gets one tool result");
+    assert_eq!(results[0]["message"]["toolCallId"], "call");
+    results[0]["message"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn each_nested_call_goes_through_the_policy_the_grant_and_the_verifier() {
+    let f = fixture(
+        paths(&["a.txt", "b.txt"]),
+        Order::OneAtATime,
+        ToolExecutionMode::Parallel,
+        "read",
+    );
+    let wire = f.run();
+    assert_eq!(
+        script_result(&wire),
+        "text of a.txt error=false|text of b.txt error=false"
+    );
+    // The policy decides the script, and then each call of the script.
+    assert_eq!(f.seen(), ["call", "call.1", "call.2"]);
+    let seen = f.policy.seen.lock().unwrap().clone();
+    assert!(seen
+        .iter()
+        .all(|(_, _, round, epoch)| (*round, *epoch) == (1, 0)));
+    assert_eq!(seen[1].1, "read");
+    // The request says which call a running tool made, and it names the
+    // call of that tool. A policy does not read this from the call id.
+    assert_eq!(
+        *f.policy.parents.lock().unwrap(),
+        [
+            (None, false),
+            (Some("call".to_string()), true),
+            (Some("call".to_string()), true)
+        ]
+    );
+    // The tool gets the identity of the nested call and coerced arguments.
+    assert_eq!(
+        f.read_calls(),
+        [
+            ("call.1".to_string(), "a.txt".to_string()),
+            ("call.2".to_string(), "b.txt".to_string())
+        ]
+    );
+    assert_eq!(f.host.dispatch.diagnostics.mismatches(), 0);
+    assert_eq!(f.starts(), ["a.txt started=true", "b.txt started=true"]);
+    // The controller shows the script, and no event of a nested call.
+    let text = serde_json::to_string(&wire).unwrap();
+    assert!(text.contains("script progress"));
+    assert!(!text.contains("call.1"), "{text}");
+    assert!(!text.contains("read progress"), "{text}");
+    let cp = f.runtime.snapshot_shared().unwrap();
+    cp.validate().unwrap();
+    assert_eq!(cp.dispatched, 3);
+}
+
+#[test]
+fn a_refused_nested_call_has_the_cause_of_the_controller_and_never_runs() {
+    // In the order of the controller: catalog, arguments, check, policy.
+    let f = fixture(
+        json!([{"path": "a.txt"}, {}, {"path": "check.txt"}, {"path": "denied.txt"}]),
+        Order::OneAtATime,
+        ToolExecutionMode::Parallel,
+        "read",
+    );
+    let wire = f.run();
+    let result = script_result(&wire);
+    let parts: Vec<_> = result.split('|').collect();
+    assert_eq!(parts[0], "text of a.txt error=false");
+    assert!(parts[1].starts_with("preflight_arguments: "), "{result}");
+    assert_eq!(parts[2], "preflight_check: fixture check failure");
+    assert_eq!(parts[3], "policy_denied: fixture policy");
+    // The policy does not see a call that fails its preflight.
+    assert_eq!(f.seen(), ["call", "call.1", "call.4"]);
+    // A refused call ends with no dispatch, so it has no start.
+    assert_eq!(
+        f.starts(),
+        [
+            "a.txt started=true",
+            "none started=false",
+            "check.txt started=false",
+            "denied.txt started=false"
+        ]
+    );
+    assert_eq!(f.read_calls().len(), 1);
+    assert_eq!(f.runtime.snapshot_shared().unwrap().dispatched, 2);
+}
+
+#[test]
+fn a_nested_call_of_an_unknown_tool_is_refused_before_the_policy() {
+    let f = fixture(
+        paths(&["a.txt"]),
+        Order::OneAtATime,
+        ToolExecutionMode::Parallel,
+        "write",
+    );
+    let wire = f.run();
+    assert!(
+        script_result(&wire).starts_with("preflight_unknown_tool: "),
+        "{wire:?}"
+    );
+    assert_eq!(f.seen(), ["call"]);
+    assert!(f.read_calls().is_empty());
+}
+
+#[test]
+fn a_nested_grant_that_the_verifier_refuses_does_not_run_the_tool() {
+    let f = fixture(
+        paths(&["forged.txt"]),
+        Order::OneAtATime,
+        ToolExecutionMode::Parallel,
+        "read",
+    );
+    let wire = f.run();
+    let result = script_result(&wire);
+    assert!(result.ends_with("error=true"), "{result}");
+    assert!(f.read_calls().is_empty());
+    assert_eq!(f.host.dispatch.diagnostics.mismatches(), 1);
+}
+
+#[test]
+fn nested_calls_of_a_parallel_tool_overlap_and_those_of_a_sequential_tool_do_not() {
+    // A sequential tool gives an exclusive grant to each nested call. An
+    // exclusive nested call needs a parent with an exclusive grant, so the
+    // script is a sequential tool in the second case.
+    for (mode, overlap) in [
+        (ToolExecutionMode::Parallel, true),
+        (ToolExecutionMode::Sequential, false),
+    ] {
+        let f = fixture_with(
+            paths(&["a.txt", "b.txt", "c.txt"]),
+            Order::Together,
+            mode,
+            mode,
+            "read",
+        );
+        let wire = f.run();
+        assert_eq!(
+            script_result(&wire),
+            "text of a.txt error=false|text of b.txt error=false|text of c.txt error=false"
+        );
+        assert_eq!(f.reads.peak.load(Ordering::Relaxed) > 1, overlap);
+        assert_eq!(f.read_calls().len(), 3);
+    }
+}
+
+#[test]
+fn a_sequential_tool_does_not_run_for_a_parallel_script() {
+    // nested.qnt: `ExclusiveAlone`. The script holds a parallel grant, so a
+    // different call of the model can run beside it. A sequential tool must
+    // run alone. The script gets the cause, and the tool does not run.
+    let f = fixture(
+        paths(&["a.txt", "b.txt"]),
+        Order::Together,
+        ToolExecutionMode::Sequential,
+        "read",
+    );
+    let wire = f.run();
+    let text = include_str!("../../../../prompts/tool-skipped-exclusive-nested.md").trim_end();
+    assert_eq!(
+        script_result(&wire),
+        format!("exclusive_nested: {text}|exclusive_nested: {text}")
+    );
+    assert!(f.read_calls().is_empty());
+    assert_eq!(f.starts(), ["a.txt started=false", "b.txt started=false"]);
+    let cp = f.runtime.snapshot_shared().unwrap();
+    cp.validate().unwrap();
+    // Only the script has a dispatch.
+    assert_eq!(cp.dispatched, 1);
+}
+
+#[test]
+fn a_question_for_a_nested_call_holds_the_script_and_an_allow_runs_the_call() {
+    let f = fixture(
+        paths(&["ask.txt"]),
+        Order::OneAtATime,
+        ToolExecutionMode::Parallel,
+        "read",
+    );
+    let mut run = f.start();
+    assert!(!run.settle());
+    // The script waits. The nested call has a committed authorization intent
+    // and no dispatch.
+    let cp = f.runtime.snapshot_shared().unwrap();
+    assert!(matches!(cp.tools[0].state, ToolState::Running(_)));
+    assert_eq!(cp.nested[0].state, NestedState::Authorizing);
+    assert!(f.read_calls().is_empty());
+    // The script has no start notice while the question is open.
+    assert!(f.starts().is_empty());
+    let answer = f.policy.question.lock().unwrap().take().unwrap();
+    answer.send(()).unwrap();
+    assert_eq!(script_result(&run.finish()), "text of ask.txt error=false");
+    assert_eq!(f.starts(), ["ask.txt started=true"]);
+    assert_eq!(f.policy.dismissed.load(Ordering::Relaxed), 0);
+    assert_eq!(f.read_calls().len(), 1);
+}
+
+#[test]
+fn a_cancel_during_the_question_dismisses_it_and_the_script_starts_no_call() {
+    let f = fixture(
+        paths(&["ask.txt", "b.txt"]),
+        Order::OneAtATime,
+        ToolExecutionMode::Parallel,
+        "read",
+    );
+    let mut run = f.start();
+    assert!(!run.settle());
+    assert_eq!(f.policy.dismissed.load(Ordering::Relaxed), 0);
+    f.runtime
+        .admit(sawyer_runtime::conformance::calls::control_on(
+            "host",
+            "stop",
+            ControlKind::Cancel,
+        ))
+        .unwrap();
+    let before = f.runtime.snapshot_shared().unwrap();
+    run.finish();
+    // The controller drops the question. The answer comes too late.
+    assert_eq!(f.policy.dismissed.load(Ordering::Relaxed), 1);
+    let late = f.policy.question.lock().unwrap().take().unwrap();
+    assert!(late.send(()).is_err());
+    // The script saw two skipped calls. The second call came after the
+    // cancel request, so the policy got no question for it.
+    assert_eq!(f.seen(), ["call", "call.1"]);
+    assert_eq!(f.starts(), ["ask.txt started=false", "b.txt started=false"]);
+    assert!(f.read_calls().is_empty());
+    assert_eq!(before.dispatched, 1);
+    let cp = f.runtime.snapshot_shared().unwrap();
+    assert_eq!(cp.dispatched, 1);
+    assert!(matches!(
+        cp.phase,
+        sawyer_runtime::checkpoint::Phase::Terminal(Terminal::Cancelled)
+    ));
+    let cancelled: Vec<_> = cp
+        .events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::Suppressed {
+                call,
+                reason: SuppressionCause::Cancel(_),
+                parent,
+            } => {
+                // The event names the call of the script.
+                assert_eq!(parent.as_ref().map(|id| id.0.as_str()), Some("call"));
+                Some(call.0.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    // The kernel refused the second call. It left no record and no event.
+    assert_eq!(cancelled, ["call.1"]);
+}
+
+/// A tool that ends before its nested call ends: a script at its time limit.
+/// It waits only for the start of the call.
+struct EarlyScript {
+    /// Wait for the result of the call. The run then needs a cancel.
+    wait: bool,
+}
+impl Tool for EarlyScript {
+    fn definition(&self) -> ToolDefinition {
+        script_definition()
+    }
+    fn execute(&self, _: ToolInvocation, _: AbortSignal) -> ToolEventStream<'_> {
+        panic!("the controller calls execute_nested")
+    }
+    fn execute_nested(
+        &self,
+        _: ToolInvocation,
+        _: AbortSignal,
+        calls: NestedCalls,
+    ) -> ToolEventStream<'_> {
+        Box::pin(async_stream::stream! {
+            let mut pending = calls.begin("slow", json!({"path": "a.txt"}));
+            let started = pending.started().await;
+            let end = if self.wait {
+                describe(pending.outcome().await)
+            } else {
+                "time limit".to_owned()
+            };
+            yield ToolEvent::Complete(ToolCompletion::Known {
+                output: ToolOutput::text(format!("{end}, started={started}")),
+                error: true,
+            });
+        })
+    }
+}
+
+/// What the slow tool does after its abort signal.
+#[derive(Clone, Copy)]
+enum Ending {
+    /// It reports that it stopped. This is a known receipt.
+    Stopped,
+    /// It stopped in the middle of an effect, so it gives no outcome.
+    Lost,
+}
+
+/// A tool that runs until its abort signal.
+struct SlowTool {
+    ending: Ending,
+    aborted: Arc<AtomicUsize>,
+}
+impl Tool for SlowTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "slow".into(),
+            label: "slow".into(),
+            description: String::new(),
+            parameters: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+        }
+    }
+    fn execute(&self, _: ToolInvocation, signal: AbortSignal) -> ToolEventStream<'_> {
+        Box::pin(async_stream::stream! {
+            signal.wait().await;
+            self.aborted.fetch_add(1, Ordering::Relaxed);
+            if matches!(self.ending, Ending::Stopped) {
+                yield ToolEvent::Complete(ToolCompletion::Known {
+                    output: ToolOutput::text("stopped"),
+                    error: true,
+                });
+            }
+        })
+    }
+}
+
+fn early(wait: bool, ending: Ending) -> (Fixture, Arc<AtomicUsize>) {
+    let aborted = Arc::new(AtomicUsize::new(0));
+    let slow = SlowTool {
+        ending,
+        aborted: aborted.clone(),
+    };
+    let fixture = fixture_of(
+        vec![script_call(json!({ "paths": [] }))],
+        vec![
+            (Arc::new(EarlyScript { wait }), ToolExecutionMode::Parallel),
+            (Arc::new(slow), ToolExecutionMode::Parallel),
+        ],
+        ToolExecutionMode::Parallel,
+        Default::default(),
+    );
+    (fixture, aborted)
+}
+
+#[test]
+fn a_parent_that_ends_early_aborts_its_nested_call_and_gets_its_result() {
+    // nested.qnt: `EndedParentAborts`. The old rule is the fault CLOSE_WAITS:
+    // the result of the parent waits for a nested call that nothing stops.
+    let (f, aborted) = early(false, Ending::Stopped);
+    let mut run = f.start();
+    // The run ends. It has no cancel, and the run signal is not set.
+    assert!(
+        run.settle(),
+        "the result of the parent waits for a nested call that nothing stops"
+    );
+    assert!(!f.host.dispatch.signal.aborted());
+    assert_eq!(aborted.load(Ordering::Relaxed), 1);
+    assert_eq!(script_result(&run.wire), "time limit, started=true");
+    let cp = f.runtime.snapshot_shared().unwrap();
+    cp.validate().unwrap();
+    // The nested tool gave its own receipt, as a tool does at a cancel.
+    let events: Vec<_> = cp
+        .events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::ToolResult { call, parent, .. } => Some((call.0.as_str(), parent.is_some())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(events, [("call.1", true), ("call", false)]);
+    assert_eq!(f.host.dispatch.diagnostics.mismatches(), 0);
+}
+
+#[test]
+fn an_aborted_nested_call_with_no_outcome_is_an_unknown_result() {
+    // nested.qnt: `LostStaysUnknown`. The old rule is the fault
+    // ABORT_IS_DONE. A tool that stops in the middle of an effect gives no
+    // outcome. The abort request does not make that a known receipt.
+    let (f, aborted) = early(false, Ending::Lost);
+    f.start().settle();
+    assert_eq!(aborted.load(Ordering::Relaxed), 1);
+    let cp = f.runtime.snapshot_shared().unwrap();
+    cp.validate().unwrap();
+    assert!(matches!(cp.nested[0].state, NestedState::Uncertain { .. }));
+    // The tool of the parent gave a result. It is not a known result.
+    assert!(
+        matches!(&cp.tools[0].state, ToolState::Uncertain { reason, .. } if reason.contains("call.1")),
+        "{:?}",
+        cp.tools[0].state
+    );
+}
+
+#[test]
+fn the_run_signal_still_stops_a_nested_call_of_a_parent_that_waits() {
+    // The parent waits for its nested call, so only the run signal stops it.
+    let (f, aborted) = early(true, Ending::Stopped);
+    let mut run = f.start();
+    assert!(!run.settle());
+    assert_eq!(aborted.load(Ordering::Relaxed), 0);
+    f.host.dispatch.signal.abort();
+    assert!(run.settle());
+    assert_eq!(aborted.load(Ordering::Relaxed), 1);
+    assert_eq!(script_result(&run.wire), "stopped error=true, started=true");
+}
+
+#[test]
+fn the_result_of_a_script_does_not_wait_for_a_different_call_of_the_model() {
+    // Two calls of the model run in parallel: a script with a nested call,
+    // and a slow tool. The script ends first.
+    let script = ScriptTool {
+        order: Order::OneAtATime,
+        called: "read",
+        trace: Default::default(),
+    };
+    let slow = SlowTool {
+        ending: Ending::Stopped,
+        aborted: Default::default(),
+    };
+    let other = ToolCall {
+        id: "other".into(),
+        name: "slow".into(),
+        ..script_call(json!({ "path": "b.txt" }))
+    };
+    let f = fixture_of(
+        vec![script_call(json!({ "paths": paths(&["a.txt"]) })), other],
+        vec![
+            (Arc::new(script), ToolExecutionMode::Parallel),
+            (Arc::new(slow), ToolExecutionMode::Parallel),
+        ],
+        ToolExecutionMode::Parallel,
+        Default::default(),
+    );
+    let mut run = f.start();
+    assert!(!run.settle());
+    let cp = f.runtime.snapshot_shared().unwrap();
+    // The receipt of the script is committed while the slow tool runs.
+    assert!(
+        matches!(cp.tools[0].state, ToolState::Done(_)),
+        "{:?}",
+        cp.tools[0].state
+    );
+    assert!(matches!(cp.tools[1].state, ToolState::Running(_)));
+    f.host.dispatch.signal.abort();
+    assert!(run.settle());
+}
+
+/// The pending call that a script tool keeps for its test.
+type Kept = Arc<Mutex<Option<sawyer_runtime_interfaces::NestedPending>>>;
+
+/// A tool that makes a call and ends in the same turn. The test keeps the
+/// pending call.
+struct LateCall(Kept);
+impl Tool for LateCall {
+    fn definition(&self) -> ToolDefinition {
+        script_definition()
+    }
+    fn execute(&self, _: ToolInvocation, _: AbortSignal) -> ToolEventStream<'_> {
+        panic!("the controller calls execute_nested")
+    }
+    fn execute_nested(
+        &self,
+        _: ToolInvocation,
+        _: AbortSignal,
+        calls: NestedCalls,
+    ) -> ToolEventStream<'_> {
+        Box::pin(async_stream::stream! {
+            *self.0.lock().unwrap() = Some(calls.begin("read", json!({"path": "a.txt"})));
+            yield ToolEvent::Complete(ToolCompletion::Known {
+                output: ToolOutput::text("ended"),
+                error: false,
+            });
+            // The handle still exists: a script engine can keep a copy.
+            let _calls = calls;
+        })
+    }
+}
+
+/// The script makes one call and ends, and the called tool does not start.
+/// The call is then skipped with the cause "the parent ended". "Unknown"
+/// means that the called tool started, and this one did not.
+fn skipped_at_the_end(script: impl FnOnce(Kept) -> Arc<dyn Tool>) {
+    let pending = Kept::default();
+    let f = fixture_of(
+        vec![script_call(json!({ "paths": [] }))],
+        vec![(script(pending.clone()), ToolExecutionMode::Parallel)],
+        ToolExecutionMode::Parallel,
+        Default::default(),
+    );
+    let mut run = f.start();
+    assert!(run.settle());
+    assert_eq!(script_result(&run.wire), "ended");
+    assert!(f.read_calls().is_empty());
+    let mut call = pending
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the call of the tool");
+    assert!(!block_on(call.started()));
+    let text = include_str!("../../../../prompts/tool-skipped-parent-ended.md").trim_end();
+    assert_eq!(
+        describe(block_on(call.outcome())),
+        format!("parent_ended: {text}")
+    );
+}
+
+#[test]
+fn a_call_that_the_tool_makes_as_it_ends_is_skipped_and_not_unknown() {
+    // The kernel never saw the call, and no tool ran.
+    skipped_at_the_end(|pending| Arc::new(LateCall(pending)));
+}
+
+/// A tool that makes a call and ends before the policy decides that call.
+/// The test keeps the pending call.
+struct EndsBeforeDecision(Kept);
+impl Tool for EndsBeforeDecision {
+    fn definition(&self) -> ToolDefinition {
+        script_definition()
+    }
+    fn execute(&self, _: ToolInvocation, _: AbortSignal) -> ToolEventStream<'_> {
+        panic!("the controller calls execute_nested")
+    }
+    fn execute_nested(
+        &self,
+        _: ToolInvocation,
+        _: AbortSignal,
+        calls: NestedCalls,
+    ) -> ToolEventStream<'_> {
+        Box::pin(async_stream::stream! {
+            // The policy asks a person for this path, and no answer comes.
+            *self.0.lock().unwrap() = Some(calls.begin("read", json!({"path": "ask.txt"})));
+            // One turn of the executor: the bridge gives the call to the
+            // runner, and the kernel records it.
+            one_turn().await;
+            yield ToolEvent::Complete(ToolCompletion::Known {
+                output: ToolOutput::text("ended"),
+                error: false,
+            });
+        })
+    }
+}
+
+#[test]
+fn a_recorded_call_that_did_not_start_is_skipped_at_the_end_of_its_tool() {
+    // The kernel recorded the call, and the end of the tool suppressed it.
+    skipped_at_the_end(|pending| Arc::new(EndsBeforeDecision(pending)));
+}

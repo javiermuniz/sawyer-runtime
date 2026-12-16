@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "retain-completed-suppress-unstarted",
+  "rounds": [
+    {"text": "first step", "calls": [{"id": "completed", "name": "write", "arguments": {"step": 1}}]},
+    {"text": "old approach", "calls": [{"id": "stale", "name": "write", "arguments": {"step": 2}}]},
+    {"text": "revised approach", "calls": []}
+  ],
+  "steering": "Keep the work so far; change the remaining approach to X."
+}

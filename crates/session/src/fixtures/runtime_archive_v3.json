@@ -1,0 +1,636 @@
+{
+  "context": {
+    "durable": {
+      "cut": 1,
+      "kind": "Compacted",
+      "stamp": 4,
+      "summary": [
+        {
+          "content": [
+            {
+              "Text": "durable summary"
+            }
+          ],
+          "id": "summary",
+          "metadata": {
+            "runtime.replay.v2": {
+              "role": "user",
+              "shape": {
+                "blocks": [
+                  {
+                    "text": {}
+                  }
+                ]
+              },
+              "timestamp": 0
+            }
+          },
+          "role": "User"
+        }
+      ]
+    },
+    "frontier": 4,
+    "pinned": [
+      {
+        "content": [
+          {
+            "Text": "pinned"
+          }
+        ],
+        "id": "pinned",
+        "metadata": {},
+        "role": "System"
+      }
+    ],
+    "view": {
+      "cut": 4,
+      "kind": "RequestOnly",
+      "stamp": 4,
+      "summary": [
+        {
+          "content": [
+            {
+              "Text": "view provenance"
+            }
+          ],
+          "id": "view",
+          "metadata": {
+            "runtime.replay.v2": {
+              "role": "user",
+              "shape": {
+                "blocks": [
+                  {
+                    "text": {}
+                  }
+                ]
+              },
+              "timestamp": 0
+            }
+          },
+          "role": "User"
+        }
+      ]
+    }
+  },
+  "current_unknown": [
+    {
+      "call": {
+        "arguments": {
+          "Invalid": {
+            "raw": "{unfinished",
+            "reason": "truncated arguments"
+          }
+        },
+        "id": "call",
+        "metadata": {
+          "thought_signature": "opaque signature"
+        },
+        "name": "write"
+      },
+      "operation": {
+        "lane": "lane",
+        "owner": 4,
+        "run": 2,
+        "sequence": 7
+      },
+      "reason": "unknown raw arguments"
+    }
+  ],
+  "epoch": 3,
+  "historical_unknown": [
+    {
+      "call": {
+        "arguments": {
+          "Complete": {
+            "content": "text",
+            "path": "é/日本語"
+          }
+        },
+        "id": "call",
+        "metadata": {
+          "thought_signature": "opaque signature"
+        },
+        "name": "write"
+      },
+      "operation": {
+        "lane": "lane",
+        "owner": 4,
+        "run": 2,
+        "sequence": 6
+      },
+      "reason": "lost response"
+    }
+  ],
+  "input_turns": [
+    0
+  ],
+  "interrupted": [
+    {
+      "message": {
+        "content": [
+          {
+            "Text": "interrupted text"
+          },
+          {
+            "ToolCall": {
+              "arguments": {
+                "Complete": {}
+              },
+              "id": "call",
+              "metadata": {
+                "thought_signature": "opaque signature"
+              },
+              "name": "write"
+            }
+          }
+        ],
+        "id": "raw",
+        "metadata": {
+          "runtime.replay.v2": {
+            "api": "",
+            "blocks": [
+              {
+                "text": {}
+              },
+              "toolCall"
+            ],
+            "model": "",
+            "provider": "",
+            "responsesReplay": {
+              "endpoint": "responses",
+              "items": [
+                {
+                  "fixture_metadata": {
+                    "future": {
+                      "nested": [
+                        null,
+                        true,
+                        1
+                      ]
+                    },
+                    "responses_replay": {
+                      "items": [
+                        {
+                          "encrypted_content": "opaque replay"
+                        }
+                      ],
+                      "version": 1
+                    }
+                  },
+                  "unsupported_image": []
+                }
+              ],
+              "version": 1
+            },
+            "role": "assistant",
+            "stopReason": "stop",
+            "timestamp": 0,
+            "usage": {
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "cost": {
+                "cacheRead": 0.0,
+                "cacheWrite": 0.0,
+                "input": 0.0,
+                "output": 0.0,
+                "total": 0.0
+              },
+              "input": 0,
+              "output": 0,
+              "totalTokens": 0
+            }
+          },
+          "runtime.interrupted_tool_arguments.v1": {
+            "1": "{unfinished"
+          }
+        },
+        "role": "Assistant"
+      },
+      "message_count": 4,
+      "operation": {
+        "lane": "lane",
+        "owner": 4,
+        "run": 2,
+        "sequence": 9
+      }
+    }
+  ],
+  "lane": "lane",
+  "messages": [
+    {
+      "content": [
+        {
+          "Text": "question"
+        }
+      ],
+      "id": "same",
+      "metadata": {
+        "runtime.replay.v2": {
+          "role": "user",
+          "shape": {
+            "blocks": [
+              {
+                "text": {}
+              }
+            ]
+          },
+          "timestamp": 0
+        }
+      },
+      "role": "User"
+    },
+    {
+      "content": [
+        {
+          "Text": "thinking"
+        },
+        {
+          "Extension": {
+            "namespace": "runtime.thinking.v1",
+            "value": {
+              "redacted": true,
+              "thinking": "",
+              "thinkingSignature": "{\"encrypted\":\"secret\"}"
+            }
+          }
+        },
+        {
+          "ToolCall": {
+            "arguments": {
+              "Complete": {
+                "content": "text",
+                "path": "é/日本語"
+              }
+            },
+            "id": "call",
+            "metadata": {
+              "thought_signature": "opaque signature"
+            },
+            "name": "write"
+          }
+        }
+      ],
+      "id": "same",
+      "metadata": {
+        "runtime.replay.v2": {
+          "api": "",
+          "blocks": [
+            {
+              "text": {}
+            },
+            "thinking",
+            "toolCall"
+          ],
+          "model": "",
+          "provider": "",
+          "responsesReplay": {
+            "endpoint": "responses",
+            "items": [
+              {
+                "fixture_metadata": {
+                  "future": {
+                    "nested": [
+                      null,
+                      true,
+                      1
+                    ]
+                  },
+                  "responses_replay": {
+                    "items": [
+                      {
+                        "encrypted_content": "opaque replay"
+                      }
+                    ],
+                    "version": 1
+                  }
+                },
+                "unsupported_image": [
+                  {
+                    "Image": {
+                      "mime": "image/png",
+                      "source": {
+                        "uri": "opaque image"
+                      }
+                    }
+                  }
+                ]
+              }
+            ],
+            "version": 1
+          },
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0.0,
+              "cacheWrite": 0.0,
+              "input": 0.0,
+              "output": 0.0,
+              "total": 0.0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "role": "Assistant"
+    },
+    {
+      "content": [
+        {
+          "ToolResult": {
+            "call": "call",
+            "error": false,
+            "value": {
+              "content": [
+                {
+                  "text": "{\"content\":\"saved\"}",
+                  "type": "text"
+                }
+              ],
+              "details": {
+                "fixture_metadata": {
+                  "future": {
+                    "nested": [
+                      null,
+                      true,
+                      1
+                    ]
+                  },
+                  "responses_replay": {
+                    "items": [
+                      {
+                        "encrypted_content": "opaque replay"
+                      }
+                    ],
+                    "version": 1
+                  }
+                }
+              },
+              "isError": false,
+              "timestamp": 0,
+              "toolCallId": "call",
+              "toolName": "write"
+            }
+          }
+        }
+      ],
+      "id": "result",
+      "metadata": {},
+      "role": "Tool"
+    },
+    {
+      "content": [
+        {
+          "Text": "answer"
+        }
+      ],
+      "id": "answer",
+      "metadata": {
+        "runtime.replay.v2": {
+          "api": "",
+          "blocks": [
+            {
+              "text": {}
+            }
+          ],
+          "model": "",
+          "provider": "",
+          "responsesReplay": {
+            "endpoint": "responses",
+            "items": [
+              {
+                "fixture_metadata": {
+                  "future": {
+                    "nested": [
+                      null,
+                      true,
+                      1
+                    ]
+                  },
+                  "responses_replay": {
+                    "items": [
+                      {
+                        "encrypted_content": "opaque replay"
+                      }
+                    ],
+                    "version": 1
+                  }
+                },
+                "unsupported_image": []
+              }
+            ],
+            "version": 1
+          },
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0.0,
+              "cacheWrite": 0.0,
+              "input": 0.0,
+              "output": 0.0,
+              "total": 0.0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "role": "Assistant"
+    }
+  ],
+  "pending_inputs": [
+    {
+      "admission_run": 2,
+      "id": "control-1",
+      "kind": "Steer",
+      "message": {
+        "content": [
+          {
+            "Text": "pending steer"
+          }
+        ],
+        "id": "prompt-id",
+        "metadata": {
+          "runtime.replay.v2": {
+            "role": "user",
+            "shape": {
+              "blocks": [
+                {
+                  "text": {}
+                }
+              ]
+            },
+            "timestamp": 0
+          }
+        },
+        "role": "User"
+      },
+      "principal": "operator",
+      "run": 2,
+      "scope": "scope",
+      "sequence": 8
+    },
+    {
+      "admission_run": 2,
+      "id": "control-2",
+      "kind": "FollowUp",
+      "message": {
+        "content": [
+          {
+            "Text": "pending followup"
+          }
+        ],
+        "id": "prompt-id",
+        "metadata": {
+          "runtime.replay.v2": {
+            "role": "user",
+            "shape": {
+              "blocks": [
+                {
+                  "text": {}
+                }
+              ]
+            },
+            "timestamp": 0
+          }
+        },
+        "role": "User"
+      },
+      "principal": "operator",
+      "run": 2,
+      "scope": "scope",
+      "sequence": 9
+    }
+  ],
+  "pending_interruption": {
+    "message": {
+      "content": [
+        {
+          "Text": "safe visible projection"
+        }
+      ],
+      "id": "partial",
+      "metadata": {
+        "runtime.replay.v2": {
+          "api": "",
+          "blocks": [
+            {
+              "text": {}
+            }
+          ],
+          "model": "",
+          "provider": "",
+          "responsesReplay": {
+            "endpoint": "responses",
+            "items": [
+              {
+                "fixture_metadata": {
+                  "future": {
+                    "nested": [
+                      null,
+                      true,
+                      1
+                    ]
+                  },
+                  "responses_replay": {
+                    "items": [
+                      {
+                        "encrypted_content": "opaque replay"
+                      }
+                    ],
+                    "version": 1
+                  }
+                },
+                "unsupported_image": []
+              }
+            ],
+            "version": 1
+          },
+          "role": "assistant",
+          "stopReason": "stop",
+          "timestamp": 0,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "cost": {
+              "cacheRead": 0.0,
+              "cacheWrite": 0.0,
+              "input": 0.0,
+              "output": 0.0,
+              "total": 0.0
+            },
+            "input": 0,
+            "output": 0,
+            "totalTokens": 0
+          }
+        }
+      },
+      "role": "Assistant"
+    },
+    "operation": {
+      "lane": "lane",
+      "owner": 4,
+      "run": 2,
+      "sequence": 9
+    }
+  },
+  "run": 2,
+  "settings": {
+    "model": {
+      "id": "model",
+      "provider": "test"
+    },
+    "thinking": "high",
+    "tools": [
+      "read",
+      "write"
+    ]
+  },
+  "tree": {
+    "parents": {
+      "0": null,
+      "1": "same"
+    },
+    "records": [
+      {
+        "before_message": 0,
+        "entry": {
+          "customType": "extension",
+          "data": {
+            "full": "value"
+          },
+          "id": "custom",
+          "parentId": null,
+          "timestamp": "2026-11-15T00:00:00Z",
+          "type": "custom"
+        },
+        "parent": "Source"
+      },
+      {
+        "before_message": 4,
+        "entry": {
+          "id": "leaf",
+          "parentId": "answer",
+          "targetId": "answer",
+          "timestamp": "2026-11-15T00:01:00Z",
+          "type": "leaf"
+        },
+        "parent": "Source"
+      }
+    ],
+    "timestamps": {
+      "0": "2026-11-15T00:00:01Z"
+    }
+  },
+  "version": 3
+}
