@@ -1,0 +1,16 @@
+unreserved_start StartsReserved
+early_final FinalHasCommit
+failed_final FailedCommitInvisible
+repeat_final FinalOnce
+early_parallel_progress ParallelStartsBeforeProgress
+early_sequential_start ToolOrder
+early_suppression ToolOrder
+ordinal_only OldResultsStayOld
+agent_end_only AgentEndWasPresented
+repeat_terminal TerminalOnce
+end_before_error FailureEndOrdered
+no_begin NoRunOutputUnlessBegan
+uncertain_start NoUncertainStart
+late_progress NoProgressAfterTerminal
+terminal_pending_start NoUnsettledStartAfterTerminal
+wrong_offer OffersMatchGuards

@@ -1,0 +1,159 @@
+// Exact projection/archive part of start_successor. lane.qnt owns admission,
+// owner fencing, wake and the fresh-message guard; effects/scheduling import
+// the reachable closed mixed batch. No external tool is executed by projection.
+module unknown_successor_protocol {
+  const PAIR_ONLY_UNKNOWN: bool
+  const ARCHIVE_AS_DONE: bool
+  const REPEAT_PROJECTION: bool
+  const REPLAY_ARCHIVED: bool
+  const ALLOW_OLD_MESSAGE: bool
+  const EARLY_PROJECTION: bool
+  type Tool = {call:int,state:str,dispatch:int,value:int}
+  type Entry = {kind:str,id:int,value:int}
+  type Record = {call:int,dispatch:int,reason:int,state:str}
+  type Control = {id:int,sequence:int,kind:str}
+  type Image = {runId:int,closed:bool,closeSequence:int,controls:List[Control],
+    tools:List[Tool],archive:List[Record],transcript:List[Entry],model:bool,nextTool:str}
+  type State = {disk:Image,memory:Image,alive:bool,fenced:bool,owned:bool,reopens:int}
+  type Ghost = {successors:List[bool],dispatches:List[int],contexts:List[List[Entry]],receipts:Set[int]}
+  pure val BATCH:List[Tool] = [{call:1,state:"done",dispatch:101,value:7},
+    {call:2,state:"uncertain",dispatch:102,value:9},{call:3,state:"not-run",dispatch:0,value:0}]
+  pure val EXPECTED_RESULTS:List[Entry] = [{kind:"real",id:1,value:7},
+    {kind:"unknown",id:2,value:-1},{kind:"not-run",id:3,value:-2}]
+  pure val UNKNOWN:Record = {call:2,dispatch:102,reason:9,state:"uncertain"}
+  pure val PRIOR:Record = {call:0,dispatch:77,reason:8,state:"uncertain"}
+  pure val EMPTY:Image = {runId:1,closed:true,closeSequence:2,
+    controls:[{id:1,sequence:1,kind:"message"},{id:2,sequence:2,kind:"cancel"}],
+    tools:BATCH,archive:[PRIOR],transcript:[{kind:"batch",id:0,value:0}],model:false,nextTool:"absent"}
+  var k:State
+  var g:Ghost
+  action init = all {k'={disk:EMPTY,memory:EMPTY,alive:true,fenced:false,owned:true,reopens:0},
+    g'={successors:[],dispatches:[77,101,102],contexts:[],receipts:Set()}}
+  def available:bool = k.alive and not(k.fenced)
+  pure def lateMessage(d:Image):bool = d.controls.indices().exists(i=>{
+    val c=d.controls[i]
+    c.kind=="message" and c.sequence>d.closeSequence})
+  pure def result(t:Tool):Entry = if(t.state=="done") {kind:"real",id:t.call,value:t.value}
+    else if(t.state=="uncertain") {kind:"unknown",id:t.call,value:-1}
+    else {kind:"not-run",id:t.call,value:-2}
+  pure def archive(t:Tool):Record = {call:t.call,dispatch:t.dispatch,reason:t.value,
+    state:if(ARCHIVE_AS_DONE) "done" else "uncertain"}
+  // One real Runtime transaction. 0 leaves disk unchanged, 1 succeeds,
+  // 2 commits but the answer is lost and the handle fences until reopen.
+  action transact(candidate:Image,outcome:int,kind:str,id:int):bool = {
+    val changed=candidate!=k.memory
+    val saved=changed and outcome!=0
+    val ok=not(changed) or outcome==1
+    all {available,Set(0,1,2).contains(outcome),
+      k'=k.with("disk",if(saved) candidate else k.disk).with("memory",if(ok) candidate else k.memory)
+        .with("fenced",not(ok)),
+      g'=g.with("successors",if(saved and kind=="successor") g.successors.append(lateMessage(k.disk)) else g.successors)
+        .with("contexts",if(saved and kind=="model") g.contexts.append(candidate.transcript) else g.contexts)
+        .with("dispatches",if(saved and kind=="reserve") g.dispatches.append(if(REPLAY_ARCHIVED) 102 else 201) else g.dispatches)
+        .with("receipts",if(ok and kind=="admit") g.receipts.union(Set(id)) else g.receipts)}
+  }
+  action Admit(id:int,outcome:int):bool = {
+    val found=k.memory.controls.indices().exists(i=>k.memory.controls[i].id==id)
+    val control={id:id,sequence:k.memory.controls.length()+1,kind:"message"}
+    all {Set(1,3).contains(id),
+      transact(if(found) k.memory else k.memory.with("controls",k.memory.controls.append(control)),outcome,"admit",id)}
+  }
+  // Same guard as lane_chat: closed + pending message + no running tools + a
+  // newly admitted message after the close. Budget policy permits a fresh run.
+  action Successor(outcome:int):bool = {
+    val repeat=REPEAT_PROJECTION and k.memory.runId==2 and k.reopens>0
+    val tools=if(repeat) BATCH else k.memory.tools
+    val selected=if(PAIR_ONLY_UNKNOWN) tools.select(t=>t.state=="uncertain") else tools
+    val projected=selected.foldl([], (out,t)=>out.append(result(t)))
+    val records=tools.select(t=>t.state=="uncertain").foldl([], (out,t)=>out.append(archive(t)))
+    val candidate=k.memory.with("runId",k.memory.runId+1).with("closed",false).with("tools",[])
+      .with("archive",k.memory.archive.concat(records)).with("transcript",k.memory.transcript.concat(projected))
+    all {k.owned,k.memory.runId<3,(k.memory.closed or repeat),
+      lateMessage(k.memory) or ALLOW_OLD_MESSAGE,
+      transact(candidate,outcome,"successor",0)}
+  }
+  // An implementation must also refuse transitions forbidden by the model.
+  action TrySuccessor = all {available,k.owned,k.memory.closed,
+    not(lateMessage(k.memory) or ALLOW_OLD_MESSAGE),k'=k,g'=g}
+  action ProjectWithoutSuccessor(outcome:int):bool = all {EARLY_PROJECTION,k.memory.runId==1,
+    transact(k.memory.with("transcript",k.memory.transcript.concat(EXPECTED_RESULTS)),outcome,"early",0)}
+  // The real request_model call applies accepted controls after the results.
+  // Both modeled messages are Steer; priority among message kinds lives in lane.
+  action RequestModel(outcome:int):bool = {
+    val messages=k.memory.controls.select(c=>c.kind=="message").foldl([], (out,c)=>out.append({kind:"message",id:c.id,value:0}))
+    all {k.owned,not(k.memory.closed),k.memory.runId>1,not(k.memory.model),
+      transact(k.memory.with("model",true).with("nextTool","model").with("transcript",k.memory.transcript.concat(messages)),outcome,"model",0)}
+  }
+  // One production call per step of the next round. The archived dispatch
+  // must never be emitted by reserve_call as the execution identity of this call.
+  action ModelAnswer(outcome:int):bool = all {k.owned,k.memory.nextTool=="model",
+    transact(k.memory.with("nextTool","pending"),outcome,"model-answer",0)}
+  action AuthorizeNext(outcome:int):bool = all {k.owned,k.memory.nextTool=="pending",
+    transact(k.memory.with("nextTool","authorizing"),outcome,"authorization-intent",0)}
+  action GrantNext(outcome:int):bool = all {k.owned,k.memory.nextTool=="authorizing",
+    transact(k.memory.with("nextTool","prepared"),outcome,"authorization-answer",0)}
+  action ReserveNext(outcome:int):bool = all {k.owned,k.memory.nextTool=="prepared",
+    transact(k.memory.with("nextTool","reserved"),outcome,"reserve",0)}
+  action Crash = all {k.alive,k'=k.with("alive",false),g'=g}
+  action Reopen = {
+    val recovered=if(Set("authorizing","prepared").contains(k.disk.nextTool)) k.disk.with("nextTool","pending")
+      else if(k.disk.nextTool=="model") k.disk.with("nextTool","abandoned")
+      else if(k.disk.nextTool=="reserved") k.disk.with("nextTool","uncertain") else k.disk
+    all {not(k.alive) or k.fenced,k.reopens<3,
+      k'=k.with("disk",recovered).with("memory",recovered).with("alive",true).with("fenced",false).with("owned",false).with("reopens",k.reopens+1),g'=g}
+  }
+  // Ownership is an explicit persisted call, separate from open/recovery.
+  // All ordinary callbacks are disabled after recovery resets their state.
+  action Claim(outcome:int):bool = all {available,not(k.owned),Set(0,1,2).contains(outcome),
+    k'=k.with("owned",outcome==1).with("fenced",outcome!=1),g'=g}
+  // A callback with the retired attempt has no effect. Retry/budget behavior
+  // beyond this interrupted request is the effects.qnt contract.
+  action LateModelAnswer = all {available,k.memory.nextTool=="abandoned",k'=k,g'=g}
+  action Idle = all {k'=k,g'=g}
+  action step = {
+    nondet outcome=Set(0,1,2).oneOf()
+    nondet id=Set(1,3).oneOf()
+    any {Admit(id,outcome),Successor(outcome),TrySuccessor,ProjectWithoutSuccessor(outcome),RequestModel(outcome),ModelAnswer(outcome),AuthorizeNext(outcome),GrantNext(outcome),ReserveNext(outcome),Crash,Reopen,Claim(outcome),LateModelAnswer,Idle}
+  }
+  pure def results(d:Image):List[Entry] = d.transcript.select(e=>Set("real","unknown","not-run").contains(e.kind))
+  val ProjectionMatchesBatch = k.disk.runId==1 or results(k.disk)==EXPECTED_RESULTS
+  val NoProjectionWithoutSuccessor = k.disk.runId!=1 or results(k.disk).length()==0
+  val ArchiveExactOnce = k.disk.archive==(if(k.disk.runId==1) [PRIOR] else [PRIOR,UNKNOWN])
+  val ResultsBeforeMessages = k.disk.transcript.indices().forall(i=>
+    k.disk.transcript[i].kind!="message" or (i>=4 and k.disk.transcript.slice(1,4)==EXPECTED_RESULTS))
+  val FreshAdmissionBeforeSuccessor = g.successors.indices().forall(i=>g.successors[i])
+  val NeverRedispatchUnknown = Set(77,102).forall(archived=>g.dispatches.select(op=>op==archived).length()==1)
+  val ReceiptSurvives = g.receipts.forall(id=>k.disk.controls.indices().exists(i=>k.disk.controls[i].id==id))
+  val Safe = ProjectionMatchesBatch and NoProjectionWithoutSuccessor and ArchiveExactOnce
+    and ResultsBeforeMessages and FreshAdmissionBeforeSuccessor and NeverRedispatchUnknown and ReceiptSurvives
+
+  run abandonedRequestTest = init.then(Admit(3,1)).then(Successor(1)).then(RequestModel(1))
+    .then(Crash).then(Reopen).then(LateModelAnswer)
+    .expect(Safe and k.memory.nextTool=="abandoned")
+  run mixedBatchTest = init.then(Admit(3,1)).then(Successor(1)).then(RequestModel(1))
+    .expect(ProjectionMatchesBatch==not(PAIR_ONLY_UNKNOWN) and ArchiveExactOnce==not(ARCHIVE_AS_DONE))
+  run archiveUnknownTest = init.then(Admit(3,1)).then(Successor(1))
+    .expect(ArchiveExactOnce==not(ARCHIVE_AS_DONE))
+  run oldMessageTest = init.then(Admit(1,1)).then(if(ALLOW_OLD_MESSAGE) Successor(1) else TrySuccessor)
+    .expect(FreshAdmissionBeforeSuccessor==not(ALLOW_OLD_MESSAGE))
+  run lostAnswerTest = init.then(Admit(3,1)).then(Successor(2)).then(Reopen).then(Claim(1))
+    .then(if(REPEAT_PROJECTION) Successor(1) else RequestModel(1))
+    .expect(ArchiveExactOnce==not(REPEAT_PROJECTION) and ProjectionMatchesBatch==not(REPEAT_PROJECTION))
+  run replayTest = init.then(Admit(3,1)).then(Successor(1)).then(RequestModel(1)).then(ModelAnswer(1)).then(AuthorizeNext(1)).then(GrantNext(1)).then(ReserveNext(1))
+    .expect(NeverRedispatchUnknown==not(REPLAY_ARCHIVED))
+  run earlyProjectionTest = init.then(if(EARLY_PROJECTION) ProjectWithoutSuccessor(1) else Idle)
+    .expect(NoProjectionWithoutSuccessor==not(EARLY_PROJECTION))
+  run ackThenTwoRestartsTest = init.then(Admit(3,1)).then(Crash).then(Reopen).then(Claim(1)).then(Successor(1))
+    .then(Crash).then(Reopen).then(Claim(1)).then(RequestModel(1))
+    .expect(Safe and k.disk.archive==[PRIOR,UNKNOWN] and g.contexts.length()==1)
+  run failedCommitTest = init.then(Admit(3,1)).then(Successor(0)).then(Reopen)
+    .expect(Safe and k.disk.runId==1 and k.disk.archive==[PRIOR])
+    .then(Claim(1)).then(Successor(1)).then(RequestModel(1)).expect(Safe)
+}
+module unknown_successor_fixed { import unknown_successor_protocol(PAIR_ONLY_UNKNOWN=false,ARCHIVE_AS_DONE=false,REPEAT_PROJECTION=false,REPLAY_ARCHIVED=false,ALLOW_OLD_MESSAGE=false,EARLY_PROJECTION=false).* }
+module unknown_successor_only_unknown { import unknown_successor_protocol(PAIR_ONLY_UNKNOWN=true,ARCHIVE_AS_DONE=false,REPEAT_PROJECTION=false,REPLAY_ARCHIVED=false,ALLOW_OLD_MESSAGE=false,EARLY_PROJECTION=false).* }
+module unknown_successor_done_archive { import unknown_successor_protocol(PAIR_ONLY_UNKNOWN=false,ARCHIVE_AS_DONE=true,REPEAT_PROJECTION=false,REPLAY_ARCHIVED=false,ALLOW_OLD_MESSAGE=false,EARLY_PROJECTION=false).* }
+module unknown_successor_twice { import unknown_successor_protocol(PAIR_ONLY_UNKNOWN=false,ARCHIVE_AS_DONE=false,REPEAT_PROJECTION=true,REPLAY_ARCHIVED=false,ALLOW_OLD_MESSAGE=false,EARLY_PROJECTION=false).* }
+module unknown_successor_replay { import unknown_successor_protocol(PAIR_ONLY_UNKNOWN=false,ARCHIVE_AS_DONE=false,REPEAT_PROJECTION=false,REPLAY_ARCHIVED=true,ALLOW_OLD_MESSAGE=false,EARLY_PROJECTION=false).* }
+module unknown_successor_old_message { import unknown_successor_protocol(PAIR_ONLY_UNKNOWN=false,ARCHIVE_AS_DONE=false,REPEAT_PROJECTION=false,REPLAY_ARCHIVED=false,ALLOW_OLD_MESSAGE=true,EARLY_PROJECTION=false).* }
+module unknown_successor_early_projection { import unknown_successor_protocol(PAIR_ONLY_UNKNOWN=false,ARCHIVE_AS_DONE=false,REPEAT_PROJECTION=false,REPLAY_ARCHIVED=false,ALLOW_OLD_MESSAGE=false,EARLY_PROJECTION=true).* }

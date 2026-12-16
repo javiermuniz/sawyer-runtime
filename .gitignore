@@ -1,0 +1,8 @@
+/target/
+_apalache-out/
+tmp/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

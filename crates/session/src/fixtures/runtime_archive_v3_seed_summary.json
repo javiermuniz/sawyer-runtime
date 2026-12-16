@@ -1,0 +1,46 @@
+{
+  "version": 3,
+  "lane": "source",
+  "run": 0,
+  "epoch": 0,
+  "messages": [
+    {
+      "id": "summary",
+      "role": "User",
+      "content": [
+        {
+          "Text": "The following is a summary of a branch that this conversation came back from:\n\n<summary>\nsynthetic</summary>"
+        }
+      ],
+      "metadata": {
+        "runtime.replay.v2": {
+          "role": "user",
+          "shape": "text",
+          "timestamp": 0
+        }
+      }
+    }
+  ],
+  "input_turns": [],
+  "tree": {
+    "records": [],
+    "timestamps": {},
+    "parents": {},
+    "legacy": {
+      "seed_len": 1,
+      "leaf_ordinal": 0,
+      "preview_message": null
+    }
+  },
+  "settings": {
+    "active_tool_names": null,
+    "model": null,
+    "thinking_level": null
+  },
+  "interrupted": [],
+  "pending_interruption": null,
+  "context": null,
+  "historical_unknown": [],
+  "current_unknown": [],
+  "pending_inputs": []
+}
