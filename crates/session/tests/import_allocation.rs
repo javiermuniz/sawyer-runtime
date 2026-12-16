@@ -70,6 +70,7 @@ fn measure<T>(open: impl FnOnce() -> T) -> (T, Heap) {
 
 #[test]
 fn first_import_and_owning_reopen() {
+    let mut results = Vec::new();
     for (lines, width, bytes) in [
         (640usize, 4096, 2_698_735),
         (1056, 320, 465_662),
@@ -101,15 +102,12 @@ fn first_import_and_owning_reopen() {
             Default::default(),
         );
         let (repo, import) = measure(|| service.open_explicit_legacy(&path).unwrap());
-        {
+        let pinned = {
             let cp = repo.read_checkpoint().unwrap().unwrap();
             assert_eq!(cp.messages.len(), lines);
-            let NamespaceRecord::Pinned(pin) = &cp.host.as_object().unwrap().records()[LEGACY]
-            else {
-                panic!("import retained the inline source");
-            };
-            assert_eq!(pin.bytes() as u64, bytes);
-        }
+            matches!(&cp.host.as_object().unwrap().records()[LEGACY],
+                NamespaceRecord::Pinned(pin) if pin.bytes() as u64 == bytes)
+        };
         drop(repo);
         let (repo, reopen) = measure(|| service.open_existing("source", None).unwrap());
         assert_eq!(
@@ -120,6 +118,11 @@ fn first_import_and_owning_reopen() {
             "{lines} x {width} bytes={bytes} import={import:?} reopen={reopen:?} ratio={:.3}",
             import.peak as f64 / reopen.peak as f64
         );
+        results.push((width, bytes, import, reopen, pinned));
+    }
+    // Print every row before the limits reject an older revision.
+    for (width, bytes, import, reopen, pinned) in results {
+        assert!(pinned, "import did not pin {bytes} source bytes");
         // Allow one input buffer during import. Do not retain it after commit.
         assert!(import.peak <= 2 * reopen.peak, "{import:?} {reopen:?}");
         assert!(

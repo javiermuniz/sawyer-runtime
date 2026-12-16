@@ -12,9 +12,24 @@ Fixture creation and message count checks are outside both measurements.
 The first call measures all of `open_explicit_legacy`, including commit and cleanup.
 The repository remains live for the retained reading. The test drops it before measuring `open_existing("source", None)`.
 
+To reproduce a baseline, copy the test into a checkout of the indicated revision.
+The test prints all four rows before it rejects the old inline record.
+
+## Release results with issue #5
+
+The baseline is `75ba130` with compact replay. The second run adds the import changes at `a8449e6`.
+Each pair is peak / retained in bytes. The reopen control did not change. Import retained at most 21 bytes more than reopen.
+
+| Messages × text bytes | Import before | Import after | Reopen control | Peak ratio before → after |
+|---|---:|---:|---:|---:|
+| 640 × 4,096 | 15,030,377 / 6,238,531 | 6,080,844 / 3,195,812 | 3,483,634 / 3,195,791 | 4.315 → 1.746 |
+| 1,056 × 320 | 5,190,669 / 2,435,714 | 1,958,491 / 1,282,020 | 1,593,350 / 1,282,023 | 3.258 → 1.229 |
+| 160 × 65,536 | 53,107,729 / 21,227,707 | 21,361,429 / 10,636,844 | 10,991,034 / 10,636,847 | 4.832 → 1.944 |
+| 512 × 65,536 | 169,244,241 / 67,801,611 | 67,917,541 / 34,013,452 | 34,397,002 / 34,013,455 | 4.920 → 1.975 |
+
 ## Release results before issue #5
 
-Rust 1.96.1, Linux x86-64. The baseline at `8568cd0` reproduced the issue table exactly.
+All runs used Rust 1.96.1 on Linux x86-64. The baseline at `8568cd0` reproduced the issue table exactly. The second run used `81e7981`.
 Each pair is peak / retained in bytes. Reopen measurements were identical before and after this change.
 
 | Messages × text bytes | JSONL bytes | Import before | Import after | Reopen control | Peak ratio before → after |
@@ -32,7 +47,7 @@ Conversion and validation each parse selected lines from the immutable prefix, o
 The peak also includes line buffers, entry indexes, and checkpoint records. The largest peak exceeds retained heap plus JSONL size by 287,850 bytes.
 The test allows one source plus 512 KiB above retained heap for the two large cases. It also limits import peak to twice reopen peak.
 
-A separate run after indexing but before pinning measured the cost of keeping the source inline:
+A separate run before issue #5 measured the cost of keeping the source inline after indexing:
 
 | Messages × text bytes | Inline peak | Inline retained | Retained bytes removed by pinning |
 |---|---:|---:|---:|
