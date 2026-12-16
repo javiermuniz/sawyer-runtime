@@ -1492,6 +1492,40 @@ impl Checkpoint {
         }
     }
 
+    // Logical JSON and older native images contain both bodies. A message ID
+    // is not unique. Share only after a full comparison at an input turn.
+    pub(crate) fn share_applied_inputs(&mut self) {
+        let mut turns = std::collections::BTreeMap::<_, Vec<usize>>::new();
+        for &i in &self.input_turns {
+            if let Some(m) = self
+                .messages
+                .records()
+                .get(i)
+                .filter(|m| m.input_owner().is_none())
+            {
+                turns.entry(m.id.clone()).or_default().push(i);
+            }
+        }
+        if turns.is_empty() {
+            return;
+        }
+        for control in self.controls.records() {
+            let Some(input) = control.applied_input() else {
+                continue;
+            };
+            let Some(indices) = turns.get_mut(&input.id) else {
+                continue;
+            };
+            if let Some(pos) = indices
+                .iter()
+                .position(|&i| self.messages.records()[i] == input)
+            {
+                self.messages
+                    .replace_shared(indices.swap_remove(pos), input);
+            }
+        }
+    }
+
     fn apply_controls(
         &mut self,
         finishing: bool,
@@ -1548,32 +1582,26 @@ impl Checkpoint {
             if c.run != self.run || c.applied || c.closed {
                 continue;
             }
-            let message = match &c.kind {
-                ControlKind::Retry(_) if finishing => None,
-                ControlKind::Steer(message) => Some(message.clone()),
-                ControlKind::FollowUp(message) if released_follow_ups.contains(&c.id) => {
-                    Some(message.clone())
-                }
-                ControlKind::FollowUp(message)
+            match &c.kind {
+                ControlKind::Retry(_) if finishing => {}
+                ControlKind::Steer(_) => {}
+                ControlKind::FollowUp(_) if released_follow_ups.contains(&c.id) => {}
+                ControlKind::FollowUp(_)
                     if finishing && !steering_pending && follow_ups < follow_up_limit =>
                 {
                     follow_ups += 1;
-                    Some(message.clone())
                 }
-                ControlKind::Observation(observation)
-                    if observations_allowed && (!finishing || message_pending) =>
-                {
-                    Some(observation.clone())
-                }
+                ControlKind::Observation(_)
+                    if observations_allowed && (!finishing || message_pending) => {}
                 _ => continue,
-            };
+            }
             let id = c.id.clone();
             let sequence = c.sequence;
-            if let Some(message) = message {
-                self.input_turns.push(self.messages.len());
-                self.messages.push(message);
-            }
             self.controls[index].applied = true;
+            if let Some(message) = self.controls.records()[index].applied_input() {
+                self.input_turns.push(self.messages.len());
+                self.messages.replace_shared(self.messages.len(), message);
+            }
             self.event(EventKind::Applied { id, sequence });
         }
     }
