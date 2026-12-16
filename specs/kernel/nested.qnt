@@ -805,7 +805,7 @@ module nested_protocol {
   run besideNestedTest = beside.then(Reserve(0)).then(Reserve(2))
     .expect(ExclusiveAlone==not(BESIDE_NESTED) and (status(2)=="prepared")==not(BESIDE_NESTED) and status(0)=="running")
   // No nested call starts while an exclusive nested call of a different
-  // parent runs. This is the rule of runtime issue #12 for each mode of the
+  // parent runs. This is the rule of runtime issue #9 for each mode of the
   // second call.
   run startNestedBesideTest = beside.then(Reserve(2)).expect(Safe and status(2)=="running").then(Reserve(0))
     .expect(ExclusiveAlone==not(START_NESTED_BESIDE) and (status(0)=="prepared")==not(START_NESTED_BESIDE))
@@ -1118,7 +1118,7 @@ module nested_protocol {
   // that run, so such a call holds no later start. A call of the model
   // starts, and the exclusive nested call of a different parent starts after
   // the end of the first parent, before the host reconciles the first call.
-  // Runtime issue #30 has the stronger rule: a hold until the host
+  // Runtime issue #23 has the stronger rule: a hold until the host
   // reconciles the call. These two runs are the fault case of that rule.
   run unknownExclusiveModelTest = alone.then(Reserve(0)).then(Complete(0,false))
     .expect(Safe and status(0)=="uncertain" and runs(0) and not(modelHeld))

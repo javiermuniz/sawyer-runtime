@@ -83,7 +83,7 @@ pub enum ClosedEnd {
     /// An error does not prove tool entry. After dispatch, the host can
     /// refuse entry because the grant is stale or the parent ended or
     /// sealed the gate. The end is `Completed { error: true }`. Only the
-    /// result text identifies the refusal. See sawyer-runtime#26.
+    /// result text identifies the refusal. See sawyer-runtime#19.
     Completed { error: bool },
     /// The called tool did not run. `code` is the stable cause code of
     /// [`NestedOutcome::Skipped`].

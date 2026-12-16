@@ -12,7 +12,7 @@ Run `bash specs/check.sh control_cut` for the [control cut model](control-cut/RE
 tool list, effects, context, delivery, edits, unknown successor, neutral store and
 cancellation checks. The bounded verifier has a 1200-second deadline per proof
 and requires both exit zero and a successful proof report. Quint 0.33.1 gives
-no result and exit zero for a model file that is too large (sawyer-runtime#17).
+no result and exit zero for a model file that is too large ([sawyer-runtime#14](https://github.com/javiermuniz/sawyer-runtime/issues/14)).
 Thus the fault modules of `edits`, `nested`, and `tool_list` are in
 `kernel/edits_faults.qnt`, `kernel/nested_faults.qnt`, and
 `kernel/tool_list_faults.qnt`. `specs/one_main.py` gives each check of a fault
