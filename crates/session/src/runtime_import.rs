@@ -1,7 +1,8 @@
 //! Pure legacy conversion. No file access and no production caller yet.
 use crate::{
-    runtime_adapter::{decode, encode},
+    runtime_adapter::decode,
     runtime_archive::{self as archive, LegacySeed, TreeMetadata},
+    runtime_codec::{encode_import as encode, matches_import},
     session::{legacy::LegacyDocument, ModelRef, SessionEntry},
 };
 use sawyer_runtime::{
@@ -200,7 +201,7 @@ pub fn validate_import(
         if !ids.insert(id)
             || candidate.id.0 != *id
             || decode(candidate)? != *original
-            || encode(Id(id.clone()), original).map_err(err)? != *candidate
+            || !matches_import(candidate, original).map_err(err)?
         {
             return Err("import changes a replay message or source identity".into());
         }

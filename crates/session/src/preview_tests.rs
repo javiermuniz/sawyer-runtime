@@ -243,16 +243,19 @@ fn kept_seed_preview_ordinals_have_golden_wire_forms() {
         .unwrap();
         let index = archive::index(&cp).unwrap();
         let branch = archive::read_branch(&cp, &index.branches[0].namespace).unwrap();
-        // A new seal has branch version 5. That version added one optional
-        // field of an unknown operation, and these branches have no unknown
-        // operation. Thus the version 4 golden differs in the number only.
+        let old = archive::Branch::decode(raw).unwrap();
         let mut golden = serde_json::from_str::<Value>(raw).unwrap();
-        assert_eq!(golden["version"], json!(4));
+        assert_eq!(serde_json::to_value(&old).unwrap(), golden);
+        assert_eq!(old.version, 4);
+        assert_eq!(
+            crate::runtime_adapter::decode(&old.messages[0]).unwrap(),
+            crate::runtime_adapter::decode(&branch.messages[0]).unwrap()
+        );
+        // A new seal changes only the branch version and the user residual.
         golden["version"] = json!(5);
+        let timestamp = golden["messages"][0]["metadata"]["runtime.replay.v2"]["timestamp"].clone();
+        golden["messages"][0]["metadata"] = json!({"runtime.replay.v3":timestamp});
         assert_eq!(serde_json::to_value(&branch).unwrap(), golden);
-        let mut old = branch.clone();
-        old.version = 4;
-        assert_eq!(archive::Branch::decode(raw).unwrap(), old);
         let seed = branch.tree.legacy.unwrap();
         assert_eq!(seed.seed_len, 1);
         assert_eq!(seed.preview_message, expected);

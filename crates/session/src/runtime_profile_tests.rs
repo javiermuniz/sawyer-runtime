@@ -541,6 +541,8 @@ fn native_current_schema_seed_with_old_codec_key_is_refused_without_fallback_or_
     fs::write(&source, bytes()).unwrap();
     let mut cp = checkpoint();
     let display = profile().metadata(&cp).unwrap();
+    let original = crate::runtime_adapter::decode(&cp.messages[0]).unwrap();
+    cp.messages[0] = encode(cp.messages[0].id.clone(), &original).unwrap();
     let residual = cp.messages[0]
         .metadata
         .remove(crate::runtime_codec::REPLAY)
