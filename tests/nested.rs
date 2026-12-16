@@ -1024,7 +1024,7 @@ fn no_nested_call_starts_beside_an_exclusive_nested_call_of_a_different_parent()
     // The second parent waits for its exclusive call, which waits for the
     // earlier call of that parent. Thus the call of the first parent starts.
     let running = starts(&mut s, &other);
-    // No call starts beside it: runtime issue #12 for a parallel call.
+    // No call starts beside it: runtime issue #9 for a parallel call.
     grant(&mut s, &reader, true);
     assert_eq!(step(&mut s).unwrap(), Effect::Wait);
     assert!(matches!(nested(&s)[0].state, NestedState::Prepared(_)));
@@ -1212,7 +1212,7 @@ fn an_exclusive_nested_call_does_not_start_beside_a_parent_that_closed_its_calls
 #[test]
 fn an_unknown_result_of_an_exclusive_nested_call_holds_no_later_start() {
     // The rule of this release: an unknown result is an end, and the
-    // exclusive rule is for calls that run. Runtime issue #30 has the
+    // exclusive rule is for calls that run. Runtime issue #23 has the
     // stronger rule, a hold until the host reconciles the call. This test is
     // the fault case of that rule: each start below then waits.
     let (mut s, [first, second], [one, _]) = two_writers();
