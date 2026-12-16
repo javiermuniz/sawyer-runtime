@@ -4,6 +4,23 @@ use sawyer_runtime_messages::{types::*, Message};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod compact;
+pub use compact::encode_import;
+
+/// Check canonical import fields without rejecting candidates from the v2 encoder.
+/// The caller checks the source ID separately.
+pub fn matches_import(
+    candidate: &rt::Message,
+    source: &Message,
+) -> Result<bool, serde_json::Error> {
+    let encoder = if candidate.metadata.contains_key(compact::KEY) {
+        encode_import
+    } else {
+        encode
+    };
+    Ok(encoder(candidate.id.clone(), source)? == *candidate)
+}
+
 const INVALID_VIEW: &str = "runtime.invalid_call_view";
 pub const REPLAY: &str = "runtime.replay.v2";
 pub const THINKING: &str = "runtime.thinking.v1";
@@ -344,6 +361,9 @@ fn decode_with(
     message: &rt::Message,
     invalid: impl Fn(&rt::Call) -> Result<Value, String>,
 ) -> Result<Option<Message>, String> {
+    if let Some(fields) = message.metadata.get(compact::KEY) {
+        return compact::decode(message, fields).map(Some);
+    }
     validate_keys(message)?;
     let Some(value) = message.metadata.get(REPLAY) else {
         return Ok(None);
@@ -468,6 +488,9 @@ pub fn user_text(message: &rt::Message) -> Option<&str> {
     let [rt::Content::Text(text)] = message.content.as_slice() else {
         return None;
     };
+    if let Some(fields) = message.metadata.get(compact::KEY) {
+        return fields.as_i64().map(|_| text.as_str());
+    }
     let residual = message.metadata.get(REPLAY)?;
     // Reject block/assistant shapes before deserialization: even an arbitrary
     // residual must not make this accessor allocate their payloads.
@@ -486,6 +509,9 @@ pub fn user_text(message: &rt::Message) -> Option<&str> {
 }
 
 pub fn timestamp(message: &rt::Message) -> Option<i64> {
+    if let Some(fields) = message.metadata.get(compact::KEY) {
+        return fields.as_i64().or_else(|| fields.get(0)?.as_i64());
+    }
     message
         .metadata
         .get(REPLAY)
@@ -508,6 +534,9 @@ fn validate_shallow(message: &rt::Message) -> Result<(), String> {
 }
 
 fn validate_shallow_with(message: &rt::Message, invalid_view: bool) -> Result<(), String> {
+    if let Some(fields) = message.metadata.get(compact::KEY) {
+        return compact::validate(message, fields);
+    }
     validate_keys(message)?;
     if let Some(value) = message.metadata.get(COMPACTION) {
         crate::compaction::StoredCompaction::deserialize(value).map_err(|e| e.to_string())?;

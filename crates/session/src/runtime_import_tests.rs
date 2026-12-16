@@ -95,6 +95,34 @@ proptest! {
 }
 
 #[test]
+fn mixed_replay_versions_keep_source_identity_and_content() {
+    let doc = document(&[
+        node("a", None, json!({"type":"message","message":user("old",1)})),
+        node(
+            "b",
+            Some("a"),
+            json!({"type":"message","message":user("new",2)}),
+        ),
+    ]);
+    let mut cp = converted(&doc);
+    let old = serde_json::from_value(user("old", 1)).unwrap();
+    cp.messages[0] = crate::runtime_adapter::encode(Id("a".into()), &old).unwrap();
+    let mut restored: Checkpoint =
+        serde_json::from_slice(&serde_json::to_vec(&cp).unwrap()).unwrap();
+    valid(&doc, &restored).unwrap();
+    assert_eq!(
+        crate::runtime_codec::user_text(&restored.messages[0]),
+        Some("old")
+    );
+    assert_eq!(
+        crate::runtime_codec::user_text(&restored.messages[1]),
+        Some("new")
+    );
+    restored.messages[0].id = Id("wrong".into());
+    assert!(valid(&doc, &restored).is_err());
+}
+
+#[test]
 fn candidate_mutations_refuse_each_import_dimension() {
     let doc = document(&[node(
         "m",
@@ -125,10 +153,7 @@ fn candidate_mutations_refuse_each_import_dimension() {
         ("/messages/0/id", json!("other")),
         ("/messages/0/role", json!("Assistant")),
         ("/messages/0/content", json!([])),
-        (
-            "/messages/0/metadata/runtime.replay.v2/timestamp",
-            json!(987654321),
-        ),
+        ("/messages/0/metadata/runtime.replay.v3", json!(987654321)),
         ("/host/sawyer.header.v1/id", json!("other")),
         ("/host/sawyer.header.v1/name", json!("other")),
         ("/host/sawyer.header.v1/cwd", json!("other")),
