@@ -350,6 +350,116 @@ proptest! {
 }
 
 #[test]
+fn imported_replay_checks_shape_and_preserves_rich_messages() {
+    let result = Message::ToolResult(ToolResultMessage {
+        tool_call_id: "call".into(),
+        tool_name: "lookup".into(),
+        content: vec![InputContent::Text(TextContent {
+            text: "result".into(),
+            text_signature: None,
+        })],
+        details: None,
+        is_error: true,
+        timestamp: i64::MAX,
+    });
+    let mut encoded = encode_import(rt::Id("r".into()), &result).unwrap();
+    assert_eq!(timestamp(&encoded), Some(i64::MAX));
+    assert_eq!(replay(&encoded).unwrap(), result);
+    for index in [1, 3] {
+        let mut wrong = encoded.clone();
+        wrong.metadata.get_mut(compact::KEY).unwrap()[index] = if index == 1 {
+            json!("other")
+        } else {
+            json!(false)
+        };
+        assert!(validate(&wrong).is_err());
+        assert!(replay(&wrong).is_err());
+    }
+    encoded.metadata.insert(REPLAY.into(), json!({}));
+    assert!(validate(&encoded).is_err());
+
+    let mut detailed = result;
+    let Message::ToolResult(fields) = &mut detailed else {
+        unreachable!()
+    };
+    fields.details = Some(Value::Null);
+    let id = rt::Id("details".into());
+    let original = encode(id.clone(), &detailed).unwrap();
+    assert_eq!(encode_import(id, &detailed).unwrap(), original);
+    assert_eq!(replay(&original).unwrap(), detailed);
+}
+
+#[test]
+fn imported_calls_preserve_argument_forms_and_reject_extra_fields() {
+    for arguments in [
+        json!({"x":1}),
+        json!({"text":"a\nb"}),
+        json!([null]),
+        Value::Null,
+    ] {
+        let mut source = Message::Assistant(AssistantMessage {
+            content: vec![AssistantContent::ToolCall(ToolCall {
+                id: "c".into(),
+                name: "lookup".into(),
+                arguments: arguments.clone(),
+                thought_signature: None,
+            })],
+            timestamp: i64::MIN,
+            api: "api".into(),
+            provider: "provider".into(),
+            model: "model".into(),
+            stop_reason: StopReason::ToolUse,
+            usage: Usage {
+                input: 123,
+                cache_write1h: Some(2),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let id = rt::Id("a".into());
+        let message = encode_import(id.clone(), &source).unwrap();
+        let bytes = serde_json::to_vec(&message).unwrap();
+        let mut restored: rt::Message = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(timestamp(&restored), Some(i64::MIN));
+        assert_eq!(replay(&restored).unwrap(), source);
+        let rt::Content::ToolCall(call) = &mut restored.content[0] else {
+            unreachable!()
+        };
+        assert!(call.metadata.is_empty());
+        assert_eq!(
+            matches!(call.arguments, rt::Arguments::CompleteJson(_)),
+            arguments == json!({"x":1})
+        );
+        call.metadata
+            .insert("thought_signature".into(), Value::Null);
+        assert!(validate(&restored).is_err());
+        let mut extra = message.clone();
+        extra
+            .metadata
+            .get_mut(compact::KEY)
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(Value::Null);
+        assert!(validate(&extra).is_err());
+        let mut wrong_shape = message;
+        wrong_shape.content = vec![rt::Content::Text("wrong".into())];
+        assert!(validate(&wrong_shape).is_err());
+        let Message::Assistant(assistant) = &mut source else {
+            unreachable!()
+        };
+        let AssistantContent::ToolCall(call) = &mut assistant.content[0] else {
+            unreachable!()
+        };
+        call.thought_signature = Some("signed".into());
+        assert_eq!(
+            encode_import(id.clone(), &source).unwrap(),
+            encode(id, &source).unwrap()
+        );
+    }
+}
+
+#[test]
 fn malformed_residuals_and_old_full_message_cannot_fall_back() {
     let source = Message::User(UserMessage {
         content: UserContent::Text("payload".into()),
@@ -644,10 +754,16 @@ proptest! {
         ])] {
             let expected = matches!(&content, UserContent::Text(_)).then_some(text.as_str());
             let message = encode(rt::Id("preview".into()), &Message::User(UserMessage {content,timestamp:stamp})).unwrap();
-            prop_assert_eq!(user_text(&message), expected);
-            if let Some(borrowed) = user_text(&message) {
-                let rt::Content::Text(canonical) = &message.content[0] else { unreachable!() };
-                prop_assert!(std::ptr::eq(borrowed.as_ptr(), canonical.as_ptr()));
+            let source = replay(&message).unwrap();
+            let imported = encode_import(rt::Id("preview".into()), &source).unwrap();
+            prop_assert_eq!(replay(&imported).unwrap(), source);
+            for candidate in [&message, &imported] {
+                prop_assert_eq!(timestamp(candidate), Some(stamp));
+                prop_assert_eq!(user_text(candidate), expected);
+                if let Some(borrowed) = user_text(candidate) {
+                    let rt::Content::Text(canonical) = &candidate.content[0] else { unreachable!() };
+                    prop_assert!(std::ptr::eq(borrowed.as_ptr(), canonical.as_ptr()));
+                }
             }
         }
     }

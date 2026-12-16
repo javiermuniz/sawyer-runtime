@@ -261,6 +261,41 @@ fn raw_and_invalid_arguments_and_signed_zeros_keep_their_wire_identity() {
 }
 
 #[test]
+fn linked_user_input_and_model_tool_bodies_can_share_a_transaction() {
+    let mut log = Log::new(image());
+    let mut user = answer(
+        "external",
+        [call("same-id", "opaque", json!("private-input"))],
+    );
+    user.role = Role::User;
+    log.commit(|cp| {
+        let mut input = control("steer", ControlKind::Steer(user.clone()));
+        input.scope = cp.scope.clone();
+        cp.admit(input, Durability::RestartSafe).unwrap();
+        let owner = cp.claim_owner().unwrap();
+        let operation = request(cp, &owner);
+        model_calls(
+            &mut (cp, &owner),
+            &operation,
+            "reply",
+            [call("same-id", "tool", json!("real-argument"))],
+        );
+    });
+    for marker in ["private-input", "real-argument"] {
+        assert_eq!(
+            memchr::memmem::find_iter(&log.bytes, marker.as_bytes()).count(),
+            1
+        );
+    }
+    let projected = project(log.bytes.as_slice(), &TestProfile.format(), Rows::default()).unwrap();
+    assert_eq!(projected.output[0], user);
+    assert_eq!(
+        projected.output,
+        cp_mut(&mut log.image).messages.to_vec()[1..]
+    );
+}
+
+#[test]
 fn invalid_references_with_valid_checksums_are_not_torn_appends() {
     let mut initial = image();
     let cp = cp_mut(&mut initial);

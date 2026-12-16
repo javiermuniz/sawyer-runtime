@@ -10,6 +10,8 @@ use serde_json::Value;
 use std::borrow::Cow;
 #[path = "file_tool_bodies.rs"]
 mod bodies;
+#[path = "file_wire_inputs.rs"]
+mod inputs;
 #[path = "file_wire_sections.rs"]
 mod sections;
 use crate::checkpoint::Checkpoint;
@@ -202,16 +204,14 @@ pub(super) fn write_snapshot(
     };
     let shape = host.as_ref().map(host_shape).transpose()?;
     let (sections, rows) = sections::split_image(&mut image);
-    write(
-        out,
-        &SnapshotHead {
-            snapshot: image,
-            sections,
-            host: shape,
-        },
-    )?;
-    for row in rows {
-        row.write(out)?
+    let head = SnapshotHead {
+        snapshot: image,
+        sections,
+        host: shape,
+    };
+    write(out, &head)?;
+    for (row, section) in rows.into_iter().zip(&head.sections) {
+        row.write(out, section)?
     }
     if let Some(host) = host {
         write_host(out, &host)?
@@ -239,21 +239,19 @@ pub(super) fn write_transaction(
         })
         .transpose()?;
     let (sections, rows) = sections::split_delta(&mut checkpoint);
-    write(
-        out,
-        &TransactionHead {
-            changed_secs,
-            checkpoint,
-            tool_bodies: (!table.entries.is_empty()).then_some(table.entries.len()),
-            sections,
-            host: shape,
-        },
-    )?;
+    let head = TransactionHead {
+        changed_secs,
+        checkpoint,
+        tool_bodies: (!table.entries.is_empty()).then_some(table.entries.len()),
+        sections,
+        host: shape,
+    };
+    write(out, &head)?;
     for entry in &table.entries {
         write(&mut SnapshotWriter(out), entry)?;
     }
-    for row in rows {
-        row.write(out)?
+    for (row, section) in rows.into_iter().zip(&head.sections) {
+        row.write(out, section)?
     }
     if let Some(host) = host {
         write_patch(out, &host)?
@@ -560,10 +558,13 @@ fn visit_projected_sections<R: Read, V: RecordVisitor>(
     lines: &mut PayloadLines<R>,
     sections: Vec<Section>,
     visitor: &mut V,
-    live: bool,
+    version: Option<u32>,
+    patch: bool,
     mut tools: bodies::Projected<'_>,
     compact: bool,
 ) -> Result<(), CodecError> {
+    let live = version.is_some();
+    let mut inputs = inputs::ProjectedInputs::new(&sections, version, patch, visitor)?;
     let mut previous = None;
     for section in sections {
         if previous.is_some_and(|s| s >= section.slot)
@@ -572,27 +573,26 @@ fn visit_projected_sections<R: Read, V: RecordVisitor>(
             return Err(CodecError::Format("invalid summary record sections".into()));
         }
         previous = Some(section.slot);
-        let action = visitor.section_action(section.slot, section.rows)?;
-        for i in 0..section.rows {
-            if action == VisitAction::Read || tools.needs(section.slot) {
-                let raw = tools.row(
-                    section.slot,
-                    i,
-                    lines.document()?,
-                    action == VisitAction::Read,
-                )?;
+        let selected = inputs.action(&section, visitor)? == VisitAction::Read;
+        let slot = section.slot;
+        for row in 0..section.rows {
+            if !selected && !inputs.needs(slot, row) && !tools.needs(slot) {
+                lines.skip_document()?;
+                continue;
+            }
+            let raw = tools.row(slot, row, lines.document()?, selected)?;
+            let raw = inputs.expand(slot, row, &raw)?;
+            if selected {
                 if compact
                     && matches!(
-                        section.slot,
+                        slot,
                         Slot::Messages | Slot::Tools | Slot::ContextModelRequest | Slot::Events
                     )
                 {
-                    visitor.on_compact_row(section.slot, &raw)?;
-                } else if action == VisitAction::Read {
-                    visitor.on_section_row(section.slot, &raw)?;
+                    visitor.on_compact_row(slot, &raw)?;
+                } else {
+                    visitor.on_section_row(slot, &raw)?;
                 }
-            } else {
-                lines.skip_document()?;
             }
         }
     }
@@ -684,6 +684,36 @@ fn visit_projected_host<R: Read, V: RecordVisitor>(
     }
 }
 
+/// Read the host after import without rebuilding the checkpoint sections.
+pub(super) fn imported_host<R: Read>(
+    lines: &mut PayloadLines<R>,
+    pin: PinSource<'_>,
+) -> Result<HostValue, CodecError> {
+    struct SkipRows;
+    impl RecordVisitor for SkipRows {}
+    let BareSnapshotHead {
+        snapshot,
+        sections,
+        host,
+    } = read(lines)?;
+    let BareBody::Live(live) = snapshot.body else {
+        return Err(CodecError::format("missing live import checkpoint"));
+    };
+    let shape = host.ok_or_else(|| CodecError::Format("missing import host".into()))?;
+    visit_projected_sections(
+        lines,
+        sections,
+        &mut SkipRows,
+        Some(live.checkpoint.version),
+        false,
+        bodies::Projected::snapshot(&mut None, None, None),
+        false,
+    )?;
+    let host = read_host(lines, shape, Some(pin))?;
+    lines.finish()?;
+    Ok(host)
+}
+
 pub(super) fn project_snapshot<R: Read, P: Projection>(
     header: &Header,
     lines: &mut PayloadLines<R>,
@@ -695,7 +725,7 @@ pub(super) fn project_snapshot<R: Read, P: Projection>(
         sections,
         host,
     } = serde_json::from_slice(lines.document()?)?;
-    let is_live = match (&snapshot.body, &host) {
+    let version = match (&snapshot.body, &host) {
         (BareBody::Live(live), Some(_)) => {
             crate::repository::migration::check_version(live.checkpoint.version)?;
             let () = live.checkpoint.host;
@@ -704,9 +734,9 @@ pub(super) fn project_snapshot<R: Read, P: Projection>(
                     "nonempty summary message skeleton".into(),
                 ));
             }
-            true
+            Some(live.checkpoint.version)
         }
-        (BareBody::Deleted(_), None) => false,
+        (BareBody::Deleted(_), None) => None,
         _ => {
             return Err(CodecError::Format(
                 "snapshot has missing or duplicate host ownership".into(),
@@ -736,8 +766,8 @@ pub(super) fn project_snapshot<R: Read, P: Projection>(
         BareBody::Live(live) => Some(live.checkpoint.rounds),
         BareBody::Deleted(_) => None,
     };
-    let tools = bodies::Projected::snapshot(cache, meta.live.as_ref().map(|l| l.version), rounds);
-    visit_projected_sections(lines, sections, &mut visitor, is_live, tools, false)?;
+    let tools = bodies::Projected::snapshot(cache, version, rounds);
+    visit_projected_sections(lines, sections, &mut visitor, version, false, tools, false)?;
     if let Some(shape) = host {
         visit_projected_host(lines, shape, &mut visitor)?;
     }
@@ -795,6 +825,7 @@ pub(super) fn project_delta<R: Read, P: Projection>(
         lines,
         sections,
         &mut visitor,
+        source_version,
         true,
         tools,
         tool_bodies.is_some() && !P::EXPAND_TOOL_BODIES,

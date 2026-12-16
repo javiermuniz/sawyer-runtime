@@ -58,4 +58,6 @@ The four frames contain the model result, dispatch, paired result, and next requ
 | 7 | Result | 7372543 | 3179891 | 4196004 | 1181189 | 3152818 | 1055870 |
 | 7 | Both | 10519575 | 6454625 | 4196456 | 1181971 | 12590002 | 2104446 |
 
+The table compares `8568cd0` with the standalone change `fe0fee2`. After integration with `aec8ac1`, four-frame peaks were 5276859, 3311803, and 7506107 bytes in the same order. Seven-frame peaks were 6326078, 3180452, and 6455170 bytes. The frame lengths did not change.
+
 The test repeats each case at 262,144 bytes. Empty strings cost 4685 bytes before and 4774 after for four frames. Seven frames cost 7090 before and 7294 after. Subtracting those fixed costs gives the same slopes at both sizes. The argument and result slopes fell from 5 and 2 to 1 and 1 for four frames. They fell from 9 and 3 to 1 and 1 for seven frames.

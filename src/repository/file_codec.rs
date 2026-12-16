@@ -621,6 +621,27 @@ pub fn decode_reader(
     decode_stream(reader, length, profile)
 }
 
+/// Check the snapshot checksum and pin its selected text on the same open file.
+pub(super) fn imported_host(
+    file: std::fs::File,
+    profile: &dyn Profile,
+) -> Result<crate::host_value::HostValue, CodecError> {
+    let extent = usize::try_from(file.metadata()?.len())
+        .map_err(|_| CodecError::Overflow("session file length overflow"))?;
+    let source = crate::host_value::PinnedText::source(&file)?;
+    let (_, host) = Stream::open_payload(file, &profile.format(), |_, start, input| {
+        wire::imported_host(
+            &mut PayloadLines::new(input, extent.saturating_sub(start)),
+            wire::PinSource {
+                file: &|| Ok(source.clone()),
+                selects: &|key| profile.pin_text_namespace(key),
+                payload_start: start,
+            },
+        )
+    })?;
+    Ok(host)
+}
+
 /// Decode from the open file. Selected namespace records retain this file, not its path.
 pub fn decode_file(mut file: &std::fs::File, profile: &dyn Profile) -> Result<Decoded, CodecError> {
     let extent = usize::try_from(file.metadata()?.len())
