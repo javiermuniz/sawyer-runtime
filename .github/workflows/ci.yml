@@ -47,6 +47,47 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked
 
+  # A file of this revision in the reader of an older tag. Each script runs
+  # the reader of its tag.
+  # - A session file of checkpoint version 19 must not open in v0.1.2, which
+  #   knows versions 17 and 18.
+  # - v0.2.0 also has version 19. It must read a checkpoint with no nested
+  #   call, and it must refuse a result message with a list of nested calls.
+  # - v0.2.1 also has version 19. It must read a checkpoint with the label of
+  #   a tool list in its policy revision, and it must refuse a result message
+  #   with the skip cause `tool_withheld`.
+  # - v0.2.1 has the old rule for an exclusive nested call. Its kernel must
+  #   take over a live run of this revision with such a call that waits, and
+  #   this revision must read the suppression cause that v0.2.1 wrote.
+  old-reader:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: The v0.1.2 reader refuses a version 19 image
+            script: check-v18-reader.sh
+          - name: The v0.2.0 reader refuses a list of nested calls
+            script: check-v0.2.0-reader.sh
+          - name: The v0.2.1 reader refuses a withheld call
+            script: check-v0.2.1-reader.sh
+          - name: The v0.2.1 kernel and an exclusive nested call that waits
+            script: check-v0.2.1-exclusive.sh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.script }}
+
+      - name: Run the old reader on a file of this revision
+        run: bash tests/compat/${{ matrix.script }}
+
   # Replay the traces of the Quint models on the real code. These tests need
   # the Quint CLI, so `cargo test` does not run them: each one has the
   # attribute `ignore`. This job runs each of them, in each package. Seed 1

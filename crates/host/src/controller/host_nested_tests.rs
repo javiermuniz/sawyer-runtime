@@ -74,8 +74,7 @@ impl Tool for ScriptTool {
                 async move {
                     let name = path["path"].as_str().unwrap_or("none").to_owned();
                     let mut pending = calls.begin(self.called, path);
-                    // The notice comes when the called tool starts. It is
-                    // false for a call that ends with no dispatch.
+                    // The notice means dispatch. A seal can still block entry.
                     let started = pending.started().await;
                     self.trace.lock().unwrap().push(format!("{name} started={started}"));
                     describe(pending.outcome().await)
@@ -502,6 +501,9 @@ fn a_refused_nested_call_has_the_cause_of_the_controller_and_never_runs() {
 /// A checkpoint of this version in the reader of tag v0.2.0. Both versions
 /// have the checkpoint version 19. The one new part of the stored form is
 /// the list of the nested calls in a result message.
+/// `tests/compat/check-v0.2.0-reader.sh` gives the two checkpoints of this
+/// test to the reader of tag v0.2.0. That reader reads the checkpoint of the
+/// run with no nested call, and it refuses the other one.
 #[test]
 fn a_run_with_no_nested_call_has_the_stored_form_of_v0_2_0() {
     // The number of the messages with a list, in the checkpoint of one run.
@@ -1102,6 +1104,8 @@ enum Before {
     /// The call of `slow`, a call that the policy denies, and a call with
     /// a question that stays open.
     Mixed,
+    /// The same calls, with a seal before the answer to the question.
+    Seal,
 }
 
 /// A tool that closes its nested calls while it runs: a script that failed,
@@ -1137,10 +1141,17 @@ impl Tool for ClosingScript {
                 slow.started().await;
                 kept.push(slow);
             }
-            if self.before == Before::Mixed {
+            if matches!(self.before, Before::Mixed | Before::Seal) {
                 let denied = calls.call("read", json!({"path": "denied.txt"})).await;
                 self.note(describe(denied));
-                kept.push(calls.begin("read", json!({"path": "ask.txt"})));
+                let mut asked = calls.begin("read", json!({"path": "ask.txt"}));
+                if self.before == Before::Seal {
+                    assert!(calls.seal_starts());
+                    assert!(asked.started().await);
+                    self.note(describe(asked.outcome().await));
+                } else {
+                    kept.push(asked);
+                }
             }
             for _ in 0..2 {
                 // A tool with a limit of its own waits for the list and
@@ -1245,6 +1256,34 @@ fn a_close_aborts_the_call_that_runs_and_gives_the_list_of_the_result_message() 
     // the same ends.
     assert_eq!(stored_list(&f), list);
     assert_eq!(script_result(&run.wire), "the script failed");
+    assert_eq!(f.host.dispatch.diagnostics.mismatches(), 0);
+}
+
+#[test]
+fn a_seal_blocks_late_approval_but_only_close_aborts_the_running_tool() {
+    let (f, aborted, _release) = closing(Before::Seal, Ending::Stopped);
+    let mut run = f.start();
+    assert!(!run.settle());
+    assert_eq!(aborted.load(Ordering::Relaxed), 0);
+    f.policy
+        .question
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(())
+        .unwrap();
+    assert!(run.settle());
+    assert!(f.read_calls().is_empty());
+    assert_eq!(aborted.load(Ordering::Relaxed), 1);
+    let trace = f.starts();
+    assert_eq!(
+        trace[1],
+        "The parent stopped new calls before this tool started. error=true"
+    );
+    assert_eq!(trace[2], stored_list(&f));
+    assert_eq!(trace[3], trace[2]);
+    assert!(trace[2].ends_with(r#"call.3 read {"path":"ask.txt"} Completed { error: true }"#));
     assert_eq!(f.host.dispatch.diagnostics.mismatches(), 0);
 }
 

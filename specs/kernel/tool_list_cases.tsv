@@ -5,6 +5,9 @@ restart_first_list	restartTest	DispatchInCurrentList	Queued
 unknown_cause	causeTest	CauseTellsWithheld	Reduced
 latest_at_start	swappedTest|reservedTest	StartedAsChecked	Queued
 stale_start	swappedTest|reservedTest|steeredTest|scriptReservedTest	StartWhileGrantBinds	Queued
+ignore_seal	sealReservedTest	NoStartAfterSeal	Script
+reserve_only	sealReservedTest	NoStartAfterSeal	Script
+lose_sealed	sealReservedTest	UnrunGetsEnd	Script
 hold_unrun	swappedTest|scriptReservedTest	UnrunGetsEnd	Queued
 restart_on_change	runsOnTest	OneStartPerDispatch	Queued
 old_declarations	requestTest	RequestShowsItsList	Paired

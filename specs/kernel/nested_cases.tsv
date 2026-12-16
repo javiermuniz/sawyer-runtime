@@ -34,4 +34,5 @@ start_model_beside	startModelBesideTest	ExclusiveAlone	Alone
 waits_ungranted	waitsUngrantedTest	ExclusiveAtDispatch	Approval
 later_first	orderExclusiveTest	ScheduleOrder	Approval
 beside_closed	besideClosedTest	ExclusiveAtDispatch	Alone
+abort_on_seal	sealTest	SealDoesNotAbort	Running
 list_at_close	closeListTest	CloseListIsResultList	Running

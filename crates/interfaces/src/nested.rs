@@ -8,7 +8,28 @@
 use crate::ToolOutput;
 use futures::channel::{mpsc, oneshot};
 use serde_json::Value;
-use std::future::Future;
+use std::{
+    future::Future,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+/// The refusal text for a sealed start, before or after dispatch.
+pub const STARTS_SEALED: &str = include_str!("../prompts/nested-starts-sealed.md");
+
+/// The start gate of one parent dispatch. The host checks it at tool entry.
+/// Only a handle that shares this gate can seal it. There is no reset.
+#[derive(Clone, Default)]
+pub struct NestedStartGate(Arc<AtomicBool>);
+
+impl NestedStartGate {
+    /// Return true if the parent stopped new tool starts.
+    pub fn is_sealed(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 
 /// The code of a call that the host could not take. The codes of other
 /// skipped calls are the public skip cause codes of the host.
@@ -18,9 +39,8 @@ pub const NESTED_UNAVAILABLE: &str = "nested_unavailable";
 pub struct NestedCall {
     pub name: String,
     pub arguments: Value,
-    /// The host sends this notice when the called tool starts: the decision
-    /// of the host is made, and the dispatch of the call is committed. The
-    /// host drops the sender if the call ends with no dispatch.
+    /// The host sends this notice at dispatch, before tool entry.
+    /// The host drops the sender if the call ends without dispatch.
     pub started: oneshot::Sender<()>,
     pub reply: oneshot::Sender<NestedOutcome>,
 }
@@ -28,13 +48,14 @@ pub struct NestedCall {
 /// The end of one nested call.
 #[derive(Clone, Debug)]
 pub enum NestedOutcome {
-    /// The called tool ran, and this is its result.
+    /// The call has a known result. This includes a known error if the host
+    /// refused tool entry after dispatch. See [`ClosedEnd::Completed`].
     Completed { output: ToolOutput, error: bool },
     /// The called tool did not run. `code` is a stable cause code, for example
     /// `policy_denied` or `control_cancel`. `text` explains the cause.
     Skipped { code: String, text: String },
-    /// The called tool started, and its result is not known. The host records
-    /// an unknown result for the calling tool too. Do not assume that the call
+    /// The result is unknown. The host records an unknown result for the
+    /// calling tool too. Do not assume that the call
     /// had no effect.
     Unknown { reason: String },
 }
@@ -59,17 +80,15 @@ pub enum ClosedEnd {
     /// The call has a receipt with a result. `error`: the result is an
     /// error.
     ///
-    /// The called tool ran, with one exception. The host gives an error
-    /// result with a fixed text to a call that it cannot start at the
-    /// dispatch: the grant does not agree with the state of the run, or
-    /// the tool that made the call ended. Such a call did not run, and its
-    /// end here is `Completed { error: true }` too. A separate end for
-    /// that case is sawyer-runtime#26.
+    /// An error does not prove tool entry. After dispatch, the host can
+    /// refuse entry because the grant is stale or the parent ended or
+    /// sealed the gate. The end is `Completed { error: true }`. Only the
+    /// result text identifies the refusal. See sawyer-runtime#26.
     Completed { error: bool },
     /// The called tool did not run. `code` is the stable cause code of
     /// [`NestedOutcome::Skipped`].
     Skipped { code: String },
-    /// The called tool started, and its result is not known.
+    /// The call has no known result. Dispatch alone does not prove tool entry.
     Unknown,
 }
 
@@ -96,11 +115,11 @@ enum Link {
 #[derive(Clone)]
 pub struct NestedCalls {
     link: Option<Link>,
+    gate: Option<NestedStartGate>,
 }
 
-/// One nested call that the host has. It has two steps: the call starts or
-/// ends with no start ([`NestedPending::started`]), and the call ends
-/// ([`NestedPending::outcome`]).
+/// One nested call. [`NestedPending::started`] reports dispatch, not tool
+/// entry. [`NestedPending::outcome`] reports the end of the call.
 pub struct NestedPending {
     /// The notice of the host. `None` when the answer is known.
     notice: Option<oneshot::Receiver<()>>,
@@ -110,8 +129,19 @@ pub struct NestedPending {
 }
 
 impl NestedPending {
-    /// Wait until the called tool starts, or until the call ends with no
-    /// start. The answer is true if the tool started.
+    fn skipped(code: &str, text: &str) -> Self {
+        Self {
+            notice: None,
+            started: Some(false),
+            end: Err(NestedOutcome::Skipped {
+                code: code.into(),
+                text: text.into(),
+            }),
+        }
+    }
+
+    /// Wait for a dispatch reservation or an end without dispatch.
+    /// True means dispatch, not tool entry. A seal can still prevent entry.
     ///
     /// The wait before this point is not work of the called tool. It holds
     /// the wait for an authorization decision, a pause of the run, and the
@@ -153,6 +183,7 @@ impl NestedCalls {
         (
             Self {
                 link: Some(Link::Calls(sender)),
+                gate: None,
             },
             receiver,
         )
@@ -165,6 +196,7 @@ impl NestedCalls {
         (
             Self {
                 link: Some(Link::Requests(sender)),
+                gate: None,
             },
             receiver,
         )
@@ -172,12 +204,49 @@ impl NestedCalls {
 
     /// A handle for a host that has no nested calls. Each call is skipped.
     pub fn unavailable() -> Self {
-        Self { link: None }
+        Self {
+            link: None,
+            gate: None,
+        }
+    }
+
+    /// Like [`Self::requests`], with a start gate for this parent dispatch.
+    /// The host must check the gate immediately before each nested tool entry.
+    /// Do not yield between that check and the call to the tool.
+    pub fn requests_with_gate(
+        gate: NestedStartGate,
+    ) -> (Self, mpsc::UnboundedReceiver<HandleRequest>) {
+        let (mut calls, requests) = Self::requests();
+        calls.gate = Some(gate);
+        (calls, requests)
+    }
+
+    /// Prevent new tool starts for this parent without aborting running tools.
+    /// The seal applies to all clones. There is no unseal.
+    ///
+    /// Return true on success, including a repeat. If the host has no gate,
+    /// return false. In that case, do not wait. Call [`Self::close`] at once.
+    ///
+    /// The host checks the gate at tool entry. A tool that passed the check
+    /// can finish. A call that already went to the host can still get a
+    /// dispatch notice from [`NestedPending::started`]. If the gate blocks
+    /// entry, that call gets a known error. A later [`Self::begin`] gets a
+    /// local skip. A seal does not dismiss approvals or replace [`Self::close`].
+    #[must_use]
+    pub fn seal_starts(&self) -> bool {
+        let Some(gate) = &self.gate else {
+            return false;
+        };
+        gate.0.store(true, Ordering::SeqCst);
+        true
     }
 
     /// Give one call to the host. The call goes to the host now, not at the
     /// first poll of the answer.
     pub fn begin(&self, name: impl Into<String>, arguments: Value) -> NestedPending {
+        if self.gate.as_ref().is_some_and(NestedStartGate::is_sealed) {
+            return NestedPending::skipped("parent_ended", STARTS_SEALED.trim_end());
+        }
         let (started, start) = oneshot::channel();
         let (reply, end) = oneshot::channel();
         let call = NestedCall {
@@ -200,20 +269,16 @@ impl NestedCalls {
                 end: Ok(end),
             }
         } else {
-            NestedPending {
-                notice: None,
-                started: Some(false),
-                end: Err(NestedOutcome::Skipped {
-                    code: NESTED_UNAVAILABLE.into(),
-                    text: "The host takes no nested tool call for this call.".into(),
-                }),
-            }
+            NestedPending::skipped(
+                NESTED_UNAVAILABLE,
+                "The host takes no nested tool call for this call.",
+            )
         }
     }
 
     /// Make one call and wait for its end. The wait includes the time in
     /// which the host waits for an authorization decision. Use
-    /// [`NestedCalls::begin`] to see when the called tool starts.
+    /// [`NestedCalls::begin`] to observe dispatch separately from the end.
     pub async fn call(&self, name: impl Into<String>, arguments: Value) -> NestedOutcome {
         self.begin(name, arguments).outcome().await
     }
@@ -237,7 +302,7 @@ impl NestedCalls {
     /// answer. A host with a close ([`NestedCalls::requests`]) then does
     /// these things:
     /// - A later call on the handle is skipped.
-    /// - A call that did not start is skipped. Its end is in the list.
+    /// - A recorded call without dispatch is skipped. Its end is in the list.
     /// - A call that runs gets an abort request. The answer waits for the
     ///   end of that call. A called tool that does not obey the request
     ///   holds the answer. A tool with a limit of its own must wait for
@@ -277,6 +342,38 @@ impl NestedCalls {
 mod tests {
     use super::*;
     use futures::{executor::block_on, StreamExt};
+
+    #[test]
+    fn only_a_host_with_a_start_gate_can_seal() {
+        assert!(!NestedCalls::unavailable().seal_starts());
+        assert!(!NestedCalls::channel().0.seal_starts());
+        assert!(!NestedCalls::requests().0.seal_starts());
+    }
+
+    #[test]
+    fn a_seal_applies_to_all_clones_and_still_allows_close() {
+        let gate = NestedStartGate::default();
+        let (calls, mut requests) = NestedCalls::requests_with_gate(gate.clone());
+        let other = calls.clone();
+        assert!(!gate.is_sealed());
+        assert!(calls.seal_starts());
+        assert!(gate.is_sealed());
+        assert!(other.seal_starts());
+        block_on(async move {
+            let mut pending = other.begin("read", Value::Null);
+            assert!(!pending.started().await);
+            assert!(
+                matches!(pending.outcome().await, NestedOutcome::Skipped { code, text }
+                if code == "parent_ended" && text == STARTS_SEALED.trim_end())
+            );
+            let answer = other.close();
+            let Some(HandleRequest::Close(reply)) = requests.next().await else {
+                panic!("only the close reaches the host");
+            };
+            reply.send(Vec::new()).unwrap();
+            assert_eq!(answer.await, Some(Vec::new()));
+        });
+    }
 
     #[test]
     fn a_handle_with_no_host_skips_each_call() {

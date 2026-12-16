@@ -13,8 +13,8 @@ use sawyer_runtime::{
     runner::{Completion, Frame, NestedRequest, NestedResult},
 };
 use sawyer_runtime_interfaces::{
-    AbortSignal, ClosedCall, ClosedEnd, HandleRequest, NestedCall, NestedCalls, NestedOutcome,
-    Tool, ToolCompletion, ToolEvent, ToolInvocation, ToolOutput,
+    nested::NestedStartGate, AbortSignal, ClosedCall, ClosedEnd, HandleRequest, NestedCall,
+    NestedCalls, NestedOutcome, Tool, ToolCompletion, ToolEvent, ToolInvocation, ToolOutput,
 };
 use sawyer_runtime_messages::ToolResultMessage;
 use std::{
@@ -158,16 +158,25 @@ enum Step {
 /// Runs one time when the tool of a call ends: with a result, with no
 /// result, or when the runner drops the operation. The controller uses it to
 /// send an abort request to each nested call of that tool.
-pub(crate) struct AtEnd(Option<Box<dyn FnOnce() + Send>>);
+pub(crate) struct AtEnd {
+    gate: Option<NestedStartGate>,
+    action: Option<Box<dyn FnOnce() + Send>>,
+}
 impl AtEnd {
-    pub(crate) fn new(action: impl FnOnce() + Send + 'static) -> Self {
-        Self(Some(Box::new(action)))
+    pub(crate) fn new(gate: NestedStartGate, action: impl FnOnce() + Send + 'static) -> Self {
+        Self {
+            gate: Some(gate),
+            action: Some(Box::new(action)),
+        }
     }
     pub(crate) fn nothing() -> Self {
-        Self(None)
+        Self {
+            gate: None,
+            action: None,
+        }
     }
     fn run(&mut self) {
-        if let Some(action) = self.0.take() {
+        if let Some(action) = self.action.take() {
             action();
         }
     }
@@ -224,7 +233,10 @@ pub(crate) fn perform_with_encoder<E: ReceiptEncoder>(
         // The tool sends each nested call here. The runner commits the call,
         // and the kernel sends it through authorization and dispatch. A
         // close of the tool comes here too, in the order of the tool.
-        let (calls, requests) = NestedCalls::requests();
+        let (calls, requests) = match at_end.gate.take() {
+            Some(gate) => NestedCalls::requests_with_gate(gate),
+            None => NestedCalls::requests(),
+        };
         // `None` when the tool dropped each copy of its handle.
         let mut requests = Some(requests);
         // Each entry gives one answer of the runner to the tool: the

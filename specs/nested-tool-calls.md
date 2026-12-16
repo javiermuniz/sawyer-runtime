@@ -19,17 +19,20 @@ The `Authorizer` request tells a policy that a call is nested. `Identity::parent
 | Level | Interface |
 | --- | --- |
 | Tool | `Tool::execute_nested(invocation, signal, calls)`. The default calls `Tool::execute`. `NestedCalls::call(name, arguments)` gives a `NestedOutcome`. `NestedCalls::begin(name, arguments)` gives the same call in two steps: `started()` and `outcome()`. |
+| Tool | `NestedCalls::seal_starts()` blocks new tool entries for one parent. See [The start gate](#the-start-gate). |
 | Tool | `NestedCalls::close()` ends the calls of a tool that still runs, and gives the list of the calls with the end of each one. See "A close while the tool runs". |
 | Runner | `Frame::Nested(request)`, `Frame::CloseNested(sender)`, and `Frame::CloseNestedList(sender)`. Only the operation of an `Execute` effect can send them. |
 | Kernel | `Checkpoint::nest_call(parent, name, arguments)`, `Checkpoint::close_nested(parent)`, and `Checkpoint::closed_nested(parent)`. |
 
 `NestedOutcome` has three cases:
 
-- `Completed`: the called tool ran. The value is its result.
+- `Completed`: the call has a known result. A refusal at tool entry after dispatch is a known error.
 - `Skipped`: the called tool did not run. The code is a public skip cause, for example `policy_denied`, `control_cancel`, `nested_unknown`, or `budget`.
-- `Unknown`: the called tool started, and its result is not known.
+- `Unknown`: the result is not known. The call can have an effect.
 
-`started()` resolves when the kernel commits the dispatch of the nested call. It gives `true`. It gives `false` when the call ends with no dispatch: a denial, a refusal, or a suppression. The time before that point holds the wait for an authorization decision, a pause of the run, the wait for an earlier nested call, and the wait of an exclusive call for the other calls of the round. A tool with a time limit of its own can leave that time out of the limit.
+`started()` reports dispatch, not tool entry. It returns `true` when the kernel commits dispatch. It returns `false` if the call ends without dispatch. The controller decides entry at the first poll. The host can refuse entry even after dispatch. `outcome()` reports the end of the call.
+
+Before dispatch, a call can wait for authorization, a pause, an earlier call, or exclusive access. A tool can exclude that wait from its time limit.
 
 The shared controller makes this connection for each tool. A host that implements `Host` itself gets no nested call, unless it sends the new frames.
 
@@ -127,7 +130,7 @@ The kernel gives no bound on the time. An exclusive nested call waits while a di
 
 **The close of the parent.** `NestedCalls::close()` and the end of the parent tool suppress each nested call with no dispatch. An exclusive nested call that has a grant and waits is such a call: the close suppresses it with the cause `ParentEnded`. The answer of the close does not wait for it. The answer has the call with the end "skipped" and the code `parent_ended`, and the result message has the same list. The parent does not wait from that commit, so the exclusive nested call of a different parent does not start beside it until the parent ends. The model has the fixed runs `closeListWaitingTest` and `closeListWritersTest`, and the trace test takes them on the real kernel.
 
-**A session of an older version.** Each release before v0.4.0 suppressed an exclusive nested call of a parallel parent with the cause `ExclusiveNested`. This kernel reads that cause and does not write it. The public code `exclusive_nested` and its text stay for those sessions. The stored form does not change: an exclusive nested call that waits is a nested record with a grant, which an older kernel reads. A kernel of such a release that takes over the session recovers it in the usual way. The releases v0.3.0 and v0.3.1 have the same rule and the same stored form of a nested record.
+**A session of an older version.** Each release before v0.4.0 suppressed an exclusive nested call of a parallel parent with the cause `ExclusiveNested`. This kernel reads that cause and does not write it. The public code `exclusive_nested` and its text stay for those sessions. The stored form does not change: an exclusive nested call that waits is a nested record with a grant, which an older kernel reads. A kernel of such a release that takes over the session recovers it in the usual way. The compatibility job `check-v0.2.1-exclusive.sh` checks both directions with real files and the kernel of v0.2.1. The releases v0.3.0 and v0.3.1 have the same rule and the same stored form of a nested record.
 
 ### The limit for one parent
 
@@ -145,11 +148,28 @@ The tool of a parent call can end while one of its nested calls runs. A script t
 
 The controller gives a nested call a parallel grant only if the tool of the nested call is parallel, and the caller did not make each call sequential. The round of the parent does not change it.
 
+### The start gate
+
+A parent can stop new starts without an abort. For example, a script can wait for a running tool within its remaining time.
+
+1. Call `NestedCalls::seal_starts()`. The shared controller supports this operation on a parent handle.
+2. If the result is `false`, call `close()` immediately. The host has no gate, so do not wait first.
+3. If the result is `true`, the parent can wait for running tools. Keep the time limit and cancellation active.
+4. Call `close()` to end outstanding calls and get the list. Parent exit still closes calls implicitly.
+
+The seal takes effect synchronously on all clones. A repeat returns `true`. There is no unseal. A later `begin()` gets a local skip with code `parent_ended`. The controller uses the parent dispatch, not a display ID, to find the gate.
+
+An earlier request can still reach the kernel. An approval can stay open until an answer or close. The kernel can still reserve a dispatch. Thus `started()` can return `true` even if the tool does not run.
+
+The controller checks the gate immediately before tool entry. This atomic read orders entry and seal. A tool that passed the check can finish. Otherwise, the controller gives a known error without invoking the tool. The text is “The parent stopped new calls before this tool started.” The receipt is `Completed { error: true }`. The list has no separate code for this refusal. See #26.
+
+A seal requires no session write and adds no list to the checkpoint. A pause preserves the live gate. A restart discards it. Recovery suppresses unreserved calls and marks interrupted dispatches as unknown. It replays no call.
+
 ### A close while the tool runs
 
 A tool can need the end of each nested call before it gives its own result. A script that failed is an example: its result tells the model which calls ended, and how. The tool has only the answers that it waited for. It has no answer for a call that runs when the script stops.
 
-`NestedCalls::close()` gives the tool the list of the kernel. The list has each nested call of the tool that the kernel recorded, in the order of the records, with its identity, its name, its arguments, and its end: `Completed`, `Skipped` with the cause code, or `Unknown`. The list has no result value. A call that the kernel refused has no record, so it is not in the list: the tool got a skipped outcome for it. The end `Completed` with an error is also the end of a call that the host did not start at the dispatch (sawyer-runtime#26).
+`NestedCalls::close()` gives the tool the list of the kernel. The list has each nested call of the tool that the kernel recorded, in the order of the records, with its identity, its name, its arguments, and its end: `Completed`, `Skipped` with the cause code, or `Unknown`. The list has no result value. A call that the kernel refused has no record, so it is not in the list: the tool got a skipped outcome for it. A refusal at tool entry also gives the end `Completed` with an error (sawyer-runtime#26).
 
 - The close is the same close as at the end of the tool. The kernel suppresses each call with no dispatch. The controller then sends an abort request to each call that runs.
 - The answer comes when each call has an end. It is the list of `Checkpoint::closed_nested`, which reads the records with the function that writes the list of the result message. The kernel stores nothing for a close.
@@ -193,10 +213,10 @@ A nested call with an unknown result is an external effect that nobody confirmed
 | State before the restart | State after the restart |
 | --- | --- |
 | Parent runs | Parent has an unknown result. |
-| Nested call runs | Nested call has an unknown result. |
+| Nested call has a dispatch but no end | Nested call has an unknown result. |
 | Nested call has no dispatch reservation | Nested call is suppressed with the cause `ParentEnded`. |
 
-After a restart, the checkpoint shows which nested calls ran.
+After a restart, the checkpoint shows which nested calls reached dispatch. It cannot prove tool entry.
 
 ## Stored format
 
@@ -208,7 +228,7 @@ Nested calls need checkpoint version 19. The repository reads versions 17 and 18
 
 A tool message can have one new metadata key, `runtime.nested_calls`. The checkpoint version stays 19: a message with no such key reads as before, and the key is absent if the call made no nested call. The host codec of `v0.2.0` has a fixed list of metadata keys, so a `v0.2.0` host refuses a message with the new key (`unknown message metadata key`). Thus a `v0.2.0` host cannot read a session in which a tool made a nested call with a later version.
 
-The v0.2.0 reader handles two checkpoints as follows:
+`tests/compat/check-v0.2.0-reader.sh` runs the reader of tag `v0.2.0` on two checkpoints. A real run of the controller of this revision makes each one:
 
 | Checkpoint of this revision | The v0.2.0 reader |
 | --- | --- |
@@ -220,7 +240,7 @@ The session file has one new section, `nested`. It holds the nested records as r
 - In a snapshot, the section follows the section `tools`. A snapshot has the section only if the checkpoint holds a nested record.
 - In an appended frame, the section holds one row for each nested record that changed.
 
-A reader of version 18 cannot open a version 19 file:
+A reader of version 18 cannot open a version 19 file. `tests/compat/check-v18-reader.sh` runs the reader of tag `v0.1.2` on version 19 files:
 
 | Version 19 file | Error of the v0.1.2 reader |
 | --- | --- |
@@ -231,7 +251,7 @@ The v0.1.2 reader parses the section list of a snapshot before it checks the che
 
 A branch archive is a JSON text inside the checkpoint, and it has its own version. A checkpoint migration does not read it. Version 5 of a branch added the field `parent` to an unknown operation: the call that made a nested call. The runtime seals version 5, and it reads versions 4 and 5. A version 4 branch with the field `parent` is not valid. The version of the branch index stays 4.
 
-The v0.1.2 reader supports branch version 4:
+The same script gives a version 5 branch to the reader of tag `v0.1.2`, which knows branch version 4:
 
 | Version 5 branch | Error of the v0.1.2 reader |
 | --- | --- |
@@ -255,6 +275,8 @@ One call has five commits. The grant and the dispatch of a call hold the call ar
 The end of the script writes the result message with the list of the calls. That commit writes the arguments of each call one more time. The message does not change after that commit, so this part grows with the number of the calls too. The same test checks it.
 
 ## Model
+
+In the kernel rules, a start means dispatch. The controller checks entry separately. A seal can prevent entry without preventing dispatch.
 
 `specs/kernel/nested.qnt` is the model. It does not describe the round on its own. It imports `specs/kernel/scheduling.qnt` as an instance: the two calls of the model, the epoch, pause, cancel, steer, the policy revision, the owner, restart, and the order rule. The model adds only the nested records and their rules.
 
@@ -310,11 +332,14 @@ Apalache is too slow for this model. `specs/kernel/nested_gen.py` writes the see
 | `ResultListsEachCall` | The result message of a call shows each nested call of that call, in the order of the calls, with its end. It reads the history of the recorded calls and of the dispatch reservations. It holds while the message exists: after a reopen, and after an edit that keeps the message (the action `Edit`). |
 | `ListIsReadyAtPair` | Progress, as enabledness. When the round can pair, each nested call has its end. Thus the commit that writes the result messages writes each list in full, and it waits for no receipt. |
 | `CloseListIsResultList` | The list that a tool got from a close has each nested call of the tool, in the order of the calls, each with an end. The records agree with it, and the result message of the tool agrees with it while the message exists. It reads the history: the model keeps the answer that the tool got. Two lists agree if they have the same calls in the same order, and an end is different only where the answer has "unknown" and a host reconciled that call later. |
+| `SealDoesNotAbort` | A seal sends no abort request. Only a close or parent exit does so. The fault `ABORT_ON_SEAL` breaks this rule. |
 | `CloseAnswerComes` | Progress, as enabledness. After a close of a tool that executes, each nested call of the tool has an end, or it runs with an abort request. Thus the answer of the close waits only for a receipt that the host must give. |
 
 Two old rules break `ResultListsEachCall`. With `LIST_BY_TOOL`, the tool of the parent gives the list in its own result: a cancelled tool, and a tool with no known result, give no list. With `LIST_FROM_LOG`, the message has no list, and a reader makes it from the nested records and the events: the retention of a reopen and an edit remove them. The old rule `KEEP_UNSTARTED` breaks `ListIsReadyAtPair`.
 
 One old rule breaks `CloseListIsResultList`. With `LIST_AT_CLOSE`, the tool gets the list at the commit of the close, before the receipt of a call that runs. That call has no end in the list, and the message then has a different end.
+
+`sealedExclusiveTest` keeps the exclusive rule active after a seal. An exclusive call waits for the other parent. The known refusal then releases the reservation. The [tool list model](live-tool-list.md) checks actual entry after reservation.
 
 The exclusive rule has these fault modules. Each one is a rule that the kernel does not have.
 

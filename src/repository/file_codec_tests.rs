@@ -108,7 +108,8 @@ fn v18_files_and_logical_records_replay_the_same_history() {
 }
 
 /// The v19 fixtures come from the first version 19 writer. See
-/// `fixtures/v19.md`.
+/// `fixtures/v19.md`. `tests/compat/check-v18-reader.sh` gives the same files
+/// to the v0.1.2 reader, which must refuse them.
 #[test]
 fn v19_files_keep_nested_records_and_need_no_replacement() {
     use crate::checkpoint::{NestedState, NestedValue, ToolState};
@@ -190,7 +191,7 @@ fn v18_rejects_mixed_versions_and_the_current_reader_rejects_a_later_version() {
         assert_eq!(logical.checkpoint(), &before);
     }
     // The rule of each reader: a version that it does not know is the schema
-    // error.
+    // error. `check-old-reader.sh` runs the v0.1.2 reader on a version 19 file.
     let later = old.replace("\"version\":18", "\"version\":20");
     assert_ne!(old, later);
     assert!(matches!(

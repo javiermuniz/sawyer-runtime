@@ -102,9 +102,9 @@ struct Receipt {
     call: usize,
     parent: String,
 }
-/// The variable `n` of nested.qnt. The model has three more fields:
-/// `closing`, `aborted`, and `lost`. They are facts of the controller, and
-/// the checkpoint does not hold them. The controller tests check their rules.
+/// The variable `n` of nested.qnt. The checkpoint does not hold controller
+/// state such as `sealed`, `closing`, and `aborted`. The controller replay
+/// checks tool entry after a seal.
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 pub struct Nested {
     made: usize,
@@ -1056,6 +1056,7 @@ impl NestedDriver {
             Reconcile(i:usize)=>self.reconcile(i)?,
             // A step of the controller. The checkpoint does not change.
             ToolEnds=>{},
+            Seal=>{},
             ReconcileNested(i:usize)=>self.reconcile_nested(i)?,
             Schedule=>self.schedule()?,
             // The steps of the round.
@@ -1077,6 +1078,9 @@ impl Driver for NestedDriver {
         self.reserved = None;
         self.apply_step(step)?;
         let after = self.round.runtime.snapshot()?;
+        if step.action_taken == "Seal" {
+            anyhow::ensure!(after == before, "a seal changed the checkpoint");
+        }
         // A nested call is a record of its own. A step of a nested call that
         // keeps the state of a model call does not write the record of that
         // call.

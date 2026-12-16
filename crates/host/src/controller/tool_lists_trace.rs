@@ -39,8 +39,8 @@ const POLICY: &str = "0";
 const LABELS: [&str; 2] = ["complete", "reduced"];
 const TEXTS: [&str; 2] = ["the complete list", "the reduced list"];
 
-/// Each start of a tool: the identity of the call, and the implementation.
-type Starts = Arc<Mutex<Vec<(String, u64)>>>;
+/// Each tool start records the call, the implementation, and the live handle.
+type Starts = Arc<Mutex<Vec<(String, u64, NestedCalls)>>>;
 
 /// One implementation of a tool. It records its start, and it does not end.
 struct Implementation {
@@ -67,11 +67,19 @@ impl Tool for Implementation {
             },
         })
     }
-    fn execute(&self, invocation: ToolInvocation, _: AbortSignal) -> ToolEventStream<'_> {
+    fn execute(&self, _: ToolInvocation, _: AbortSignal) -> ToolEventStream<'_> {
+        panic!("the controller calls execute_nested")
+    }
+    fn execute_nested(
+        &self,
+        invocation: ToolInvocation,
+        _: AbortSignal,
+        calls: NestedCalls,
+    ) -> ToolEventStream<'_> {
         self.starts
             .lock()
             .unwrap()
-            .push((invocation.call_id, self.number));
+            .push((invocation.call_id, self.number, calls));
         Box::pin(stream::pending())
     }
 }
@@ -214,10 +222,9 @@ struct Began {
     epoch: u64,
     at: u64,
 }
-/// The variable `l` of tool_list.qnt. The model has three more fields:
-/// `text`, `beganAt`, and `checks`. Only an old rule of the model reads the
-/// first two. `checks` is the field `checked` of each reservation and of
-/// each start here.
+/// The variable `l` of tool_list.qnt. The driver compares actual starts and
+/// refusals, not the gate history or the fields of the fault modules.
+/// `checks` gives `checked` for each reservation and start.
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListState {
@@ -264,6 +271,8 @@ struct ListDriver {
     /// The tools that execute. A nested call starts only while the tool of
     /// its parent call executes.
     executing: Vec<BoxStream<'static, Frame<HostFrame>>>,
+    /// Streams created before Seal for an immediately following BeginNested.
+    before_seal: BTreeMap<usize, BoxStream<'static, Frame<HostFrame>>>,
     /// The starts and the model requests of the controller, in their order.
     began: Vec<Began>,
     requests: Vec<Requested>,
@@ -288,6 +297,7 @@ impl ListDriver {
             unrun: BTreeSet::new(),
             results: BTreeMap::new(),
             executing: vec![],
+            before_seal: BTreeMap::new(),
             began: vec![],
             requests: vec![],
         };
@@ -426,6 +436,39 @@ impl ListDriver {
         ));
         Ok(())
     }
+    /// The fixture keeps the handle of each real entry in the same order as `began`.
+    fn seal(&mut self, parent: usize) -> Result {
+        // Seal changes no checkpoint. Create streams for pending entries
+        // now, but let BeginNested poll them only after the seal.
+        let session = self.runtime().snapshot()?;
+        let operation = &self.nested.dispatches[&parent].operation;
+        for (call, record) in session.nested.iter().enumerate() {
+            let NestedState::Running(dispatch) = &record.state else {
+                continue;
+            };
+            if &record.parent == operation
+                && !self.unrun.contains(&(true, call))
+                && !self.began.iter().any(|b| b.nested && b.call == call)
+            {
+                self.before_seal.insert(
+                    call,
+                    self.host
+                        .perform(Effect::Execute(dispatch.clone()), session.clone()),
+                );
+            }
+        }
+        let index = self
+            .began
+            .iter()
+            .position(|b| !b.nested && b.call == parent)
+            .ok_or_else(|| anyhow::anyhow!("no entry for parent {parent}"))?;
+        let calls = self.starts.lock().unwrap()[index].2.clone();
+        anyhow::ensure!(
+            calls.seal_starts(),
+            "the controller gave the parent no start gate"
+        );
+        Ok(())
+    }
     /// The controller gets a dispatch, with the session at this step: the
     /// runner reads the session after the commit of the dispatch
     /// reservation, and a commit of the host can come between the two. The
@@ -449,9 +492,10 @@ impl ListDriver {
         let (revision, at) = (policy(&session.policy_revision), session.epoch);
         let changed = grant.policy_revision != session.policy_revision;
         let before = self.starts.lock().unwrap().len();
-        let mut stream = self
-            .host
-            .perform(Effect::Execute(dispatch.clone()), session);
+        let mut stream = self.before_seal.remove(&call).unwrap_or_else(|| {
+            self.host
+                .perform(Effect::Execute(dispatch.clone()), session)
+        });
         let mut frames = vec![];
         let ended = loop {
             match stream.next().now_or_never() {
@@ -477,21 +521,23 @@ impl ListDriver {
                 // The result names the cause that the session shows.
                 let cause = if changed {
                     dispatch::NotRun::ListChanged
-                } else {
+                } else if grant.epoch != at {
                     dispatch::NotRun::Interrupted
+                } else {
+                    dispatch::NotRun::Sealed
                 };
                 let named = matches!(&outcome, ToolOutcome::Completed { value, error: true, .. }
                     if value.to_string().contains(cause.text()));
                 anyhow::ensure!(named, "the result {outcome:?} does not name {cause:?}");
                 self.unrun.insert((nested, call));
                 self.results.insert((nested, call), outcome);
-                self.nested.count(if changed {
-                    "NotRunAfterChange"
-                } else {
-                    "NotRunAfterSteer"
+                self.nested.count(match cause {
+                    dispatch::NotRun::ListChanged => "NotRunAfterChange",
+                    dispatch::NotRun::Sealed => "NotRunAfterSeal",
+                    _ => "NotRunAfterSteer",
                 });
             }
-            [(identity, implementation)] => {
+            [(identity, implementation, _)] => {
                 anyhow::ensure!(*identity == grant.call.id.0, "a different call started");
                 anyhow::ensure!(!ended, "a tool of the fixture does not end");
                 self.executing.push(stream);
@@ -560,6 +606,10 @@ impl ListDriver {
         Ok(())
     }
     fn apply_step(&mut self, step: &Step) -> Result {
+        // A different step can change the session before the entry check.
+        if step.action_taken != "BeginNested" {
+            self.before_seal.clear();
+        }
         switch!(step {
             init(first:usize,exclusive0:bool,exclusive1:bool)=> {let counts=self.nested.round.counts.clone(); *self=Self::start(first,[exclusive0,exclusive1],counts)?;},
             Response(flag:bool,name:String,second:String)=>self.respond(flag,[name.as_str(),second.as_str()])?,
@@ -571,6 +621,7 @@ impl ListDriver {
             Answer(offer:NestedOffer,answer_kind:usize)=>self.answer(&offer.ticket,answer_kind)?,
             Begin(i:usize)=>self.begin(false,i)?,
             BeginNested(i:usize)=>self.begin(true,i)?,
+            Seal(i:usize)=>self.seal(i)?,
             Nest(i:usize,flag:bool,name:String)=>self.nested.nest_named(i,flag,&name)?,
             ParentEnd(i:usize,flag:bool)=>self.end(false,i,flag,step)?,
             Complete(i:usize,flag:bool)=>self.end(true,i,flag,step)?,
@@ -793,7 +844,7 @@ const RARE: [&str; 4] = [
     "NotRunAfterChange",
     "Restart",
 ];
-const FIXED: [&str; 15] = [
+const FIXED: [&str; 17] = [
     "reduced",
     "queued",
     "returned",
@@ -801,6 +852,8 @@ const FIXED: [&str; 15] = [
     "reserved",
     "steered",
     "scriptReserved",
+    "sealReserved",
+    "sealApproval",
     "script",
     "waitingWithheld",
     "waitingSwapped",
@@ -810,7 +863,7 @@ const FIXED: [&str; 15] = [
     "restart",
     "request",
 ];
-const ACTIONS: [&str; 29] = [
+const ACTIONS: [&str; 30] = [
     "init",
     "Response",
     "ModelAuthorize",
@@ -823,6 +876,7 @@ const ACTIONS: [&str; 29] = [
     "Reserve",
     "BeginNested",
     "Complete",
+    "Seal",
     "Close",
     "ToolEnds",
     "ParentEnd",

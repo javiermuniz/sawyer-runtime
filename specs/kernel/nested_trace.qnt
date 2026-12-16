@@ -4,7 +4,7 @@
 // broad protocol stays possible.
 module nested_trace {
   import runtime_types.* from "./types"
-  import nested_protocol(SKIP_GRANT=false,RUN_DENIED=false,IGNORE_BARRIER=false,IGNORE_PAUSE=false,IGNORE_PARENT=false,KEEP_UNSTARTED=false,END_WITH_RUNNING=false,KEEP_PARENT=false,EARLY_UNKNOWN=false,IGNORE_UNKNOWN=false,WAIT_FOR_SIBLING=false,REPLAY_ON_RESTART=false,ACCEPT_STALE=false,IGNORE_ORDER=false,PARENT_SCOPE=false,WAIT_EXCLUSIVE=false,NO_NEST_LIMIT=false,EARLY_RECONCILE=false,CLOSE_WAITS=false,ABORT_IS_DONE=false,SILENT_RECOVERY=false,RECONCILE_PARENT=false,DROP_HELD=false,ABORT_BEFORE_CLOSE=false,RECONCILE_RUNNING=false,LIST_BY_TOOL=false,LIST_FROM_LOG=false,REFUSE_EXCLUSIVE=false,INHERIT_MODE=false,BESIDE_NESTED=false,BESIDE_MODEL=false,START_NESTED_BESIDE=false,START_MODEL_BESIDE=false,WAITS_UNGRANTED=false,LATER_FIRST=false,BESIDE_CLOSED=false,LIST_AT_CLOSE=false,POLICY_CHANGES=1).* from "./nested"
+  import nested_protocol(SKIP_GRANT=false,RUN_DENIED=false,IGNORE_BARRIER=false,IGNORE_PAUSE=false,IGNORE_PARENT=false,KEEP_UNSTARTED=false,END_WITH_RUNNING=false,KEEP_PARENT=false,EARLY_UNKNOWN=false,IGNORE_UNKNOWN=false,WAIT_FOR_SIBLING=false,REPLAY_ON_RESTART=false,ACCEPT_STALE=false,IGNORE_ORDER=false,PARENT_SCOPE=false,WAIT_EXCLUSIVE=false,NO_NEST_LIMIT=false,EARLY_RECONCILE=false,CLOSE_WAITS=false,ABORT_IS_DONE=false,SILENT_RECOVERY=false,RECONCILE_PARENT=false,DROP_HELD=false,ABORT_BEFORE_CLOSE=false,RECONCILE_RUNNING=false,LIST_BY_TOOL=false,LIST_FROM_LOG=false,REFUSE_EXCLUSIVE=false,INHERIT_MODE=false,BESIDE_NESTED=false,BESIDE_MODEL=false,START_NESTED_BESIDE=false,START_MODEL_BESIDE=false,WAITS_UNGRANTED=false,LATER_FIRST=false,BESIDE_CLOSED=false,ABORT_ON_SEAL=false,LIST_AT_CLOSE=false,POLICY_CHANGES=1).* from "./nested"
   // `i` is a model call or the slot of a nested call. `offer` is an offer for
   // a nested call, and `model` is an offer for a model call.
   type Taken = {exclusive0:bool,exclusive1:bool,i:int,flag:bool,offer:NGrant,model:ModelGrant,answer_kind:int}
@@ -31,6 +31,7 @@ module nested_trace {
   }
   action TReserve(c:int):bool = all {Reserve(c),at("Reserve",c,false)}
   action TComplete(c:int,known:bool):bool = all {Complete(c,known),at("Complete",c,known)}
+  action TSeal(p:int):bool = all {Seal(p),at("Seal",p,false)}
   action TClose(p:int):bool = all {Close(p),at("Close",p,false)}
   action TCloseAnswer(p:int):bool = all {CloseAnswer(p),at("CloseAnswer",p,false)}
   action TToolEnds(p:int):bool = all {ToolEnds(p),at("ToolEnds",p,false)}
@@ -69,6 +70,7 @@ module nested_trace {
       all {status(c)=="prepared",TReserve(c)},
       all {status(c)=="running",TComplete(c,choice<32)},
       all {choice<2,runs(p),TClose(p)},
+      all {choice<2,runs(p),TSeal(p)},
       // A tool that closed its calls asks for the answer.
       all {closeReady(p),not(n.answered.contains(p)),TCloseAnswer(p)},
       all {choice==2,runs(p),TToolEnds(p)},
@@ -99,7 +101,7 @@ module nested_trace {
     else any {TNest(p,flag),TAuthorize(c),TAnswer(offer,kind),TPolicyChange,TReserve(c),TSuppress,TSchedule,
       TComplete(c,flag),TParentEnd(p,flag),TReconcile(p),TReconcileNested(c),TModelAuthorize(p),TModelAnswer(model,kind),
       TModelReserve(p),TResponse(flag),TPause,TResume,TFollowUp,TPair,TNextModel,TIdle,
-      all {rare<3,TClose(p)},all {rare<3,TCloseAnswer(p)},all {rare<3,TToolEnds(p)},all {rare<3,TSteer},all {rare<2,TCancel},all {rare==0,TRestart}}
+      all {rare<3,TSeal(p)},all {rare<3,TClose(p)},all {rare<3,TCloseAnswer(p)},all {rare<3,TToolEnds(p)},all {rare<3,TSteer},all {rare<2,TCancel},all {rare==0,TRestart}}
   }
   // The step of the corpus for the exclusive rule. A part of the steps
   // takes a call of the model that runs to an exclusive nested call, and
@@ -311,6 +313,14 @@ module nested_trace {
     .expect(Safe and status(1)=="prepared").then(TParentEnd(0,true)).expect(Safe and tool(0).status=="uncertain")
     .then(TReserve(1)).expect(Safe and status(1)=="running" and status(0)=="uncertain")
   // A policy change returns a granted call to authorization.
+  // A seal is not a checkpoint change. A close still suppresses the call
+  // that waits and keeps the receipt of the call that runs.
+  action tSealed = tFirstRuns(false,false).then(TNest(0,false)).then(tStarted(0))
+    .then(TNest(0,false)).then(TAuthorize(1)).then(TSeal(0))
+  run refine_sealTest = tSealed.then(TCancel).then(TClose(0)).then(TComplete(0,true)).then(TCloseAnswer(0))
+    .expect(Safe and n.closed.get(0)==[{call:0,end:"done"},{call:1,end:"suppressed"}])
+  run refine_sealRestartTest = tSealed.then(TRestart)
+    .expect(Safe and not(sealed(0)) and status(0)=="uncertain" and status(1)=="suppressed")
   run refine_policyTest = tFirstRuns(false,false).then(TNest(0,false)).then(tGranted(0)).then(TPolicyChange)
     .then(TReserve(0)).expect(NeverStarted).then(tStarted(0)).expect(Safe and status(0)=="running")
 }

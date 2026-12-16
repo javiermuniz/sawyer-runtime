@@ -62,6 +62,27 @@ cargo build --workspace --all-targets --locked
 cargo test --workspace --locked
 ```
 
+One more check runs the reader of tag `v0.1.2` on session files of checkpoint version 19, and on a branch archive of version 5.
+That reader must refuse each of them:
+
+```bash
+bash tests/compat/check-v18-reader.sh
+```
+
+A second check runs the reader of tag `v0.2.0` on two checkpoints of this revision.
+That reader must read the checkpoint of a run with no nested call, and it must refuse a result message with a list of nested calls:
+
+```bash
+bash tests/compat/check-v0.2.0-reader.sh
+```
+
+A third check runs the reader of tag `v0.2.1` on two checkpoints of this revision.
+That reader must read a checkpoint whose policy revision has the label of a tool list, and it must refuse a checkpoint and a result message with the skip cause `tool_withheld`:
+
+```bash
+bash tests/compat/check-v0.2.1-reader.sh
+```
+
 ## Formal specifications
 
 The `specs/` directory holds Quint specifications for kernel protocols, cancellation, host presentation, MCP lifecycle, and Responses WebSocket continuation.

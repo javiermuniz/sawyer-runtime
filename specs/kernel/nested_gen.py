@@ -82,6 +82,7 @@ FAULTS = [
     ("WAITS_UNGRANTED", "waits_ungranted", "waitsUngrantedTest", "ExclusiveAtDispatch", "Approval"),
     ("LATER_FIRST", "later_first", "orderExclusiveTest", "ScheduleOrder", "Approval"),
     ("BESIDE_CLOSED", "beside_closed", "besideClosedTest", "ExclusiveAtDispatch", "Alone"),
+    ("ABORT_ON_SEAL", "abort_on_seal", "sealTest", "SealDoesNotAbort", "Running"),
     ("LIST_AT_CLOSE", "list_at_close", "closeListTest", "CloseListIsResultList", "Running"),
 ]
 SEEDS = [

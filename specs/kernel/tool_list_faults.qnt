@@ -18,6 +18,12 @@ module tool_list_unknown_cause { import tool_list_protocol(FAULT="unknown_cause"
 module tool_list_latest_at_start { import tool_list_protocol(FAULT="latest_at_start").* from "./tool_list" }
 // The controller started a call with a grant that did not bind the session: after a change of the list, or after a steer.
 module tool_list_stale_start { import tool_list_protocol(FAULT="stale_start").* from "./tool_list" }
+// The controller ignored the seal at entry.
+module tool_list_ignore_seal { import tool_list_protocol(FAULT="ignore_seal").* from "./tool_list" }
+// The controller checked the seal only at reservation.
+module tool_list_reserve_only { import tool_list_protocol(FAULT="reserve_only").* from "./tool_list" }
+// The controller lost the receipt of a sealed call.
+module tool_list_lose_sealed { import tool_list_protocol(FAULT="lose_sealed").* from "./tool_list" }
 // The controller gave no result for a call that it did not start.
 module tool_list_hold_unrun { import tool_list_protocol(FAULT="hold_unrun").* from "./tool_list" }
 // After a change, the controller started a call that ran one more time.

@@ -1247,6 +1247,8 @@ fn an_unknown_result_of_an_exclusive_nested_call_holds_no_later_start() {
     s.validate().unwrap();
 }
 
+/// The directory of tests/compat/check-v0.2.1-exclusive.sh, if that script
+/// runs this test.
 fn compat_sessions() -> Option<std::path::PathBuf> {
     std::env::var_os("EXCLUSIVE_SESSIONS").map(Into::into)
 }

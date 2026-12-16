@@ -658,7 +658,10 @@ fn a_change_with_no_run_and_a_restart_keep_the_list_of_the_session() {
 /// A session of this release that a build of v0.2.1 opens. The two releases
 /// have the checkpoint version 19. This release adds two parts to the stored
 /// form: the label of a tool list in the policy revision, and the skip cause
-/// `tool_withheld`.
+/// `tool_withheld`. `tests/compat/check-v0.2.1-reader.sh` gives the two
+/// checkpoints of this test to the reader of tag v0.2.1. That reader reads
+/// the checkpoint with a label. It refuses the checkpoint with a withheld
+/// call, and it refuses the result message of that call.
 #[test]
 fn a_run_with_no_withheld_call_has_the_stored_form_of_v0_2_1() {
     // The number of the withheld calls in the messages of one run.

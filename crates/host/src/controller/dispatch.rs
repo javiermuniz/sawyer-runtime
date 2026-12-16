@@ -13,7 +13,10 @@ use sawyer_runtime::{
     protocol::{Dispatch, Grant, OperationId, ToolOutcome},
     runner::{Completion, Frame},
 };
-use sawyer_runtime_interfaces::{AbortSignal, ToolExecutionMode, ToolInvocation, ToolOutput};
+use sawyer_runtime_interfaces::{
+    nested::{NestedStartGate, STARTS_SEALED},
+    AbortSignal, ToolExecutionMode, ToolInvocation, ToolOutput,
+};
 use sawyer_runtime_messages::ToolResultMessage;
 use std::{
     collections::BTreeMap,
@@ -23,23 +26,33 @@ use std::{
     task::Poll,
 };
 
-/// One abort signal for the nested calls of each call of the model whose
-/// tool executes. The key is the dispatch of that call.
+/// The start gate and the abort signal have different lifetimes. A seal
+/// blocks new tool entries. Only the end of the family sends an abort.
+#[derive(Clone, Default)]
+struct Family {
+    gate: NestedStartGate,
+    abort: AbortSignal,
+}
+
+/// Each model dispatch owns one family.
 ///
 /// The signal is set when the tool of the parent call ends. A nested call
 /// that still runs then gets an abort request, and its tool gives its own
 /// receipt, as it does at a cancel of the run. Without this, the result of
 /// the parent waits for a nested call that nothing stops.
 #[derive(Default)]
-pub(crate) struct Families(Mutex<BTreeMap<OperationId, AbortSignal>>);
+pub(crate) struct Families(Mutex<BTreeMap<OperationId, Family>>);
 impl Families {
-    fn open(&self, parent: &OperationId) {
+    fn open(&self, parent: &OperationId) -> NestedStartGate {
+        let family = Family::default();
+        let gate = family.gate.clone();
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(parent.clone(), AbortSignal::new());
+            .insert(parent.clone(), family);
+        gate
     }
-    fn of(&self, parent: &OperationId) -> Option<AbortSignal> {
+    fn of(&self, parent: &OperationId) -> Option<Family> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -52,8 +65,8 @@ impl Families {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(parent);
-        if let Some(signal) = ended {
-            signal.abort();
+        if let Some(family) = ended {
+            family.abort.abort();
         }
     }
 }
@@ -102,6 +115,8 @@ pub(crate) enum NotRun {
     /// The tool of the parent call ended before the start of its nested
     /// call.
     ParentEnded,
+    /// The parent stopped new calls before this tool entered.
+    Sealed,
     /// One more input of the dispatch does not bind the session, or the
     /// tool does not accept the arguments. This is an internal error.
     Mismatch,
@@ -113,6 +128,7 @@ impl NotRun {
         match self {
             Self::ListChanged => include_str!("../../prompts/tool-not-run-list-changed.md"),
             Self::Interrupted => include_str!("../../prompts/tool-not-run-interrupted.md"),
+            Self::Sealed => STARTS_SEALED,
             Self::ParentEnded | Self::Mismatch => {
                 include_str!("../../prompts/tool-execution-mismatch.md")
             }
@@ -225,7 +241,15 @@ pub(crate) fn perform(
             // reach the nested call, so it gets the receipt of a call that
             // did not run.
             let family = match &record {
-                Record::Nested { parent } => Some(inputs.families.of(parent).ok_or(NotRun::ParentEnded)?),
+                Record::Nested { parent } => {
+                    let family = inputs.families.of(parent).ok_or(NotRun::ParentEnded)?;
+                    // This atomic read decides entry. Do not yield before the
+                    // first poll of the tool. A later seal cannot stop it.
+                    if family.gate.is_sealed() {
+                        return Err(NotRun::Sealed);
+                    }
+                    Some(family.abort)
+                },
                 Record::Model => None,
             };
             Ok((entry.tool.clone(), ToolInvocation {call_id: call.id.0.clone(), arguments}, record, family))
@@ -255,9 +279,9 @@ pub(crate) fn perform(
         let progress = matches!(record, Record::Model);
         let (signal, at_end, mut link) = match family {
             None => {
-                inputs.families.open(&operation);
+                let gate = inputs.families.open(&operation);
                 let (families, parent) = (inputs.families.clone(), operation.clone());
-                (inputs.signal.clone(), execution::AtEnd::new(move || families.end(&parent)), None)
+                (inputs.signal.clone(), execution::AtEnd::new(gate, move || families.end(&parent)), None)
             }
             // A nested call has an abort signal of its own. It is set by
             // the signal of the run, and by the end of the parent tool.

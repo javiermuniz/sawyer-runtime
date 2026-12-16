@@ -45,6 +45,7 @@ module tool_list_trace {
   action TReserve(c:int):bool = all {Reserve(c),at("Reserve",c,false)}
   action TBeginNested(c:int):bool = all {BeginNested(c),at("BeginNested",c,false)}
   action TComplete(c:int,known:bool):bool = all {Complete(c,known),at("Complete",c,known)}
+  action TSeal(p:int):bool = all {Seal(p),at("Seal",p,false)}
   action TClose(p:int):bool = all {Close(p),at("Close",p,false)}
   action TToolEnds(p:int):bool = all {ToolEnds(p),at("ToolEnds",p,false)}
   action TParentEnd(p:int,known:bool):bool = all {ParentEnd(p,known),at("ParentEnd",p,known)}
@@ -86,6 +87,7 @@ module tool_list_trace {
       all {status(c)=="running",TBeginNested(c)},
       all {status(c)=="running",TComplete(c,choice<32)},
       all {choice<2,runs(p),TClose(p)},
+      all {choice<2,runs(p),TSeal(p)},
       all {choice==2,runs(p),TToolEnds(p)},
       all {choice>=2 and choice<6,runs(p),TParentEnd(p,choice<5)},
       all {choice==6,TSuppress},
@@ -114,13 +116,26 @@ module tool_list_trace {
     else any {TNest(p,flag,a),TAuthorize(c),TAnswer(offer,kind),TChange,TReserve(c),TBeginNested(c),TSuppress,TSchedule,
       TComplete(c,flag),TParentEnd(p,flag),TReconcile(p),TReconcileNested(c),TModelAuthorize(p),TModelAnswer(model,kind),
       TModelReserve(p),TBegin(p),TResponse(flag,a,b),TPause,TResume,TFollowUp,TPair,TNextModel,TIdle,
-      all {rare<3,TClose(p)},all {rare<3,TToolEnds(p)},all {rare<3,TSteer},all {rare<2,TCancel},all {rare==0,TRestart}}
+      all {rare<3,TSeal(p)},all {rare<3,TClose(p)},all {rare<3,TToolEnds(p)},all {rare<3,TSteer},all {rare<2,TCancel},all {rare==0,TRestart}}
   }
   action tCalled(first:int,a:str,b:str):bool = traceInitWith(first,false,false).then(TResponse(true,a,b))
   action tGranted(p:int):bool = TModelAuthorize(p).then(TModelCurrent(p,0))
   action tBegun(p:int):bool = tGranted(p).then(TModelReserve(p)).then(TBegin(p))
   action tKidGranted(c:int):bool = TAuthorize(c).then(TCurrent(c,0))
   action tKidBegun(c:int):bool = tKidGranted(c).then(TReserve(c)).then(TBeginNested(c))
+  // The sealed call gets a known receipt. Its exclusive reservation ends.
+  run refine_sealReservedTest = tCalled(0,"kept","kept").then(tBegun(0)).then(TNest(0,true,"kept"))
+    .then(tKidGranted(0)).then(TReserve(0)).then(TSeal(0)).then(TBeginNested(0))
+    .expect(Safe and l.kidsUnrun==Set(0)).then(TComplete(0,true)).then(TParentEnd(0,true)).then(tBegun(1))
+    .expect(Safe and status(0)=="done" and l.begun.contains(1))
+  // The first tool runs before the seal. Approval for its sibling comes
+  // later. The second parent can still start a tool.
+  run refine_sealApprovalTest = tCalled(0,"kept","kept").then(tBegun(0)).then(tBegun(1))
+    .then(TNest(0,false,"kept")).then(tKidBegun(0)).then(TNest(0,false,"kept")).then(TAuthorize(1))
+    .then(TSeal(0)).then(TCurrent(1,0)).then(TReserve(1)).then(TBeginNested(1))
+    .expect(Safe and l.kidsUnrun==Set(1) and status(0)=="running").then(TComplete(1,true))
+    .then(TNest(1,false,"kept")).then(tKidBegun(2)).then(TComplete(0,true)).then(TClose(0))
+    .expect(Safe and l.kidsBegun==Set(0,2) and status(2)=="running")
   // The reduced list from the start: a refusal for each cause, and the
   // implementation of that list.
   run refine_reducedTest = tCalled(1,"wrong","removed").then(tGranted(0)).then(tGranted(1))

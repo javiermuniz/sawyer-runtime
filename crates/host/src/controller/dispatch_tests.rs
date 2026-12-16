@@ -1,13 +1,13 @@
 use super::*;
 use crate::controller::catalog::ToolCatalog;
-use futures::{executor::block_on, stream, StreamExt};
+use futures::{channel::oneshot, executor::block_on, FutureExt, StreamExt};
 use sawyer_runtime::{
     checkpoint::{Effect, ToolState},
     conformance::calls,
     protocol::*,
 };
 use sawyer_runtime_interfaces::{
-    Tool, ToolCompletion, ToolDefinition, ToolEvent, ToolEventStream, ToolOutput,
+    NestedCalls, Tool, ToolCompletion, ToolDefinition, ToolEvent, ToolEventStream, ToolOutput,
 };
 use sawyer_runtime_messages::ToolResultMessage;
 use serde_json::{json, Value};
@@ -17,6 +17,7 @@ use std::sync::Mutex;
 #[derive(Default)]
 struct RecordingTool {
     invocations: Mutex<Vec<ToolInvocation>>,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
 }
 impl Tool for RecordingTool {
     fn definition(&self) -> ToolDefinition {
@@ -27,13 +28,19 @@ impl Tool for RecordingTool {
             parameters: json!({"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]}),
         }
     }
-    fn execute(&self, invocation: ToolInvocation, _: AbortSignal) -> ToolEventStream<'_> {
+    fn execute(&self, invocation: ToolInvocation, signal: AbortSignal) -> ToolEventStream<'_> {
         self.invocations.lock().unwrap().push(invocation);
-        stream::iter([ToolEvent::Complete(ToolCompletion::Known {
-            output: ToolOutput::text("ran"),
-            error: false,
-        })])
-        .boxed()
+        let release = self.release.lock().unwrap().take();
+        Box::pin(async_stream::stream! {
+            if let Some(release) = release {
+                release.await.unwrap();
+                assert!(!signal.aborted(), "the seal aborted a tool after entry");
+            }
+            yield ToolEvent::Complete(ToolCompletion::Known {
+                output: ToolOutput::text("ran"),
+                error: false,
+            });
+        })
     }
 }
 fn fixture() -> (Checkpoint, Dispatch, Inputs, Arc<RecordingTool>) {
@@ -113,7 +120,10 @@ fn owned_fixture(
     (cp, dispatch, inputs, tool, owner)
 }
 fn run(inputs: Arc<Inputs>, dispatch: Dispatch, cp: Checkpoint) -> ToolOutcome {
-    let frames = block_on(perform(inputs, dispatch, cp).collect::<Vec<_>>());
+    finish(perform(inputs, dispatch, cp))
+}
+fn finish(stream: BoxStream<'static, Frame<HostFrame>>) -> ToolOutcome {
+    let frames = block_on(stream.collect::<Vec<_>>());
     assert_eq!(frames.len(), 1);
     let Frame::Complete(c) = frames.into_iter().next().unwrap() else {
         panic!("completion")
@@ -391,6 +401,40 @@ fn nested_fixture() -> (Checkpoint, Dispatch, Dispatch, Inputs, Arc<RecordingToo
     let nested = run_checked(&mut cp, &owner);
     cp.validate().unwrap();
     (cp, parent, nested, inputs, tool)
+}
+
+#[test]
+fn a_seal_between_stream_creation_and_first_poll_blocks_entry() {
+    let (cp, parent, nested, inputs, tool) = nested_fixture();
+    let (calls, _requests) =
+        NestedCalls::requests_with_gate(inputs.families.open(&parent.operation));
+    let stream = perform(Arc::new(inputs), nested, cp);
+    assert!(calls.seal_starts());
+    let outcome = finish(stream);
+    assert!(tool.invocations.lock().unwrap().is_empty());
+    assert!(
+        matches!(&outcome, ToolOutcome::Completed { error: true, value, .. }
+        if value.to_string().contains(STARTS_SEALED.trim_end())),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn a_seal_after_first_poll_preserves_the_tool_until_its_end() {
+    let (cp, parent, nested, inputs, tool) = nested_fixture();
+    let (calls, _requests) =
+        NestedCalls::requests_with_gate(inputs.families.open(&parent.operation));
+    let (release, wait) = oneshot::channel();
+    *tool.release.lock().unwrap() = Some(wait);
+    let mut stream = perform(Arc::new(inputs), nested, cp);
+    assert!(stream.next().now_or_never().is_none());
+    assert_eq!(tool.invocations.lock().unwrap().len(), 1);
+    assert!(calls.seal_starts());
+    release.send(()).unwrap();
+    assert!(matches!(
+        finish(stream),
+        ToolOutcome::Completed { error: false, .. }
+    ));
 }
 
 #[test]

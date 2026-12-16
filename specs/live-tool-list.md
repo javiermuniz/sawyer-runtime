@@ -30,6 +30,8 @@ The result is a known result with the error flag. The round pairs it, and the ne
 
 The steer and the cancel in this interval are behavior of the kernel from before v0.3.0. They are in the model now.
 
+The controller also checks the [start gate](nested-tool-calls.md#the-start-gate) of a nested call after it checks the grant. A seal can arrive between reservation and entry. A refusal gives a known receipt and releases the reservation. It does not change the tool list.
+
 ## A tool list
 
 `ToolList` has four fields.
@@ -80,7 +82,7 @@ Before v0.3.0, a call with such a grant got the result "not run" at its dispatch
 
 A build of v0.2.1 reads a session that has a label in its policy revision. The kernel and the host codec of that release read the revision as a text with no meaning. A controller of that release starts a run only after its host commits the revision of that host.
 
-A build of v0.2.1 does not read a session in which a call was refused with the cause `tool_withheld`. The kernel of that release refuses the checkpoint while it has the event of the refusal, with an error that starts with ``unknown variant `ToolWithheld` ``. The host codec of that release refuses the result message of the call, with an error that starts with ``unknown variant `tool_withheld` ``. The result message stays in the session.
+A build of v0.2.1 does not read a session in which a call was refused with the cause `tool_withheld`. The kernel of that release refuses the checkpoint while it has the event of the refusal, with an error that starts with ``unknown variant `ToolWithheld` ``. The host codec of that release refuses the result message of the call, with an error that starts with ``unknown variant `tool_withheld` ``. The result message stays in the session. `tests/compat/check-v0.2.1-reader.sh` runs that reader on two checkpoints of this release.
 
 ## The model
 
@@ -99,6 +101,8 @@ Each invariant reads a history of observations. It does not state a guard again.
 | `StartedAsChecked` | The tool that checked a call for its grant is the tool that starts. |
 | `OneStartPerDispatch` | A call with a dispatch reservation starts at most one time. |
 | `StartWhileGrantBinds` | A tool starts only while the grant of its dispatch binds the session: the policy revision and the epoch of the grant are those of the session at the read of the controller. |
+| `NoStartAfterSeal` | A nested tool cannot enter after its parent seals starts. |
+| `SealIsLocal` | A seal cannot block a valid entry for a different parent. |
 | `UnrunGetsEnd` | A call that the controller did not start gets its end: the controller gives its result, which is a known result, and the round can pair. This is a progress check as enabledness. It is not a fairness theorem. |
 | `RequestShowsItsList` | A model request has the tool declarations of the list of the host at its commit. |
 | `RequestIsOneList` | A model request has the system text of the list of its declarations. |
@@ -123,6 +127,9 @@ Each invariant reads a history of observations. It does not state a guard again.
 | `sticky_removal` | A tool that a list withheld stays refused when a later list has it. |
 | `hold_absent` | The controller gives no answer for a call to a tool that the list does not have. The call waits with no end. |
 | `stale_start` | The controller starts a call with a grant that does not bind the session: after a change of the list, or after a steer. A tool starts under a list that is not the list of its grant. |
+| `ignore_seal` | The controller ignores a seal at entry. |
+| `reserve_only` | The controller checks the seal at reservation, not at entry. |
+| `lose_sealed` | The controller gives no receipt after a seal blocks entry. |
 | `hold_unrun` | The controller gives no result for a call that it did not start. The call waits with no end. |
 
 `bash specs/check.sh tool_list` is the gate. It runs the fixed runs, random runs from `init` and from five seeds, one TLC search from `init` and from each seed, one fixed run and one TLC search for each old rule, and the checks of the trace model. TLC searches each state that is at most a fixed number of steps away: 8 steps from `init`, and 6 steps from each seed.
@@ -141,5 +148,7 @@ The controller has these readers of the tools or of the system text of a run. Ea
 | The tool of the skills, and the reserved name | `lists.rs`, `api.rs` | Each list |
 
 `crates/host/src/controller/tool_lists_trace.rs` replays the traces of `specs/kernel/tool_list_trace.qnt` on the real code. It holds the driver of the nested trace test for the round and for the nested calls, in the same way as the model imports `nested.qnt`. `ToolLists` makes each change and each restart. `ControllerHost::perform` answers each authorization, starts each tool, and sends each model request. For a start, the controller gets the session at that step, as the runner reads it. After each step, the test compares three states with the model: the round and the nested calls, from the committed checkpoints, and the tool lists. The state of the tool lists has each answer that the kernel took, each dispatch reservation, each tool that started with its grant and the session at its start, each call that the controller did not start, and each model request that the provider got. The kernel takes the result that the controller gave for a call that did not start.
+
+`refine_sealReservedTest` replays a seal after an exclusive reservation. `refine_sealApprovalTest` replays an approval after a seal. The fixture seals the actual handle. The replay checks the refusal text, the running sibling, and entry for a different parent.
 
 The test `a_change_between_the_reservation_and_the_start_starts_no_tool` in the same file gives the real runner the order of the interval of rule 5. `run_owned_with_step` of the runner (feature `test-support`) runs a step of the test between the commit of a dispatch reservation and the read of the session. The step changes the list. The tool does not start, the model gets the result text of the cause, and the run continues with the new list.
