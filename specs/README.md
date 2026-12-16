@@ -25,6 +25,8 @@ The lane model's random steps and its Rust replay include supervised child deliv
 
 `LaneDriver` issues deliveries through `ChildContinuations::deliver`, attaches that handle on claim, and calls `Owner::start_successor_from_held` for the selected follow-up. The driver records returned receipt IDs and accepted selections for comparison with the model's volatile fields. The independently observed checkpoint, returned effects, and durable control dispositions check their consequences. In `Safe`, `ReleaseOwnedBySuccessor` binds the selected inputs to the live owner and `SuccessorRequiresAuthorizedInput` checks the right to start work. The connected Poll compares both the model request and the applied controls under the caller’s live pacing setting. Three fixed model runs cover a released input beside an ordinary batch, a release beside a steer, and a crash before the reservation. The Rust cases exercise those orders and check live child delivery against a reopen with the same outstanding mail.
 
+[Tool bodies in session transactions](tool-frame-bodies.md) describes the compact wire form, its replay rules, and the allocation test for the store.
+
 All protocol definitions are local. `kernel/store_fixed.qnt` instantiates
 `store_protocol` for neutral trace tests. Its switches equal chat's policy at
 L1c extraction, but this entry does not depend on a consumer configuration.

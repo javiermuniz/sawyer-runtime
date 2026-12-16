@@ -6,6 +6,8 @@ use serde_json::json;
 
 #[path = "file_projection_migration_tests.rs"]
 mod projection_migration;
+#[path = "file_tool_body_tests.rs"]
+mod tool_bodies;
 
 fn message(role: Role, text: &str) -> Message {
     Message {

@@ -82,6 +82,13 @@ pub trait RecordVisitor {
     fn on_section_row(&mut self, _slot: Slot, _raw_json: &[u8]) -> Result<(), ProjectionError> {
         Ok(())
     }
+    /// A shallow projection receives compact rows only here. Argument and result fields
+    /// are indexes, not payloads. Do not decode them as logical records.
+    fn on_compact_row(&mut self, _slot: Slot, _raw_json: &[u8]) -> Result<(), ProjectionError> {
+        Err(ProjectionError::Invalid(
+            "projection requires expanded tool bodies".into(),
+        ))
+    }
     fn finish_sections(&mut self) -> Result<(), ProjectionError> {
         Ok(())
     }
@@ -121,6 +128,9 @@ pub trait RecordVisitor {
 
 /// Streaming read-only fold over one authenticated snapshot and zero or more deltas.
 pub trait Projection {
+    /// Set this to false only if the projection ignores arguments and result values.
+    /// These fields then contain table indexes in compact transactions.
+    const EXPAND_TOOL_BODIES: bool = true;
     type Snapshot: RecordVisitor;
     type Delta: RecordVisitor;
     type Output;
@@ -145,21 +155,23 @@ pub struct Projected<T> {
 
 /// Fold a framed session stream using the crate's single wire schema.
 /// Each snapshot and delta is staged and passed to `apply_*` only after its
-/// payload checksum passes. Skipped sections and namespaces do not allocate payload bytes.
+/// payload checksum passes. Full projections keep tool rows from the current and preceding rounds.
+/// Shallow projections can skip tool bodies and unused sections without allocation.
 pub fn project<P: Projection>(
     reader: impl Read,
     format: &Format,
     mut projection: P,
 ) -> Result<Projected<P::Output>, CodecError> {
+    let mut tools = P::EXPAND_TOOL_BODIES.then(Default::default);
     let (mut stream, (version, snapshot)) = Stream::open(reader, format, |header, input| {
         let mut lines = PayloadLines::new(input, 0);
-        wire::project_snapshot(header, &mut lines, &mut projection)
+        wire::project_snapshot(header, &mut lines, &mut projection, &mut tools)
     })?;
     projection.apply_snapshot(snapshot)?;
     loop {
         match stream.next_record(|input| {
             let mut lines = PayloadLines::new(input, 0);
-            wire::project_delta(version, &mut lines, &mut projection)
+            wire::project_delta(version, &mut lines, &mut projection, &mut tools)
         })? {
             StreamRecord::Record { value, revision } => {
                 projection.apply_delta(value, revision)?;
@@ -481,7 +493,7 @@ pub(crate) fn append_with_count(
         "every appended transition must reconstruct its complete checkpoint"
     );
     let mut bytes = vec![0; PREFIX];
-    wire::write_transaction(&mut bytes, after.changed_secs, checkpoint)?;
+    wire::write_transaction(&mut bytes, after.changed_secs, checkpoint, &stored_before)?;
     let end = position
         .valid_bytes
         .checked_add(bytes.len())
@@ -664,9 +676,13 @@ fn decode_stream_with_source(
         })?;
     loop {
         match stream.next_payload(|start, input| {
+            let Body::Live(old) = &image.body else {
+                return Err(CodecError::format("transaction after deleted session"));
+            };
             wire::decode_transaction(
                 &mut PayloadLines::new(input, extent.saturating_sub(start)),
                 source(start),
+                &old.checkpoint,
             )
         })? {
             StreamRecord::Record {
@@ -769,12 +785,12 @@ pub fn decode(bytes: &[u8], profile: &dyn Profile) -> Result<Decoded, CodecError
             });
         }
         let revision = frame.revision;
-        let (changed_secs, mut delta) = wire::slice_transaction(payload)?;
         let Body::Live(old) = &image.body else {
             return Err(CodecError::Format(
                 "transaction after deleted session".into(),
             ));
         };
+        let (changed_secs, mut delta) = wire::slice_transaction(payload, &old.checkpoint)?;
         let checkpoint = super::migration::apply(&mut delta, &old.checkpoint, version)?;
         image = Envelope {
             changed_secs,

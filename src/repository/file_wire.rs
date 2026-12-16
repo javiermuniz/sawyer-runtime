@@ -8,8 +8,12 @@ use crate::{
 use serde::{de::DeserializeOwned, de::IgnoredAny, Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
+#[path = "file_tool_bodies.rs"]
+mod bodies;
 #[path = "file_wire_sections.rs"]
 mod sections;
+use crate::checkpoint::Checkpoint;
+use bodies::Map;
 use sections::Section;
 pub use sections::Slot;
 pub(super) const CHUNK: usize = 32768;
@@ -40,6 +44,8 @@ struct SnapshotHead {
 struct TransactionHead {
     changed_secs: u64,
     checkpoint: CheckpointDelta,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_bodies: Option<usize>,
     sections: Vec<Section>,
     #[serde(deserialize_with = "required_option")]
     host: Option<HostChange>,
@@ -215,9 +221,16 @@ pub(super) fn write_snapshot(
 pub(super) fn write_transaction(
     out: &mut Vec<u8>,
     changed_secs: u64,
-    mut checkpoint: CheckpointDelta,
+    mut source: CheckpointDelta,
+    previous: &Checkpoint,
 ) -> Result<(), CodecError> {
-    let host = checkpoint.host.take();
+    let host = source.host.take();
+    let mut table = bodies::Encoder::new(previous);
+    let mut checkpoint = if bodies::needed(&source) {
+        table.delta(&source)?
+    } else {
+        source
+    };
     let shape = host
         .as_ref()
         .map(|p| match p {
@@ -231,10 +244,14 @@ pub(super) fn write_transaction(
         &TransactionHead {
             changed_secs,
             checkpoint,
+            tool_bodies: (!table.entries.is_empty()).then_some(table.entries.len()),
             sections,
             host: shape,
         },
     )?;
+    for entry in &table.entries {
+        write(&mut SnapshotWriter(out), entry)?;
+    }
     for row in rows {
         row.write(out)?
     }
@@ -424,10 +441,12 @@ pub(super) fn decode_snapshot(
 pub(super) fn decode_transaction(
     lines: &mut dyn LineSource,
     pin: Option<PinSource<'_>>,
+    previous: &Checkpoint,
 ) -> Result<(u64, CheckpointDelta), CodecError> {
     let TransactionHead {
         changed_secs,
         mut checkpoint,
+        tool_bodies,
         sections,
         host,
     } = read(lines)?;
@@ -436,10 +455,33 @@ pub(super) fn decode_transaction(
             "transaction has duplicate host ownership".into(),
         ));
     }
+    check_table(tool_bodies, checkpoint.version)?;
+    let table = tool_bodies
+        .map(|count| {
+            bodies::Decoder::read(lines, count, |i| {
+                previous
+                    .tools
+                    .records()
+                    .get(i)
+                    .filter(|tool| tool.round == previous.rounds)
+            })
+        })
+        .transpose()?;
     sections::join_delta(&mut checkpoint, sections, lines)?;
+    if let Some(mut table) = table {
+        checkpoint = table.delta(&checkpoint)?;
+        table.check_used()?;
+    }
     checkpoint.host = host.map(|s| read_patch(lines, s, pin)).transpose()?;
     lines.finish()?;
     Ok((changed_secs, checkpoint))
+}
+
+fn check_table(count: Option<usize>, version: u32) -> Result<(), CodecError> {
+    if count.is_some_and(|n| n == 0 || version != crate::protocol::SCHEMA_VERSION) {
+        return Err(CodecError::format("invalid tool body table"));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -475,6 +517,7 @@ struct BareCheckpoint {
     version: u32,
     lane: String,
     scope: String,
+    rounds: u64,
     messages: Vec<IgnoredAny>,
     host: (),
 }
@@ -483,6 +526,7 @@ struct BareCheckpoint {
 struct BareTransactionHead {
     changed_secs: u64,
     checkpoint: BareDelta,
+    tool_bodies: Option<usize>,
     sections: Vec<Section>,
     #[serde(deserialize_with = "required_option")]
     host: Option<HostChange>,
@@ -494,6 +538,8 @@ struct BareDelta {
     lane: String,
     scope: String,
     messages: Option<BareRecordPatch>,
+    tools: Option<BareRecordPatch>,
+    rounds: Option<crate::delta::Changed<u64>>,
     host: Option<IgnoredAny>,
 }
 #[derive(Deserialize)]
@@ -515,6 +561,8 @@ fn visit_projected_sections<R: Read, V: RecordVisitor>(
     sections: Vec<Section>,
     visitor: &mut V,
     live: bool,
+    mut tools: bodies::Projected<'_>,
+    compact: bool,
 ) -> Result<(), CodecError> {
     let mut previous = None;
     for section in sections {
@@ -524,17 +572,27 @@ fn visit_projected_sections<R: Read, V: RecordVisitor>(
             return Err(CodecError::Format("invalid summary record sections".into()));
         }
         previous = Some(section.slot);
-        match visitor.section_action(section.slot, section.rows)? {
-            VisitAction::Read => {
-                for _ in 0..section.rows {
-                    let raw = lines.document()?;
-                    visitor.on_section_row(section.slot, raw)?;
+        let action = visitor.section_action(section.slot, section.rows)?;
+        for i in 0..section.rows {
+            if action == VisitAction::Read || tools.needs(section.slot) {
+                let raw = tools.row(
+                    section.slot,
+                    i,
+                    lines.document()?,
+                    action == VisitAction::Read,
+                )?;
+                if compact
+                    && matches!(
+                        section.slot,
+                        Slot::Messages | Slot::Tools | Slot::ContextModelRequest | Slot::Events
+                    )
+                {
+                    visitor.on_compact_row(section.slot, &raw)?;
+                } else if action == VisitAction::Read {
+                    visitor.on_section_row(section.slot, &raw)?;
                 }
-            }
-            VisitAction::Skip => {
-                for _ in 0..section.rows {
-                    lines.skip_document()?;
-                }
+            } else {
+                lines.skip_document()?;
             }
         }
     }
@@ -630,6 +688,7 @@ pub(super) fn project_snapshot<R: Read, P: Projection>(
     header: &Header,
     lines: &mut PayloadLines<R>,
     projection: &mut P,
+    cache: &mut bodies::Cache,
 ) -> Result<(Option<u32>, P::Snapshot), CodecError> {
     let BareSnapshotHead {
         snapshot,
@@ -673,7 +732,12 @@ pub(super) fn project_snapshot<R: Read, P: Projection>(
         live,
     };
     let mut visitor = projection.begin_snapshot(&meta)?;
-    visit_projected_sections(lines, sections, &mut visitor, is_live)?;
+    let rounds = match &snapshot.body {
+        BareBody::Live(live) => Some(live.checkpoint.rounds),
+        BareBody::Deleted(_) => None,
+    };
+    let tools = bodies::Projected::snapshot(cache, meta.live.as_ref().map(|l| l.version), rounds);
+    visit_projected_sections(lines, sections, &mut visitor, is_live, tools, false)?;
     if let Some(shape) = host {
         visit_projected_host(lines, shape, &mut visitor)?;
     }
@@ -685,10 +749,12 @@ pub(super) fn project_delta<R: Read, P: Projection>(
     source_version: Option<u32>,
     lines: &mut PayloadLines<R>,
     projection: &mut P,
+    cache: &mut bodies::Cache,
 ) -> Result<P::Delta, CodecError> {
     let BareTransactionHead {
         changed_secs,
         checkpoint,
+        tool_bodies,
         sections,
         host,
     } = serde_json::from_slice(lines.document()?)?;
@@ -716,7 +782,23 @@ pub(super) fn project_delta<R: Read, P: Projection>(
         messages_length: checkpoint.messages.as_ref().map(|p| p.length),
     };
     let mut visitor = projection.begin_delta(&meta)?;
-    visit_projected_sections(lines, sections, &mut visitor, true)?;
+    check_table(tool_bodies, checkpoint.version)?;
+    let tools = bodies::Projected::delta(
+        cache,
+        lines,
+        tool_bodies,
+        checkpoint.version,
+        checkpoint.tools.map(|p| p.length),
+        checkpoint.rounds.map(|r| r.value),
+    )?;
+    visit_projected_sections(
+        lines,
+        sections,
+        &mut visitor,
+        true,
+        tools,
+        tool_bodies.is_some() && !P::EXPAND_TOOL_BODIES,
+    )?;
     match host {
         None => {}
         Some(HostChange::Replace(shape)) => {
@@ -742,14 +824,22 @@ pub(super) fn read_snapshot(
 pub(super) fn read_transaction(
     input: impl Read,
     actual_remaining: usize,
+    previous: &Checkpoint,
 ) -> Result<(u64, CheckpointDelta), CodecError> {
-    decode_transaction(&mut PayloadLines::new(input, actual_remaining), None)
+    decode_transaction(
+        &mut PayloadLines::new(input, actual_remaining),
+        None,
+        previous,
+    )
 }
 pub(super) fn slice_snapshot(bytes: &[u8]) -> Result<Envelope, CodecError> {
     decode_snapshot(&mut SliceLines::new(bytes), None)
 }
-pub(super) fn slice_transaction(bytes: &[u8]) -> Result<(u64, CheckpointDelta), CodecError> {
-    decode_transaction(&mut SliceLines::new(bytes), None)
+pub(super) fn slice_transaction(
+    bytes: &[u8],
+    previous: &Checkpoint,
+) -> Result<(u64, CheckpointDelta), CodecError> {
+    decode_transaction(&mut SliceLines::new(bytes), None, previous)
 }
 #[cfg(test)]
 #[path = "file_wire_tests.rs"]
