@@ -182,6 +182,11 @@ impl RecordVisitor for DeltaStage {
         }
     }
 
+    fn on_compact_row(&mut self, slot: Slot, raw_json: &[u8]) -> Result<(), ProjectionError> {
+        // Block ignores both tool variants. Only text and images affect eligibility.
+        self.on_section_row(slot, raw_json)
+    }
+
     fn on_section_row(&mut self, slot: Slot, raw_json: &[u8]) -> Result<(), ProjectionError> {
         if slot == Slot::Messages {
             let patch =
@@ -264,6 +269,7 @@ impl RecordVisitor for DeltaStage {
 }
 
 impl Projection for CountFold<'_> {
+    const EXPAND_TOOL_BODIES: bool = false;
     type Snapshot = SnapshotStage;
     type Delta = DeltaStage;
     type Output = u64;

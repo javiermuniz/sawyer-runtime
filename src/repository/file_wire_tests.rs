@@ -302,18 +302,22 @@ fn transaction_keeps_the_existing_patch_algebra_and_deletions() {
         let delta = CheckpointDelta::between(old, &after).unwrap();
         let logical = serde_json::to_value(&delta).unwrap();
         let mut bytes = Vec::new();
-        write_transaction(&mut bytes, 18, delta).unwrap();
+        write_transaction(&mut bytes, 18, delta, old).unwrap();
         assert_eq!(oracle(&bytes, true), logical);
-        let (stamp, read) = read_transaction(bytes.as_slice(), bytes.len()).unwrap();
+        let (stamp, read) = read_transaction(bytes.as_slice(), bytes.len(), old).unwrap();
         assert_eq!(stamp, 18);
         assert_eq!(read.apply(old).unwrap(), after);
         assert_eq!(
-            slice_transaction(&bytes).unwrap().1.apply(old).unwrap(),
+            slice_transaction(&bytes, old)
+                .unwrap()
+                .1
+                .apply(old)
+                .unwrap(),
             after
         );
         let mut raw = documents(&bytes);
         raw[0]["checkpoint"]["host"] = json!({"Replace":null});
-        assert!(slice_transaction(&pack(&raw)).is_err());
+        assert!(slice_transaction(&pack(&raw), old).is_err());
     }
 }
 #[test]
@@ -481,6 +485,7 @@ fn linked_inputs_restore_the_original_control_rows_and_refuse_bad_links() {
         &mut frame,
         19,
         CheckpointDelta::between(&pending, &cp).unwrap(),
+        &pending,
     )
     .unwrap();
     struct Controls(Vec<Value>);
@@ -516,6 +521,8 @@ fn linked_inputs_restore_the_original_control_rows_and_refuse_bad_links() {
             &mut visitor,
             Some(SCHEMA_VERSION),
             patch,
+            bodies::Projected::snapshot(&mut None, None, None),
+            false,
         )
         .unwrap();
         let expected = if patch {
@@ -526,7 +533,7 @@ fn linked_inputs_restore_the_original_control_rows_and_refuse_bad_links() {
         assert_eq!(visitor.0, vec![expected]);
     }
     assert_eq!(read_snapshot(bytes.as_slice(), bytes.len()).unwrap(), image);
-    let mut reopened = slice_transaction(&frame)
+    let mut reopened = slice_transaction(&frame, &pending)
         .unwrap()
         .1
         .apply(&pending)
@@ -675,17 +682,21 @@ fn a_transaction_writes_one_row_for_each_changed_nested_record() {
         1
     );
     let mut bytes = Vec::new();
-    write_transaction(&mut bytes, 19, delta).unwrap();
+    write_transaction(&mut bytes, 19, delta, old).unwrap();
     assert_eq!(oracle(&bytes, true), logical);
     assert!(slots(&bytes).contains(&("nested".to_string(), 1)));
     let text = String::from_utf8(bytes.clone()).unwrap();
     assert!(!text.contains("a result value"));
     assert!(text.contains(r#""Completed":{"error":false,"value":"NotKept"}"#));
-    let (stamp, read) = read_transaction(bytes.as_slice(), bytes.len()).unwrap();
+    let (stamp, read) = read_transaction(bytes.as_slice(), bytes.len(), old).unwrap();
     assert_eq!(stamp, 19);
     assert_eq!(read.apply(old).unwrap(), after);
     assert_eq!(
-        slice_transaction(&bytes).unwrap().1.apply(old).unwrap(),
+        slice_transaction(&bytes, old)
+            .unwrap()
+            .1
+            .apply(old)
+            .unwrap(),
         after
     );
 }
