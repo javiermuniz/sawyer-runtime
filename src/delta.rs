@@ -538,6 +538,9 @@ impl CheckpointDelta {
             result.host = patch.apply(&before.host)?;
         }
         result.validate()?;
+        if controls.is_some() && messages.is_some() {
+            result.share_applied_inputs();
+        }
         Ok(result)
     }
 }

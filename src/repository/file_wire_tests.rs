@@ -448,6 +448,135 @@ fn nested_image() -> (Envelope, crate::protocol::Dispatch) {
     (image, parent)
 }
 
+#[test]
+fn linked_inputs_restore_the_original_control_rows_and_refuse_bad_links() {
+    use crate::protocol::*;
+    let mut image = image(json!({}));
+    let Body::Live(live) = &mut image.body else {
+        panic!()
+    };
+    let mut cp = Checkpoint::new(Id("lane".into()), "scope".into(), vec![], Limits::default());
+    let admission = AdmittedControl {
+        id: Id("input".into()),
+        lane: cp.lane.clone(),
+        scope: cp.scope.clone(),
+        principal: "person".into(),
+        kind: ControlKind::Steer(Message {
+            id: Id("message".into()),
+            role: Role::User,
+            content: vec![Content::Text("private body".into())],
+            metadata: Default::default(),
+        }),
+    };
+    cp.admit(admission.clone(), Durability::RestartSafe)
+        .unwrap();
+    let owner = cp.claim_owner().unwrap();
+    let pending = cp.clone();
+    cp.advance(&owner).unwrap();
+    cp.host = json!({"import":"host"}).into();
+    live.checkpoint = cp.clone().into();
+    let bytes = snapshot(image.clone()).unwrap();
+    let mut frame = Vec::new();
+    write_transaction(
+        &mut frame,
+        19,
+        CheckpointDelta::between(&pending, &cp).unwrap(),
+    )
+    .unwrap();
+    struct Controls(Vec<Value>);
+    impl RecordVisitor for Controls {
+        fn section_action(&mut self, slot: Slot, _: usize) -> Result<VisitAction, ProjectionError> {
+            Ok(if slot == Slot::Controls {
+                VisitAction::Read
+            } else {
+                VisitAction::Skip
+            })
+        }
+        fn on_section_row(&mut self, slot: Slot, raw: &[u8]) -> Result<(), ProjectionError> {
+            assert_eq!(slot, Slot::Controls);
+            self.0.push(serde_json::from_slice(raw).unwrap());
+            Ok(())
+        }
+    }
+    for (data, patch) in [(&bytes, false), (&frame, true)] {
+        assert_eq!(
+            std::str::from_utf8(data)
+                .unwrap()
+                .matches("private body")
+                .count(),
+            1
+        );
+        let mut lines = PayloadLines::new(data.as_slice(), data.len());
+        let head: Value = read(&mut lines).unwrap();
+        let sections = serde_json::from_value(head["sections"].clone()).unwrap();
+        let mut visitor = Controls(vec![]);
+        visit_projected_sections(
+            &mut lines,
+            sections,
+            &mut visitor,
+            Some(SCHEMA_VERSION),
+            patch,
+        )
+        .unwrap();
+        let expected = if patch {
+            json!([0, cp.controls[0]])
+        } else {
+            json!(cp.controls[0])
+        };
+        assert_eq!(visitor.0, vec![expected]);
+    }
+    assert_eq!(read_snapshot(bytes.as_slice(), bytes.len()).unwrap(), image);
+    let mut reopened = slice_transaction(&frame)
+        .unwrap()
+        .1
+        .apply(&pending)
+        .unwrap();
+    assert!(
+        reopened
+            .admit(admission.clone(), Durability::RestartSafe)
+            .unwrap()
+            .applied
+    );
+    let mut other = admission;
+    let ControlKind::Steer(m) = &mut other.kind else {
+        panic!()
+    };
+    m.content = vec![Content::Text("changed body".into())];
+    assert!(matches!(
+        reopened.admit(other, Durability::RestartSafe),
+        Err(Error::Conflict)
+    ));
+    let original = documents(&bytes);
+    assert_eq!(original[0]["sections"][2]["inputs"], json!([[0, 0]]));
+    // Import already has the checkpoint. Invalid row values prove that the
+    // host-only pass neither reads a message nor expands a control link.
+    let mut skipped = original.clone();
+    skipped[1] = Value::Null;
+    skipped[3] = Value::Null;
+    let data = pack(&skipped);
+    let mut lines = PayloadLines::new(data.as_slice(), data.len());
+    let pin = PinSource {
+        file: &|| panic!("no pinned host values"),
+        selects: &|_| false,
+        payload_start: 0,
+    };
+    assert_eq!(imported_host(&mut lines, pin).unwrap(), cp.host);
+    for bad in [json!([[0, 1]]), json!([[1, 0]]), json!([[0, 0], [0, 0]])] {
+        let mut lines = original.clone();
+        lines[0]["sections"][2]["inputs"] = bad;
+        rejected(lines);
+    }
+    let mut lines = original.clone();
+    lines[0]["sections"][2]["inputs"] = json!([]);
+    rejected(lines);
+    let mut lines = original.clone();
+    lines[3]["input"]["applied"] = json!(false);
+    rejected(lines);
+    let mut lines = original;
+    lines[3]["input"]["kind"] = json!({"Erased":"Cancel"});
+    rejected(lines);
+}
+
 fn slots(bytes: &[u8]) -> Vec<(String, u64)> {
     documents(bytes)[0]["sections"]
         .as_array()

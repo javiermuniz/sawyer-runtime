@@ -35,6 +35,40 @@ pub enum Slot {
 pub(super) struct Section {
     pub slot: Slot,
     pub rows: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: inputs::Links,
+}
+impl Section {
+    fn linked(&self, row: usize) -> bool {
+        self.inputs
+            .binary_search_by_key(&row, |link| link.0)
+            .is_ok()
+    }
+    fn read<T: DeserializeOwned>(
+        &self,
+        row: usize,
+        bytes: &[u8],
+        version: Option<u32>,
+        patch: bool,
+    ) -> Result<T, CodecError> {
+        if self.linked(row) {
+            Ok(serde_json::from_slice::<inputs::Linked<T>>(bytes)?.input)
+        } else {
+            decode_row(bytes, self.slot, version, patch)
+        }
+    }
+    fn write(
+        &self,
+        out: &mut impl std::io::Write,
+        row: usize,
+        value: &impl Serialize,
+    ) -> Result<(), CodecError> {
+        if self.linked(row) {
+            write(out, &inputs::Linked { input: value })
+        } else {
+            write(out, value)
+        }
+    }
 }
 impl Slot {
     /// Decode a raw snapshot row with the checkpoint version from `SnapshotMeta.live`.
@@ -84,11 +118,11 @@ macro_rules! targets {
   impl Target<'_> {
    fn take(self)->Rows {match self {$(Self::$variant(v)=>Rows::$variant(std::mem::take(v))),*}}
    fn empty(&self)->bool {match self {$(Self::$variant(v)=>v.is_empty()),*}}
-   fn read(self,lines:&mut dyn LineSource,section: Section,version:Option<u32>,patch:bool)->Result<(),CodecError>{match self {$(Self::$variant(v)=>{for _ in 0..section.rows {v.push(decode_row::<$row>(lines.document()?, section.slot, version, patch)?);}Ok(())}),*}}
+   fn read(self,lines:&mut dyn LineSource,section: Section,version:Option<u32>,patch:bool)->Result<(),CodecError>{match self {$(Self::$variant(v)=>{for row in 0..section.rows {v.push(section.read::<$row>(row,lines.document()?, version, patch)?);}Ok(())}),*}}
   }
   impl Rows {
    fn len(&self)->usize {match self {$(Self::$variant(v)=>v.len()),*}}
-   pub fn write(&self,out:&mut impl std::io::Write)->Result<(),CodecError>{match self {$(Self::$variant(v)=>{for row in v {write(out,row)?;}Ok(())}),*}}
+   pub fn write(&self,out:&mut impl std::io::Write,section:&Section)->Result<(),CodecError>{match self {$(Self::$variant(v)=>{for (i,row) in v.into_iter().enumerate() {section.write(out,i,row)?;}Ok(())}),*}}
   }
  }
 }
@@ -356,7 +390,7 @@ fn delta(v: &mut CheckpointDelta) -> Targets<'_> {
     }
     out
 }
-fn split(targets: Targets<'_>) -> (Vec<Section>, Vec<Rows>) {
+fn split(targets: Targets<'_>, mut links: inputs::Links) -> (Vec<Section>, Vec<Rows>) {
     let mut sections = Vec::new();
     let mut rows = Vec::new();
     for (slot, target) in targets {
@@ -364,6 +398,11 @@ fn split(targets: Targets<'_>) -> (Vec<Section>, Vec<Rows>) {
         sections.push(Section {
             slot,
             rows: data.len(),
+            inputs: if slot == Slot::Controls {
+                std::mem::take(&mut links)
+            } else {
+                Vec::new()
+            },
         });
         rows.push(data)
     }
@@ -396,7 +435,19 @@ pub(super) fn split_image(v: &mut Envelope) -> (Vec<Section>, Vec<Rows>) {
         Body::Live(live) => !live.checkpoint.nested.is_empty(),
         Body::Deleted(_) => false,
     };
-    split(image(v, nested_section))
+    let links = match &mut v.body {
+        Body::Live(live) if live.checkpoint.version == SCHEMA_VERSION => {
+            let cp = &mut *live.checkpoint;
+            inputs::compact(
+                cp.input_turns
+                    .iter()
+                    .filter_map(|&i| cp.messages.records().get(i).map(|m| (i, m))),
+                cp.controls.records_mut().iter_mut(),
+            )
+        }
+        _ => Vec::new(),
+    };
+    split(image(v, nested_section), links)
 }
 pub(super) fn join_image(
     v: &mut Envelope,
@@ -411,10 +462,39 @@ pub(super) fn join_image(
         Body::Deleted(_) => None,
     };
     let nested_section = s.iter().any(|section| section.slot == Slot::Nested);
-    join(image(v, nested_section), s, r, version, false)
+    let links = inputs::links(&s, version)?.to_vec();
+    join(image(v, nested_section), s, r, version, false)?;
+    if let Body::Live(live) = &mut v.body {
+        let cp = &mut *live.checkpoint;
+        if links
+            .iter()
+            .any(|&(_, i)| cp.input_turns.binary_search(&i).is_err())
+        {
+            return Err(CodecError::format("applied input lacks an input turn"));
+        }
+        inputs::restore(
+            &links,
+            cp.messages.records_mut(),
+            cp.controls.records_mut(),
+            |r| r,
+            |r| r,
+        )?;
+        cp.share_applied_inputs();
+    }
+    Ok(())
 }
 pub(super) fn split_delta(v: &mut CheckpointDelta) -> (Vec<Section>, Vec<Rows>) {
-    split(delta(v))
+    let links = match (&v.messages, &mut v.controls, &v.input_turns) {
+        (Some(m), Some(c), Some(turns)) if v.version == SCHEMA_VERSION => inputs::compact(
+            m.replacements
+                .iter()
+                .enumerate()
+                .filter_map(|(row, (i, m))| turns.value.binary_search(i).ok().map(|_| (row, m))),
+            c.replacements.iter_mut().map(|r| &mut r.1),
+        ),
+        _ => Vec::new(),
+    };
+    split(delta(v), links)
 }
 pub(super) fn join_delta(
     v: &mut CheckpointDelta,
@@ -423,5 +503,26 @@ pub(super) fn join_delta(
 ) -> Result<(), CodecError> {
     let version = v.version;
     crate::repository::migration::check_version(version)?;
-    join(delta(v), s, r, Some(version), true)
+    let links = inputs::links(&s, Some(version))?.to_vec();
+    join(delta(v), s, r, Some(version), true)?;
+    if !links.is_empty() {
+        let (Some(m), Some(c), Some(turns)) = (&mut v.messages, &mut v.controls, &v.input_turns)
+        else {
+            return Err(CodecError::format("missing applied input patch"));
+        };
+        if links
+            .iter()
+            .any(|&(_, i)| turns.value.binary_search(&m.replacements[i].0).is_err())
+        {
+            return Err(CodecError::format("applied input lacks an input turn"));
+        }
+        inputs::restore(
+            &links,
+            &mut m.replacements,
+            &mut c.replacements,
+            |r| &mut r.1,
+            |r| &mut r.1,
+        )?;
+    }
+    Ok(())
 }
