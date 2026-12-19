@@ -1,5 +1,5 @@
 //! The adapter preserves data, never execution or presentation authority.
-use rmcp::model::{Annotations, CallToolResult, Content, ErrorData, Meta, RawContent};
+use rmcp::model::{Annotations, CallToolResult, ContentBlock, ErrorData, Meta};
 use sawyer_runtime_interfaces::{ToolCompletion, ToolOutput};
 use sawyer_runtime_messages::{ImageContent, InputContent, TextContent};
 use serde_json::{Map, Value};
@@ -64,33 +64,23 @@ pub(crate) fn result(result: CallToolResult) -> ToolCompletion {
     let mut unsupported = Vec::new();
     let mut content_metadata = Vec::new();
     for (index, block) in result.content.into_iter().enumerate() {
-        // Count the original annotated block before moving any supported data.
-        let marker = match &block.raw {
-            RawContent::Text(_) | RawContent::Image(_) => None,
-            _ => Some(unsupported_block(&block, index)),
-        };
-        let Content {
-            raw,
-            annotations: annotation,
-        } = block;
-        let meta = match raw {
-            RawContent::Text(value) => {
+        let (meta, annotation) = match block {
+            ContentBlock::Text(value) => {
                 content.push(text(value.text));
-                value.meta
+                (value.meta, value.annotations)
             }
-            RawContent::Image(value) => {
+            ContentBlock::Image(value) => {
                 content.push(InputContent::Image(ImageContent {
                     data: value.data,
                     mime_type: value.mime_type,
                 }));
-                value.meta
+                (value.meta, value.annotations)
             }
-            RawContent::Audio(_) | RawContent::Resource(_) | RawContent::ResourceLink(_) => {
-                if let Some((message, detail)) = marker {
-                    content.push(text(message));
-                    unsupported.push(detail);
-                }
-                // Unsupported payloads and their metadata are not retained.
+            other => {
+                // Count the original block. Do not retain unsupported payloads or metadata.
+                let (message, detail) = unsupported_block(&other, index);
+                content.push(text(message));
+                unsupported.push(detail);
                 continue;
             }
         };
@@ -143,13 +133,12 @@ fn bounded(value: &str) -> String {
     }
     format!("{}…", &value[..end])
 }
-fn unsupported_block(block: &Content, index: usize) -> (String, Value) {
-    let kind = match block.raw {
-        RawContent::Audio(_) => "audio",
-        RawContent::Resource(_) => "resource",
-        RawContent::ResourceLink(_) => "resource_link",
-        RawContent::Text(_) => "text",
-        RawContent::Image(_) => "image",
+fn unsupported_block(block: &ContentBlock, index: usize) -> (String, Value) {
+    let kind = match block {
+        ContentBlock::Audio(_) => "audio",
+        ContentBlock::Resource(_) => "resource",
+        ContentBlock::ResourceLink(_) => "resource_link",
+        _ => "unknown",
     };
     let mut count = ByteCount::default();
     // The pinned Content model contains only JSON values, string-keyed maps and
@@ -161,7 +150,7 @@ fn unsupported_block(block: &Content, index: usize) -> (String, Value) {
     detail.insert("kind".into(), Value::String(kind.into()));
     detail.insert("bytes".into(), Value::from(count.0));
     let mut link = Map::new();
-    if let RawContent::ResourceLink(resource) = &block.raw {
+    if let ContentBlock::ResourceLink(resource) = block {
         link.insert("uri".into(), Value::String(bounded(&resource.uri)));
         link.insert("name".into(), Value::String(bounded(&resource.name)));
         if let Some(mime) = &resource.mime_type {

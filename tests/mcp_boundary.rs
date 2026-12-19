@@ -117,7 +117,7 @@ fn platform_mcp_edges_and_neutral_reverse_closures() {
         );
     }
     // Pins are part of the reviewed parser/protocol subset, not loose upgrades.
-    for (name, requirement) in [("rmcp", "=1.8.0"), ("sse-stream", "=0.3.0")] {
+    for (name, requirement) in [("rmcp", "=2.2.0"), ("sse-stream", "=0.3.0")] {
         let dep = mcp["dependencies"]
             .as_array()
             .unwrap()

@@ -1,6 +1,6 @@
 use crate::projection;
 use proptest::prelude::*;
-use rmcp::model::{CallToolResult, RawContent};
+use rmcp::model::{CallToolResult, ContentBlock};
 use sawyer_runtime_interfaces::{ToolCompletion, ToolOutput};
 use sawyer_runtime_messages::InputContent;
 use serde_json::json;
@@ -24,7 +24,7 @@ fn mixed_blocks_preserve_order_error_and_details_without_payload_copies() {
         "isError":true,
         "content":[
             {"type":"text","text":"visible","_meta":{"private":"block metadata"},"annotations":{"audience":["user"],"priority":0.0,"lastModified":"2026-11-22T00:00:00Z"}},
-            {"type":"image","mimeType":"image/png","data":"aW1hZ2U=","_meta":{"x":"image metadata"}},
+            {"type":"image","mimeType":"image/png","data":"aW1hZ2U=","_meta":{"x":"image metadata"},"annotations":{"priority":0.5}},
             {"type":"audio","mimeType":"audio/wav","data":"payload not retained"},
             {"type":"text","text":"last","annotations":{"priority":1.0}}
         ],
@@ -32,7 +32,7 @@ fn mixed_blocks_preserve_order_error_and_details_without_payload_copies() {
         "_meta":{"presentation":"no authority"}
     });
     let result: CallToolResult = serde_json::from_value(value.clone()).expect("typed");
-    let RawContent::Text(first) = &result.content[0].raw else {
+    let ContentBlock::Text(first) = &result.content[0] else {
         panic!("text")
     };
     let text_ptr = first.text.as_ptr();
@@ -40,7 +40,7 @@ fn mixed_blocks_preserve_order_error_and_details_without_payload_copies() {
         .as_str()
         .expect("string")
         .as_ptr();
-    let RawContent::Image(image) = &result.content[1].raw else {
+    let ContentBlock::Image(image) = &result.content[1] else {
         panic!("image")
     };
     let image_ptr = image.data.as_ptr();
@@ -87,7 +87,7 @@ fn mixed_blocks_preserve_order_error_and_details_without_payload_copies() {
         output.details["content_metadata"],
         json!([
             {"index":0,"meta":{"private":"block metadata"},"annotations":{"audience":["user"],"priority":0.0,"lastModified":"2026-11-22T00:00:00Z"}},
-            {"index":1,"meta":{"x":"image metadata"}},
+            {"index":1,"meta":{"x":"image metadata"},"annotations":{"priority":0.5}},
             {"index":3,"annotations":{"priority":1.0}}
         ])
     );
