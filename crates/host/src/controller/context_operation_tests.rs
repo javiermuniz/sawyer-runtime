@@ -135,6 +135,7 @@ fn prompts() -> Arc<Prompts> {
         system: Arc::from("summary system"),
         summarize: Arc::from("summarize"),
         update: Arc::from("update"),
+        retry: Arc::from("under {words} words"),
         omitted: Arc::from("omitted"),
         summary_prefix: Arc::from("<summary>"),
         summary_suffix: Arc::from("</summary>"),
@@ -360,7 +361,7 @@ fn generated_passthrough_fields_equal_explicit_inputs_before_merge() {
         &cp,
         &request,
         inputs.borrowed(signal.clone()),
-        |_, generated| async move {
+        |_, generated| {
             assert_eq!(generated.base.headers, explicit.headers);
             assert_eq!(generated.base.session_id, explicit.session_id);
             assert_eq!(generated.base.parent_session_id, explicit.parent_session_id);
@@ -369,7 +370,7 @@ fn generated_passthrough_fields_equal_explicit_inputs_before_merge() {
                 signal.aborted(),
                 "same operation signal through preparation"
             );
-            Ok(reply())
+            std::future::ready(Ok(reply()))
         },
         || 123,
     ));

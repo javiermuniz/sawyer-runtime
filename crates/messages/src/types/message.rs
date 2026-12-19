@@ -106,6 +106,8 @@ pub enum FailureClass {
     Timeout,
     RateLimit,
     Service,
+    /// The provider stopped at its output token limit.
+    OutputLimit,
     Permanent,
 }
 

@@ -303,7 +303,14 @@ impl Mapper {
             "response.incomplete" | "response.failed" | "error" => {
                 self.identity(&event["response"]);
                 let error = event.get("response").unwrap_or(&event);
-                let class = if kind == "error" && error.get("error").is_none() {
+                let class = if kind == "response.incomplete"
+                    && error
+                        .pointer("/incomplete_details/reason")
+                        .and_then(Value::as_str)
+                        == Some("max_output_tokens")
+                {
+                    FailureClass::OutputLimit
+                } else if kind == "error" && error.get("error").is_none() {
                     crate::sse::wire_failure(&json!({"error":error}))
                 } else {
                     crate::sse::wire_failure(error)

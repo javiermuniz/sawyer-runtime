@@ -978,6 +978,7 @@ fn pump_compaction_is_projected_only_after_the_context_receipt_commits() {
         system: Arc::from(""),
         summarize: Arc::from(""),
         update: Arc::from(""),
+        retry: Arc::from("shorter"),
         omitted: Arc::from(""),
         summary_prefix: Arc::from("<summary>"),
         summary_suffix: Arc::from("</summary>"),

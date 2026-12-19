@@ -16,6 +16,8 @@ pub struct CompactionPrompts<'a> {
     pub system: &'a str,
     pub summarize: &'a str,
     pub update: &'a str,
+    /// Additional instructions after a cutoff. `{words}` is the shorter target.
+    pub retry: &'a str,
     pub omitted: &'a str,
     pub summary_prefix: &'a str,
     pub summary_suffix: &'a str,
@@ -563,45 +565,123 @@ pub struct SummaryRequest<'a> {
     pub prompts: CompactionPrompts<'a>,
 }
 
+/// First summary output budget, after the model cap.
+pub fn summary_output_budget(model: &Model, reserve_tokens: usize) -> u64 {
+    let reserve = reserve_tokens as u64;
+    let budget = (reserve - reserve.div_ceil(5)).max(1);
+    if model.max_tokens == 0 {
+        budget
+    } else {
+        budget.min(model.max_tokens)
+    }
+}
+
 /// Generate or update a conversation summary with the model.
 ///
 /// The output budget is clamped to `model.max_tokens`.
 /// If the model supports reasoning, `thinking_level` is forwarded.
 /// The serialized conversation is bounded by [`serialize_bounded`] to fit the context window.
 /// [`GeneratedSummary::omission`] records any omitted messages or truncated items.
-/// Errors, aborts, output-limit cutoffs, and empty summaries all return `Err` so the caller keeps its history.
+/// Retry one output cutoff with a shorter target. Never return incomplete text.
 pub async fn generate_summary<F, Fut>(
     request: SummaryRequest<'_>,
-    complete: F,
+    mut complete: F,
 ) -> Result<GeneratedSummary, SummaryError>
 where
-    F: FnOnce(LlmContext, SimpleStreamOptions) -> Fut,
+    F: FnMut(LlmContext, SimpleStreamOptions) -> Fut,
     Fut: std::future::Future<Output = Result<AssistantMessage, String>>,
 {
+    let reserve = (request.reserve_tokens as u64).max(1);
+    let first = summary_output_budget(request.model, request.reserve_tokens);
+    let retry_cap = match request.model.max_tokens {
+        0 => first,
+        cap => reserve.min(cap),
+    };
+    let mut retry = false;
+    loop {
+        let (context, omission, max_tokens) = if retry {
+            let target = (first / 4).clamp(1, 250).to_string();
+            let instruction = request.prompts.retry.replace("{words}", &target);
+            summary_input(&request, retry_cap, &instruction).or_else(|| {
+                (retry_cap > first)
+                    .then(|| summary_input(&request, first, &instruction))
+                    .flatten()
+            })
+        } else {
+            summary_input(&request, first, "")
+        }
+        .ok_or_else(|| {
+            SummaryError("the history to summarize does not fit the model window".into())
+        })?;
+        let options = SimpleStreamOptions {
+            base: StreamOptions {
+                max_tokens: Some(max_tokens),
+                signal: request.signal.clone(),
+                headers: request.headers.clone(),
+                session_id: request.session_id.clone(),
+                parent_session_id: request.parent_session_id.clone(),
+                ..Default::default()
+            },
+            reasoning: request.thinking_level.filter(|_| request.model.reasoning),
+            thinking_budgets: None,
+        };
+        let message = complete(context, options).await.map_err(SummaryError)?;
+        let cutoff = message.stop_reason == StopReason::Length
+            || (message.stop_reason == StopReason::Error
+                && message.failure.as_ref().is_some_and(|f| {
+                    f.class == sawyer_runtime_messages::FailureClass::OutputLimit
+                }));
+        if cutoff {
+            if request.signal.as_ref().is_some_and(AbortSignal::aborted) {
+                return Err(SummaryError("summary request aborted".into()));
+            }
+            if retry {
+                return Err(SummaryError(
+                    "the summary was cut off at the output limit after one retry".into(),
+                ));
+            }
+            retry = true;
+            continue;
+        }
+        if message.stop_reason != StopReason::Stop {
+            return Err(SummaryError(
+                message
+                    .error_message
+                    .unwrap_or_else(|| "model did not complete the summary".into()),
+            ));
+        }
+        let text: String = message
+            .content
+            .iter()
+            .filter_map(|c| match c {
+                AssistantContent::Text(t) => Some(t.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        if text.trim().is_empty() {
+            return Err(SummaryError("model returned an empty summary".into()));
+        }
+        return Ok(GeneratedSummary { text, omission });
+    }
+}
+
+fn summary_input(
+    request: &SummaryRequest<'_>,
+    max_tokens: u64,
+    retry_instruction: &str,
+) -> Option<(LlmContext, InputOmission, u64)> {
     let SummaryRequest {
-        messages,
         model,
-        reserve_tokens,
         previous_summary,
         custom_instructions,
-        thinking_level,
-        signal,
-        headers,
-        session_id,
-        parent_session_id,
         prompts,
+        messages,
+        ..
     } = request;
     let base_prompt = if previous_summary.is_some() {
         prompts.update
     } else {
         prompts.summarize
-    };
-    // Clamp the summary output budget to the model cap.
-    let reserve_budget = (0.8 * reserve_tokens as f64) as u64;
-    let max_tokens = if model.max_tokens > 0 {
-        reserve_budget.min(model.max_tokens)
-    } else {
-        reserve_budget
     };
 
     // Bound the conversation so the whole request fits the window.
@@ -609,20 +689,18 @@ where
         + base_prompt.len()
         + previous_summary.map_or(0, str::len)
         + custom_instructions.map_or(0, str::len)
+        + retry_instruction.len()
         + 128;
     let max_len = if model.context_window == 0 {
         usize::MAX
     } else {
         (model.context_window as usize)
-            .saturating_sub(max_tokens as usize)
-            .saturating_sub(SUMMARY_INPUT_MARGIN_TOKENS)
+            .checked_sub(usize::try_from(max_tokens).ok()?)?
+            .checked_sub(SUMMARY_INPUT_MARGIN_TOKENS)?
             .saturating_mul(SUMMARY_INPUT_CHARS_PER_TOKEN)
-            .saturating_sub(fixed_chars)
+            .checked_sub(fixed_chars)?
     };
-    let (conversation, omission) = serialize_bounded(messages, max_len, prompts.omitted)
-        .ok_or_else(|| {
-            SummaryError("the history to summarize does not fit the model window".to_string())
-        })?;
+    let (conversation, omission) = serialize_bounded(messages, max_len, prompts.omitted)?;
 
     let mut prompt = format!("<conversation>\n{conversation}\n</conversation>\n\n");
     if let Some(prev) = previous_summary {
@@ -637,63 +715,16 @@ where
         }
     }
 
+    if !retry_instruction.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(retry_instruction);
+    }
     let context = LlmContext {
         system_prompt: Some(prompts.system.to_string()),
         messages: vec![user_text_message(prompt, 0)],
         tools: None,
     };
-    // Pass the thinking level only when the model actually reasons.
-    let reasoning = if model.reasoning {
-        thinking_level
-    } else {
-        None
-    };
-    let options = SimpleStreamOptions {
-        base: StreamOptions {
-            max_tokens: Some(max_tokens),
-            signal,
-            headers,
-            // A summary serves the conversation it compacts, so it carries
-            // that conversation's session, not one of its own.
-            session_id,
-            parent_session_id,
-            ..Default::default()
-        },
-        reasoning,
-        thinking_budgets: None,
-    };
-
-    let message = complete(context, options)
-        .await
-        .map_err(|e| SummaryError(e.to_string()))?;
-    match message.stop_reason {
-        StopReason::Error | StopReason::Aborted => {
-            return Err(SummaryError(
-                message
-                    .error_message
-                    .unwrap_or_else(|| "model returned an error".to_string()),
-            ));
-        }
-        StopReason::Length => {
-            return Err(SummaryError(
-                "the summary was cut off at the output limit".to_string(),
-            ));
-        }
-        _ => {}
-    }
-    let text: String = message
-        .content
-        .iter()
-        .filter_map(|c| match c {
-            AssistantContent::Text(t) => Some(t.text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("");
-    if text.trim().is_empty() {
-        return Err(SummaryError("model returned an empty summary".to_string()));
-    }
-    Ok(GeneratedSummary { text, omission })
+    Some((context, omission, max_tokens))
 }
 
 #[cfg(test)]

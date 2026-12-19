@@ -1,6 +1,6 @@
 //! Existing typed compaction with explicit summary options and the same injected
-//! provider/model. No main-option inheritance, summary-token presentation or
-//! independent retry loop. Manual compaction is not routed through this input.
+//! provider/model. Context preparation owns output limits and the cutoff retry.
+//! Manual compaction does not use this input.
 use super::{dispatch::Clock, frame::HostFrame, model, pump::Prompts};
 use crate::compaction::{CompactionSettings, FileOperations};
 use futures::stream::BoxStream;
@@ -143,7 +143,7 @@ pub(crate) fn perform(
             explicit.signal=Some(signal.clone());
             let answer=crate::context::prepare(&snapshot,&request,inputs.borrowed(signal),
                 |context,generated| async {
-                    let options=merged(explicit,generated);
+                    let options=merged(explicit.clone(),generated);
                     Ok(inputs.model.summary_stream(context,options).into_message().await)
                 },||clock()).await;
             yield Frame::complete(Completion::Context(answer.map_err(|reason|PreparationFailure {

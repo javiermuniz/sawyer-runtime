@@ -6,6 +6,7 @@ const PROMPTS: CompactionPrompts<'static> = CompactionPrompts {
     system: "test-system",
     summarize: "test-summarize",
     update: "test-update",
+    retry: "Under {words} words.",
     omitted: "[... {count} messages omitted]",
     summary_prefix: TEST_PREFIX,
     summary_suffix: TEST_SUFFIX,
@@ -412,22 +413,128 @@ fn summary_call_receives_exact_prompt_budget_identity_and_signal() {
                 parent_session_id: Some("parent-id".into()),
                 prompts: PROMPTS,
             },
-            |context, options| async move {
+            |context, options| {
                 assert_eq!(context.system_prompt.as_deref(), Some("test-system"));
                 assert_eq!(context.messages, vec![user("<conversation>\n[User]: source\n</conversation>\n\n<previous-summary>\nprevious\n</previous-summary>\n\ntest-update\n\nAdditional instructions:\nextra")]);
                 assert!(context.tools.is_none());
                 assert_eq!(options.base.max_tokens, Some(100));
                 assert_eq!(options.reasoning, reasoning.then_some(ThinkingLevel::High));
-                assert_eq!(options.base.headers, Some(headers));
+                assert_eq!(options.base.headers.as_ref(), Some(&headers));
                 assert_eq!(options.base.session_id.as_deref(), Some("session-id"));
                 assert_eq!(options.base.parent_session_id.as_deref(), Some("parent-id"));
                 assert!(options.base.signal.unwrap().aborted());
-                Ok(response("result"))
+                std::future::ready(Ok(response("result")))
             },
         )).unwrap();
         assert_eq!(result.text, "result");
         assert!(result.omission.is_empty());
     }
+}
+
+#[test]
+fn cutoff_retry_rebuilds_the_input_and_only_returns_complete_text() {
+    use sawyer_runtime_messages::{FailureClass, ProviderFailure};
+    for (model_cap, expected_cap) in [(0, 800), (700, 700), (2000, 1000)] {
+        let model = Model {
+            context_window: 2390,
+            max_tokens: model_cap,
+            ..model()
+        };
+        let messages = [
+            user(&"a".repeat(580)),
+            user(&"b".repeat(580)),
+            user("latest"),
+        ];
+        for (class, attempts) in [(FailureClass::OutputLimit, 2), (FailureClass::Permanent, 1)] {
+            let mut calls = 0;
+            let result = futures::executor::block_on(generate_summary(
+                SummaryRequest {
+                    messages: &messages,
+                    model: &model,
+                    reserve_tokens: 1000,
+                    previous_summary: Some("previous"),
+                    custom_instructions: Some("custom"),
+                    thinking_level: None,
+                    signal: None,
+                    headers: None,
+                    session_id: Some("session".into()),
+                    parent_session_id: None,
+                    prompts: PROMPTS,
+                },
+                |context, options| {
+                    calls += 1;
+                    let sent = serde_json::to_string(&context.messages).unwrap();
+                    for marker in ["latest", "previous", "custom"] {
+                        assert!(sent.contains(marker));
+                    }
+                    assert_eq!(options.base.session_id.as_deref(), Some("session"));
+                    let message = if calls == 1 {
+                        assert!(!sent.contains("Under "));
+                        assert!(sent.contains(&"b".repeat(580)));
+                        assert_eq!(options.base.max_tokens, Some(800.min(expected_cap)));
+                        AssistantMessage {
+                            stop_reason: StopReason::Error,
+                            failure: Some(Box::new(ProviderFailure {
+                                class,
+                                status: None,
+                                retry_after_ms: None,
+                            })),
+                            error_message: Some("response.incomplete: max_output_tokens".into()),
+                            ..response("discard")
+                        }
+                    } else {
+                        assert!(sent.contains("Under "));
+                        assert_eq!(options.base.max_tokens, Some(expected_cap));
+                        assert_eq!(sent.contains(&"b".repeat(580)), expected_cap != 1000);
+                        response("complete")
+                    };
+                    std::future::ready(Ok(message))
+                },
+            ));
+            assert_eq!(calls, attempts);
+            if attempts == 2 {
+                let result = result.unwrap();
+                assert_eq!(result.text, "complete");
+                assert_eq!(
+                    result.omission.omitted_messages,
+                    usize::from(expected_cap == 1000)
+                );
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn cancelled_cutoff_does_not_retry() {
+    let signal = AbortSignal::new();
+    let mut calls = 0;
+    let result = futures::executor::block_on(generate_summary(
+        SummaryRequest {
+            messages: &[user("history")],
+            model: &model(),
+            reserve_tokens: 1000,
+            previous_summary: None,
+            custom_instructions: None,
+            thinking_level: None,
+            signal: Some(signal.clone()),
+            headers: None,
+            session_id: None,
+            parent_session_id: None,
+            prompts: PROMPTS,
+        },
+        |_, _| {
+            calls += 1;
+            signal.abort();
+            std::future::ready(Ok(AssistantMessage {
+                stop_reason: StopReason::Length,
+                ..response("partial")
+            }))
+        },
+    ));
+    assert!(result.unwrap_err().to_string().contains("aborted"));
+    assert_eq!(calls, 1);
 }
 
 #[test]
@@ -662,7 +769,7 @@ fn unusable_summary_leaves_the_original_context_available() {
                 prompts: PROMPTS,
                 extract_file_ops: |_, _| {},
             },
-            |_, _| async move { Ok(summary) },
+            |_, _| std::future::ready(Ok(summary.clone())),
             || 1,
         ))
         .unwrap_err();

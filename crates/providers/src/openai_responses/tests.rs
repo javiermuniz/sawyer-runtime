@@ -141,12 +141,33 @@ async fn incomplete_never_releases_tool_calls() {
         .any(|e| matches!(e, crate::event::AssistantMessageEvent::ToolcallEnd { .. })));
     let message = events.last().unwrap().final_message().unwrap();
     assert_eq!(message.stop_reason, StopReason::Error);
+    assert_eq!(
+        message.failure.as_ref().unwrap().class,
+        FailureClass::OutputLimit
+    );
     assert!(message.responses_replay.is_none());
     assert!(!message
         .content
         .iter()
         .any(|c| matches!(c, AssistantContent::ToolCall(_))));
 }
+#[tokio::test]
+async fn only_the_structured_incomplete_token_reason_is_an_output_limit() {
+    for event in [
+        json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}),
+        json!({"type":"response.incomplete","response":{"error":{"message":"max_output_tokens"}}}),
+        json!({"type":"response.failed","response":{"incomplete_details":{"reason":"max_output_tokens"}}}),
+    ] {
+        let events = run(vec![event], 1).await;
+        let message = events.last().unwrap().final_message().unwrap();
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert_eq!(
+            message.failure.as_ref().unwrap().class,
+            FailureClass::Permanent
+        );
+    }
+}
+
 #[tokio::test]
 async fn replay_requires_identity_and_unchanged_projection() {
     let events = run(
