@@ -1,5 +1,5 @@
 //! The adapter preserves data, never execution or presentation authority.
-use rmcp::model::{Annotations, CallToolResult, ContentBlock, ErrorData, Meta};
+use rmcp::model::{Annotations, CallToolResult, ContentBlock, ErrorData, MetaObject};
 use sawyer_runtime_interfaces::{ToolCompletion, ToolOutput};
 use sawyer_runtime_messages::{ImageContent, InputContent, TextContent};
 use serde_json::{Map, Value};
@@ -57,7 +57,7 @@ pub(crate) fn result(result: CallToolResult) -> ToolCompletion {
     if let Some(value) = result.structured_content {
         details.insert("structured_content".into(), value);
     }
-    if let Some(Meta(value)) = result.meta {
+    if let Some(MetaObject(value)) = result.meta {
         details.insert("meta".into(), Value::Object(value));
     }
     let mut content = Vec::with_capacity(result.content.len());
@@ -87,7 +87,7 @@ pub(crate) fn result(result: CallToolResult) -> ToolCompletion {
         if meta.is_some() || annotation.is_some() {
             let mut fields = Map::new();
             fields.insert("index".into(), Value::from(index));
-            if let Some(Meta(meta)) = meta {
+            if let Some(MetaObject(meta)) = meta {
                 fields.insert("meta".into(), Value::Object(meta));
             }
             if let Some(annotation) = annotation {

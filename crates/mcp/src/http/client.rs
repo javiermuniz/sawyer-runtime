@@ -13,7 +13,8 @@ use crate::http::{
 };
 use futures::{stream::FuturesUnordered, StreamExt};
 use reqwest::header::HeaderMap;
-use rmcp::model::{ErrorData, InitializeResult, ListToolsResult, TaskSupport, Tool};
+use rmcp::model::{ErrorData, InitializeResult, Tool};
+use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, OnceLock, Weak},
@@ -23,6 +24,35 @@ use tokio::{
     sync::oneshot,
     time::{sleep_until, timeout, Instant},
 };
+
+// The SDK no longer reads execution.taskSupport. This client cannot run required tasks.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListToolsResult {
+    tools: Vec<ListedTool>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ListedTool {
+    execution: Option<Execution>,
+    #[serde(flatten)]
+    tool: Tool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Execution {
+    task_support: Option<TaskSupport>,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum TaskSupport {
+    Forbidden,
+    Optional,
+    Required,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -302,7 +332,8 @@ impl Connection {
                     _ => return Err(call.failure().map(Error::from).unwrap_or(Error::Protocol)),
                 }
             };
-            for tool in &page.tools {
+            let mut tools = Vec::with_capacity(page.tools.len());
+            for ListedTool { tool, execution } in page.tools {
                 // Validate the MCP input-schema envelope, not the meaning of
                 // arbitrary JSON Schema keywords. The host owns evaluation.
                 if tool
@@ -321,17 +352,17 @@ impl Connection {
                 {
                     return Err(Error::ToolDefinition(bounded_name(&tool.name)));
                 }
-                if tool
-                    .execution
+                if execution
                     .as_ref()
                     .is_some_and(|execution| execution.task_support == Some(TaskSupport::Required))
                 {
                     return Err(Error::UnsupportedTask(bounded_name(&tool.name)));
                 }
+                tools.push(tool);
             }
             cursor = page.next_cursor;
             candidate
-                .page(page.tools, cursor.clone(), |tool| tool.name.as_ref())
+                .page(tools, cursor.clone(), |tool| tool.name.as_ref())
                 .map_err(|error| match error {
                     CatalogError::Tool(name) => Error::ToolDefinition(bounded_name(&name)),
                     CatalogError::Cursor => Error::RepeatedCursor,

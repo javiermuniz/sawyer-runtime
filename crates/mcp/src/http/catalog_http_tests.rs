@@ -143,6 +143,31 @@ async fn malformed_definition_and_duplicate_name_refuse_whole_catalog_with_the_n
 }
 
 #[tokio::test]
+async fn required_task_refuses_the_entire_catalog() {
+    let (listener, context) = fixture(false).await;
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let (_, request) = read(&mut socket).await;
+        let mut optional = tool("optional");
+        optional["execution"] = json!({"taskSupport":"optional"});
+        let mut required = tool("task-only");
+        required["execution"] = json!({"taskSupport":"required"});
+        json_response(
+            &mut socket,
+            "200 OK",
+            json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[optional, required]}}),
+        )
+        .await;
+    });
+    let group = Arc::new(Group::default());
+    let connection = connection(&group, context);
+    assert!(
+        matches!(connection.catalog().await, Err(Error::UnsupportedTask(name)) if name == "task-only")
+    );
+    server.await.expect("server");
+}
+
+#[tokio::test]
 async fn repeated_cursor_and_failed_later_page_never_return_partial_tools() {
     for failed in [false, true] {
         let (listener, context) = fixture(false).await;
