@@ -14,6 +14,10 @@ const FRAME: &[u8; 8] = b"LATDL011";
 const PREFIX: usize = 64;
 const SUFFIX: usize = 32 + footer::SIZE;
 
+#[path = "file_message.rs"]
+mod message;
+pub use message::take_large_message;
+
 #[path = "file_lines.rs"]
 mod lines;
 pub use lines::PayloadLines;
@@ -87,6 +91,18 @@ pub trait RecordVisitor {
         _text: crate::host_value::PinnedText,
     ) -> Result<(), ProjectionError> {
         Err("unexpected pinned namespace".into())
+    }
+    /// Opt in to receiving large message rows as owned values instead of JSON.
+    fn wants_owned_messages(&self) -> bool {
+        false
+    }
+    fn on_large_message(
+        &mut self,
+        _slot: Slot,
+        _index: Option<usize>,
+        _message: crate::protocol::Message,
+    ) -> Result<(), ProjectionError> {
+        Err("unexpected owned message".into())
     }
     fn section_action(
         &mut self,

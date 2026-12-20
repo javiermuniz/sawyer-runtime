@@ -10,8 +10,8 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     let args: Vec<_> = env::args().collect();
-    let [_, phase, root, archives] = args.as_slice() else {
-        panic!("expected PHASE ROOT ARCHIVES")
+    let [_, phase, root, archives, kind] = args.as_slice() else {
+        panic!("expected PHASE ROOT ARCHIVES KIND")
     };
     let root = PathBuf::from(root);
     let service = SessionService::new(
@@ -26,15 +26,28 @@ fn main() {
     match phase.as_str() {
         "prepare" => {
             fs::create_dir_all(&dir).unwrap();
-            let image = u4::image(&service, &profile, archives.parse().unwrap());
+            let image = u4::image(&service, &profile, archives.parse().unwrap(), kind);
             fs::write(source, image.encode(&profile).unwrap()).unwrap();
         }
         "extract" => {
             use sawyer_runtime_session::extractor::{read, Kind};
             let mut count = 0;
             let scan = read(&source, "id-00000", None, |event| {
-                assert_eq!(event.kind, Kind::UserText);
+                assert_eq!(
+                    event.kind,
+                    if kind == "result" {
+                        Kind::ToolResult
+                    } else {
+                        Kind::UserText
+                    }
+                );
                 assert_eq!(event.text.len(), 10 * 1024 * 1024);
+                let unit = if kind == "plain" {
+                    b"xxxxxxxxxxxxxxxx"
+                } else {
+                    b"xxxxxxxxxxxxxxx\n"
+                };
+                assert!(event.text.as_bytes().chunks(16).all(|chunk| chunk == unit));
                 count += 1;
                 Ok(())
             })

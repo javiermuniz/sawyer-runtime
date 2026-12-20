@@ -168,10 +168,33 @@ struct Output<'a> {
     emit: &'a mut dyn FnMut(Event) -> Result<(), ProjectionError>,
 }
 
+// Projection validates the envelope and pairing. For a single text block,
+// move the payload straight into the event, leaving a valid empty string
+// for projection instead of cloning the text into a second message.
+fn take_result_text(message: &mut rt::Message) -> Option<String> {
+    let [rt::Content::ToolResult { value, .. }] = message.content.as_mut_slice() else {
+        return None;
+    };
+    if let Value::String(text) = value {
+        return Some(std::mem::take(text));
+    }
+    let [block] = value.get_mut("content")?.as_array_mut()?.as_mut_slice() else {
+        return None;
+    };
+    if block.get("type")?.as_str()? != "text" {
+        return None;
+    }
+    let Value::String(text) = block.get_mut("text")? else {
+        return None;
+    };
+    Some(std::mem::take(text))
+}
+
 impl Output<'_> {
-    fn stored(&mut self, message: rt::Message, summary: bool) -> Result<(), ProjectionError> {
+    fn stored(&mut self, mut message: rt::Message, summary: bool) -> Result<(), ProjectionError> {
         let timestamp = runtime_codec::timestamp(&message);
         if message.role == Role::Tool {
+            let text = take_result_text(&mut message);
             let sawyer_runtime_messages::Message::ToolResult(result) =
                 runtime_adapter::decode(&message)?
             else {
@@ -181,12 +204,16 @@ impl Output<'_> {
             event.tool_name = Some(result.tool_name);
             event.call_id = Some(result.tool_call_id);
             event.metadata = Some(serde_json::json!({"is_error":result.is_error}));
-            for part in result.content {
-                if let sawyer_runtime_messages::InputContent::Text(t) = part {
-                    if !event.text.is_empty() {
-                        event.text.push('\n');
+            if let Some(text) = text {
+                event.text = text;
+            } else {
+                for part in result.content {
+                    if let sawyer_runtime_messages::InputContent::Text(t) = part {
+                        if !event.text.is_empty() {
+                            event.text.push('\n');
+                        }
+                        event.text.push_str(&t.text);
                     }
-                    event.text.push_str(&t.text);
                 }
             }
             (self.emit)(event)?;
@@ -251,7 +278,7 @@ struct Stored {
     id: rt::Id,
     role: Role,
     content: Vec<Block>,
-    metadata: std::collections::BTreeMap<String, Value>,
+    metadata: rt::MessageMetadata,
 }
 
 #[derive(Deserialize)]

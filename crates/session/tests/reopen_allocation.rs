@@ -209,6 +209,10 @@ fn imported_session_after_reopen() {
     });
     let small_slope = (long.overhead as f64 - samples[0].2.overhead as f64) / (1056 - 512) as f64;
     println!("small user above payload (B/message): {small_slope:.2}");
+    assert!(
+        small_slope <= 400.,
+        "small user overhead reached {small_slope} B/message"
+    );
     for (kind, baseline, small, last, slope) in samples {
         assert!(
             last.overhead <= small.overhead + 1024,
@@ -218,8 +222,14 @@ fn imported_session_after_reopen() {
             small.messages < baseline,
             "{kind:?} message JSON did not shrink"
         );
-        if matches!(kind, Kind::User) {
-            assert!(slope <= 946.41 && small_slope <= 946.41);
-        }
+        let budget = match kind {
+            Kind::User => 400.,
+            Kind::Assistant | Kind::Call => 700.,
+            Kind::Result => 550.,
+        };
+        assert!(
+            slope <= budget,
+            "{kind:?} overhead reached {slope} B/message"
+        );
     }
 }

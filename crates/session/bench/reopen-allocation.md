@@ -1,10 +1,29 @@
 # Imported history after reopen (issue #5)
 
-Run this command from the repository root:
+Run the release measurement from the repository root.
 
 ```sh
 cargo test --locked --release -p sawyer-runtime-session --test reopen_allocation -- --nocapture --test-threads=1
 ```
+
+## Compact message metadata
+
+On Linux arm64 with Rust 1.96.1 the same fixtures saved 576 B per message compared with `2d0adab`.
+These numbers measure live allocations above payload after reopen. The test subtracts the smaller session from the larger one to exclude fixed costs.
+
+| Kind | Payload bytes | Messages | Before (B/message) | After (B/message) | Limit (B/message) |
+|---|---:|---:|---:|---:|---:|
+| User | 320 | 512, 1056 | 914.28 | 338.28 | 400 |
+| User | 65536 | 160, 512 | 880.64 | 304.64 | 400 |
+| Assistant | 65536 | 160, 512 | 1144.64 | 568.64 | 700 |
+| Call | 65536 | 160, 512 | 1172.64 | 596.64 | 700 |
+| Result | 65536 | 160, 512 | 1028.64 | 452.64 | 550 |
+
+The 1056-message user fixture fell from 1,298,416 to 690,160 retained bytes.
+The stored message JSON, checkpoint and snapshot sizes stayed the same.
+`Message.metadata` now holds sorted key-value pairs in `MessageMetadata`. Rust callers assigning a `BTreeMap<String, Value>` can use `metadata: map.into()`. JSON remains an ordered object and a duplicate key keeps its last value.
+
+## Earlier compact replay measurements
 
 The baseline is `8568cd0` on Linux x86-64 with Rust 1.96.1. Both revisions used the same `crates/session/tests/reopen_allocation.rs`.
 To repeat the baseline, copy that test into a separate checkout of `8568cd0`. The old code prints the measurements before it fails the new limits.
@@ -12,7 +31,7 @@ To repeat the baseline, copy that test into a separate checkout of `8568cd0`. Th
 Each fixture has a linear JSONL history with one message kind. The payload is text, a `query` argument, or the text of a result.
 The assistant has one block and default usage. The calls have no signature. The results have no details.
 
-## Live heap
+### Live heap
 
 The test drops the import repository before it measures `SessionService::open_existing`. It counts live allocation sizes, not RSS or peak usage.
 Projection and serialization occur after measurement. All sizes are in bytes. Each pair shows the baseline and the new result.
@@ -34,7 +53,7 @@ Projection and serialization occur after measurement. All sizes are in bytes. Ea
 | Result | 512 | 65536 | 34614001 → 34087665 | 1059569 → 533233 |
 
 Subtract the overhead at 160 messages from the overhead at 512. Divide by 352 to exclude the fixed session cost.
-For users, `(459008 - 151072) / 352 = 874.82` B per message. That is 53.78% below the baseline and below the limit of 946.41 B.
+For users, `(459008 - 151072) / 352 = 874.82` B per message. That is 53.78% below the baseline and below the previous limit of 946.41 B.
 At 512 messages, the overhead above payload is identical for both payload sizes in each kind.
 
 | Kind | Payload each | Counts | B per message above payload |
@@ -45,7 +64,7 @@ At 512 messages, the overhead above payload is identical for both payload sizes 
 | Call | 65536 | 160, 512 | 4711.82 → 1166.82 |
 | Result | 65536 | 160, 512 | 2050.82 → 1022.82 |
 
-## Serialized bytes
+### Serialized bytes
 
 The checkpoint and the session file include the original JSONL source. On reopen, the source stays in the file.
 The columns measure overlapping data. Do not add them.

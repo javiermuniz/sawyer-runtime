@@ -272,7 +272,7 @@ proptest! {
         let key = format!("unknown.{suffix}");
         let message = rt::Message { id:rt::Id("input".into()), role:rt::Role::User,
             content:vec![rt::Content::Text("input".into())],
-            metadata:std::collections::BTreeMap::from([(key.clone(),json!("PRIVATE_VALUE_CANARY"))]) };
+            metadata:rt::MessageMetadata::from([(key.clone(),json!("PRIVATE_VALUE_CANARY"))]) };
         let error = validate(&message).expect_err("unknown metadata reached the codec");
         prop_assert!(error.contains(&key));
         prop_assert!(!error.contains("PRIVATE_VALUE_CANARY"));
@@ -774,7 +774,7 @@ proptest! {
         content in prop::collection::vec(preview_content(),0..5),
     ) {
         let message = rt::Message { id:rt::Id("arbitrary".into()),role,content,
-            metadata:std::collections::BTreeMap::from([(REPLAY.into(),residual.clone())]) };
+            metadata:rt::MessageMetadata::from([(REPLAY.into(),residual.clone())]) };
         // Independent shape oracle, without the residual deserializer or encode.
         let valid = role == rt::Role::User && residual.as_object().is_some_and(|o|
             o.len()==3 && o.get("role")==Some(&json!("user")) && o.get("shape")==Some(&json!("text"))
@@ -802,4 +802,28 @@ fn user_text_observation_is_not_message_validation() {
     assert!(validate(&message).is_err());
     message.metadata.get_mut(REPLAY).unwrap()["extra"] = json!(true);
     assert_eq!(user_text(&message), None);
+}
+
+#[test]
+fn validate_large_result_preserves_typed_checks() {
+    let mut value = json!({
+        "toolCallId": "call", "toolName": "lookup", "timestamp": 1, "isError": false,
+        "content":[{"type":"text", "text":"x".repeat(256 * 1024), "textSignature":"signature"}],
+        "details": {"nested": [true, null]}
+    });
+    let result = validate_result(&value).unwrap();
+    assert_eq!(result.tool_call_id, "call");
+    assert!(matches!(&result.content[..], [InputContent::Text(t)] if t.text.is_empty()));
+    for (path, invalid) in [
+        ("/content/0/textSignature", json!(42)),
+        ("/content/0/text", Value::Null),
+        ("/content/0/type", json!("missing")),
+        ("/toolName", json!({})),
+        ("/isError", json!(1)),
+        ("/timestamp", json!(true)),
+    ] {
+        let saved = std::mem::replace(value.pointer_mut(path).unwrap(), invalid);
+        assert!(validate_result(&value).is_err(), "accepted {path}");
+        *value.pointer_mut(path).unwrap() = saved;
+    }
 }

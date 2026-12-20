@@ -3414,7 +3414,7 @@ impl Checkpoint {
                 && (matches!(t.state, ToolState::Done(_) | ToolState::Suppressed(_))
                     || (project_unknown && matches!(t.state, ToolState::Uncertain { .. })))
         }) {
-            let mut metadata = std::collections::BTreeMap::from([(
+            let mut metadata = MessageMetadata::from([(
                 "tool_name".into(),
                 Value::String(tool.call.name.clone()),
             )]);

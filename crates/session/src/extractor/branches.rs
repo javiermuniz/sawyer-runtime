@@ -5,22 +5,30 @@ use crate::session::{self, SessionEntry};
 use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::{fmt, io::BufRead};
 
-// Reuse serde's large string scratch across branches. Each source must
-// reach its own verified EOF before the next source can be installed.
-struct Input<R>(std::cell::RefCell<Option<R>>);
+// Capture one array element while serde checks its JSON boundaries. Place
+// the recorder after buffering, so read-ahead never enters the next row.
+type Capture = std::cell::RefCell<Option<Vec<u8>>>;
 
-impl<R: std::io::Read> std::io::Read for &Input<R> {
+struct Input<'a, R> {
+    reader: R,
+    capture: &'a Capture,
+}
+
+impl<R: std::io::Read> std::io::Read for Input<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self.0.borrow_mut().as_mut() {
-            Some(reader) => reader.read(buf),
-            None => Ok(0),
+        let n = self.reader.read(buf)?;
+        if let Some(raw) = self.capture.borrow_mut().as_mut() {
+            if raw.len() == raw.capacity() && raw.len() >= 64 * 1024 {
+                raw.try_reserve_exact(raw.len() / 4)
+                    .map_err(std::io::Error::other)?;
+            }
+            raw.extend_from_slice(&buf[..n]);
         }
+        Ok(n)
     }
 }
 
 pub(super) fn stream(plan: &plan::Plan, output: &mut Output<'_>) -> Result<(), CodecError> {
-    let input = Input(std::cell::RefCell::new(None));
-    let mut de = serde_json::Deserializer::from_reader(std::io::BufReader::new(&input));
     for entry in &plan.index.branches {
         output.branch = BranchIdentity::Archive(entry.namespace.clone());
         let text = &plan.archives[&entry.namespace];
@@ -39,8 +47,17 @@ pub(super) fn stream(plan: &plan::Plan, output: &mut Output<'_>) -> Result<(), C
             None
         };
         output.start(seed.as_ref(), legacy, None, entry.messages)?;
-        input.0.replace(Some(text.decoded_reader()));
-        de.deserialize_map(Branch { entry, output })?;
+        let capture = Capture::default();
+        let input = Input {
+            reader: std::io::BufReader::new(text.decoded_reader()),
+            capture: &capture,
+        };
+        let mut de = serde_json::Deserializer::from_reader(input);
+        de.deserialize_map(Branch {
+            entry,
+            output,
+            capture: &capture,
+        })?;
         de.end()?;
     }
     Ok(())
@@ -106,6 +123,7 @@ impl Output<'_> {
 struct Branch<'a, 'b> {
     entry: &'a archive::ArchiveSummary,
     output: &'a mut Output<'b>,
+    capture: &'a Capture,
 }
 
 impl<'de> Visitor<'de> for Branch<'_, '_> {
@@ -129,6 +147,7 @@ impl<'de> Visitor<'de> for Branch<'_, '_> {
                 "messages" if messages.is_none() => {
                     messages = Some(map.next_value_seed(Messages {
                         output: self.output,
+                        capture: self.capture,
                         summary: false,
                     })?)
                 }
@@ -136,6 +155,7 @@ impl<'de> Visitor<'de> for Branch<'_, '_> {
                 "context" => {
                     map.next_value_seed(Summary {
                         output: self.output,
+                        capture: self.capture,
                         field: "durable",
                     })?;
                 }
@@ -159,6 +179,7 @@ impl<'de> Visitor<'de> for Branch<'_, '_> {
 // transient view or a collection of summary messages.
 struct Summary<'a, 'b> {
     output: &'a mut Output<'b>,
+    capture: &'a Capture,
     field: &'static str,
 }
 
@@ -188,11 +209,13 @@ impl<'de> Visitor<'de> for Summary<'_, '_> {
             } else if key == "durable" {
                 map.next_value_seed(Summary {
                     output: self.output,
+                    capture: self.capture,
                     field: "summary",
                 })?;
             } else {
                 map.next_value_seed(Messages {
                     output: self.output,
+                    capture: self.capture,
                     summary: true,
                 })?;
             }
@@ -203,6 +226,7 @@ impl<'de> Visitor<'de> for Summary<'_, '_> {
 
 struct Messages<'a, 'b> {
     output: &'a mut Output<'b>,
+    capture: &'a Capture,
     summary: bool,
 }
 
@@ -223,10 +247,38 @@ impl<'de> Visitor<'de> for Messages<'_, '_> {
 
     fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<usize, S::Error> {
         let mut count = 0;
-        while let Some(message) = seq.next_element::<Stored>()? {
+        let mut raw = Vec::new();
+        loop {
+            raw.clear();
+            self.capture.replace(Some(raw));
+            let element = seq.next_element::<IgnoredAny>()?;
+            raw = self
+                .capture
+                .take()
+                .ok_or_else(|| S::Error::custom("missing message capture"))?;
+            if element.is_none() {
+                break;
+            }
+            // The sequence parser consumes the comma before each subsequent object.
+            if count != 0 {
+                let comma = raw
+                    .iter()
+                    .position(|b| !b.is_ascii_whitespace())
+                    .filter(|&i| raw[i] == b',')
+                    .ok_or_else(|| S::Error::custom("missing archive separator"))?;
+                raw.drain(..=comma);
+            }
+            let message =
+                match file_codec::take_large_message(&mut raw).map_err(S::Error::custom)? {
+                    Some((None, message)) => message,
+                    Some((Some(_), _)) => return Err(S::Error::custom("indexed archive message")),
+                    None => serde_json::from_slice::<Stored>(&raw)
+                        .map_err(S::Error::custom)?
+                        .into_message(),
+                };
             if self.summary || count >= self.output.seed_len {
                 self.output
-                    .stored(message.into_message(), self.summary)
+                    .stored(message, self.summary)
                     .map_err(S::Error::custom)?;
             }
             count += 1;

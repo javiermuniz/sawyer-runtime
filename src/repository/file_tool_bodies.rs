@@ -268,6 +268,9 @@ impl<'a> Projected<'a> {
             current: version == SCHEMA_VERSION,
         })
     }
+    pub fn has_table(&self) -> bool {
+        self.table.is_some()
+    }
     pub fn needs(&self, slot: Slot) -> bool {
         self.current && self.cache.is_some() && slot == Slot::Tools
     }
