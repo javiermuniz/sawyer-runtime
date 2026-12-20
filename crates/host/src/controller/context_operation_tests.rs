@@ -151,6 +151,7 @@ fn configured(model: Arc<model::Inputs>, options: StreamOptions) -> Arc<Inputs> 
                 reserve_tokens: 100,
                 keep_recent_tokens: 1,
             }),
+            Arc::default(),
             options,
             Some(ThinkingLevel::High),
             prompts(),
@@ -203,6 +204,60 @@ fn common_options() -> StreamOptions {
 fn run_summary(inputs: Arc<Inputs>) -> Vec<Frame<HostFrame>> {
     let (cp, request) = prepared_request();
     block_on(perform(inputs, cp, request, Arc::new(|| 123)).collect())
+}
+
+#[test]
+fn three_consecutive_failures_disable_only_automatic_summaries() {
+    let provider = provider();
+    let inputs = configured(
+        model_inputs(provider.clone(), false, 100, StreamOptions::default()),
+        common_options(),
+    );
+    let run = |reply, small, overflow| {
+        *provider.response.lock().unwrap() = reply;
+        let (mut cp, mut request) = prepared_request();
+        if small {
+            request.frontier = 0;
+        }
+        request.overflow = overflow;
+        cp.context.as_mut().unwrap().active = Some(request.clone());
+        let frames =
+            block_on(perform(inputs.clone(), cp, request, Arc::new(|| 123)).collect::<Vec<_>>());
+        let Frame::Complete(c) = frames.into_iter().next().unwrap() else {
+            panic!("missing completion")
+        };
+        let Completion::Context(answer) = *c else {
+            panic!("missing context answer")
+        };
+        answer
+    };
+    for _ in 0..2 {
+        assert!(run(Response::Error, false, false).is_err());
+    }
+    assert!(matches!(
+        run(Response::Done, false, false),
+        Ok(ContextAnswer::Compacted { .. })
+    ));
+    for failed in 1..=3 {
+        assert!(matches!(
+            run(Response::Done, true, false),
+            Ok(ContextAnswer::Unchanged)
+        ));
+        let error = run(Response::Error, false, false).unwrap_err();
+        assert_eq!(
+            error.reason.contains("Automatic compaction disabled"),
+            failed == 3
+        );
+        assert!(error.continue_on_failure);
+    }
+    assert!(matches!(
+        run(Response::Done, false, false),
+        Ok(ContextAnswer::Unchanged)
+    ));
+    let overflow = run(Response::Done, false, true).unwrap_err();
+    assert!(!overflow.continue_on_failure);
+    assert!(overflow.reason.contains("automatic compaction disabled"));
+    assert_eq!(provider.requests.lock().unwrap().len(), 6);
 }
 
 #[test]
@@ -400,7 +455,7 @@ fn constructor_refuses_ignored_token_budget_and_foreign_signals() {
         ),
     ] {
         assert!(
-            matches!(Inputs::new(model.clone(),None,options,None,prompts(),|_,_|{}),Err(actual) if actual==error)
+            matches!(Inputs::new(model.clone(),None,Arc::default(),options,None,prompts(),|_,_|{}),Err(actual) if actual==error)
         );
     }
     assert!(matches!(
