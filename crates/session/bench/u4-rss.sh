@@ -15,12 +15,12 @@ for n in 0 5 20; do
     src="$root/folder/.runtime/id-00000.session"
     sha256sum "$src" > "$root/source.sha256"
     bytes=$(stat -c %s "$src")
-    for op in open fork; do
+    for op in open fork extract; do
         /usr/bin/time -f "$n,$bytes,$op,%M,%e" -o "$root/$op.csv" "$worker" "$op" "$root" "$n"
         sha256sum --status -c "$root/source.sha256"
     done
     "$worker" check "$root" "$n"
-    for op in open fork; do
+    for op in open fork extract; do
         tee -a "$run/results.csv" < "$root/$op.csv"
     done
 done

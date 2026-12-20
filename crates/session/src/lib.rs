@@ -4,6 +4,7 @@ pub mod count;
 pub mod count_stream;
 pub mod discovery;
 pub mod execution_policy;
+pub mod extractor;
 pub mod fork;
 pub mod location;
 pub mod metadata;
