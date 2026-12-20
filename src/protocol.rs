@@ -49,10 +49,16 @@ impl OwnerToken {
 pub struct Message {
     pub id: Id,
     pub role: Role,
+    #[serde(deserialize_with = "read_content")]
     pub content: Vec<Content>,
     /// Provider replay data, including signatures and encrypted reasoning.
     /// Compaction must retain these fields with their associated message.
     pub metadata: BTreeMap<String, Value>,
+}
+
+// JSON arrays have no size hint. Do not retain four Content slots for one block.
+fn read_content<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Content>, D::Error> {
+    Box::<[Content]>::deserialize(d).map(Vec::from)
 }
 
 /// The end of a nested call, in the result message of its parent call.

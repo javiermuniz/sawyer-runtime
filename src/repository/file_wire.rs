@@ -8,8 +8,14 @@ use crate::{
 use serde::{de::DeserializeOwned, de::IgnoredAny, Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
+#[path = "file_tool_bodies.rs"]
+mod bodies;
+#[path = "file_wire_inputs.rs"]
+mod inputs;
 #[path = "file_wire_sections.rs"]
 mod sections;
+use crate::checkpoint::Checkpoint;
+use bodies::Map;
 use sections::Section;
 pub use sections::Slot;
 pub(super) const CHUNK: usize = 32768;
@@ -40,6 +46,8 @@ struct SnapshotHead {
 struct TransactionHead {
     changed_secs: u64,
     checkpoint: CheckpointDelta,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_bodies: Option<usize>,
     sections: Vec<Section>,
     #[serde(deserialize_with = "required_option")]
     host: Option<HostChange>,
@@ -196,16 +204,14 @@ pub(super) fn write_snapshot(
     };
     let shape = host.as_ref().map(host_shape).transpose()?;
     let (sections, rows) = sections::split_image(&mut image);
-    write(
-        out,
-        &SnapshotHead {
-            snapshot: image,
-            sections,
-            host: shape,
-        },
-    )?;
-    for row in rows {
-        row.write(out)?
+    let head = SnapshotHead {
+        snapshot: image,
+        sections,
+        host: shape,
+    };
+    write(out, &head)?;
+    for (row, section) in rows.into_iter().zip(&head.sections) {
+        row.write(out, section)?
     }
     if let Some(host) = host {
         write_host(out, &host)?
@@ -215,9 +221,16 @@ pub(super) fn write_snapshot(
 pub(super) fn write_transaction(
     out: &mut Vec<u8>,
     changed_secs: u64,
-    mut checkpoint: CheckpointDelta,
+    mut source: CheckpointDelta,
+    previous: &Checkpoint,
 ) -> Result<(), CodecError> {
-    let host = checkpoint.host.take();
+    let host = source.host.take();
+    let mut table = bodies::Encoder::new(previous);
+    let mut checkpoint = if bodies::needed(&source) {
+        table.delta(&source)?
+    } else {
+        source
+    };
     let shape = host
         .as_ref()
         .map(|p| match p {
@@ -226,17 +239,19 @@ pub(super) fn write_transaction(
         })
         .transpose()?;
     let (sections, rows) = sections::split_delta(&mut checkpoint);
-    write(
-        out,
-        &TransactionHead {
-            changed_secs,
-            checkpoint,
-            sections,
-            host: shape,
-        },
-    )?;
-    for row in rows {
-        row.write(out)?
+    let head = TransactionHead {
+        changed_secs,
+        checkpoint,
+        tool_bodies: (!table.entries.is_empty()).then_some(table.entries.len()),
+        sections,
+        host: shape,
+    };
+    write(out, &head)?;
+    for entry in &table.entries {
+        write(&mut SnapshotWriter(out), entry)?;
+    }
+    for (row, section) in rows.into_iter().zip(&head.sections) {
+        row.write(out, section)?
     }
     if let Some(host) = host {
         write_patch(out, &host)?
@@ -424,10 +439,12 @@ pub(super) fn decode_snapshot(
 pub(super) fn decode_transaction(
     lines: &mut dyn LineSource,
     pin: Option<PinSource<'_>>,
+    previous: &Checkpoint,
 ) -> Result<(u64, CheckpointDelta), CodecError> {
     let TransactionHead {
         changed_secs,
         mut checkpoint,
+        tool_bodies,
         sections,
         host,
     } = read(lines)?;
@@ -436,10 +453,33 @@ pub(super) fn decode_transaction(
             "transaction has duplicate host ownership".into(),
         ));
     }
+    check_table(tool_bodies, checkpoint.version)?;
+    let table = tool_bodies
+        .map(|count| {
+            bodies::Decoder::read(lines, count, |i| {
+                previous
+                    .tools
+                    .records()
+                    .get(i)
+                    .filter(|tool| tool.round == previous.rounds)
+            })
+        })
+        .transpose()?;
     sections::join_delta(&mut checkpoint, sections, lines)?;
+    if let Some(mut table) = table {
+        checkpoint = table.delta(&checkpoint)?;
+        table.check_used()?;
+    }
     checkpoint.host = host.map(|s| read_patch(lines, s, pin)).transpose()?;
     lines.finish()?;
     Ok((changed_secs, checkpoint))
+}
+
+fn check_table(count: Option<usize>, version: u32) -> Result<(), CodecError> {
+    if count.is_some_and(|n| n == 0 || version != crate::protocol::SCHEMA_VERSION) {
+        return Err(CodecError::format("invalid tool body table"));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -475,6 +515,7 @@ struct BareCheckpoint {
     version: u32,
     lane: String,
     scope: String,
+    rounds: u64,
     messages: Vec<IgnoredAny>,
     host: (),
 }
@@ -483,6 +524,7 @@ struct BareCheckpoint {
 struct BareTransactionHead {
     changed_secs: u64,
     checkpoint: BareDelta,
+    tool_bodies: Option<usize>,
     sections: Vec<Section>,
     #[serde(deserialize_with = "required_option")]
     host: Option<HostChange>,
@@ -494,6 +536,8 @@ struct BareDelta {
     lane: String,
     scope: String,
     messages: Option<BareRecordPatch>,
+    tools: Option<BareRecordPatch>,
+    rounds: Option<crate::delta::Changed<u64>>,
     host: Option<IgnoredAny>,
 }
 #[derive(Deserialize)]
@@ -514,8 +558,13 @@ fn visit_projected_sections<R: Read, V: RecordVisitor>(
     lines: &mut PayloadLines<R>,
     sections: Vec<Section>,
     visitor: &mut V,
-    live: bool,
+    version: Option<u32>,
+    patch: bool,
+    mut tools: bodies::Projected<'_>,
+    compact: bool,
 ) -> Result<(), CodecError> {
+    let live = version.is_some();
+    let mut inputs = inputs::ProjectedInputs::new(&sections, version, patch, visitor)?;
     let mut previous = None;
     for section in sections {
         if previous.is_some_and(|s| s >= section.slot)
@@ -524,16 +573,25 @@ fn visit_projected_sections<R: Read, V: RecordVisitor>(
             return Err(CodecError::Format("invalid summary record sections".into()));
         }
         previous = Some(section.slot);
-        match visitor.section_action(section.slot, section.rows)? {
-            VisitAction::Read => {
-                for _ in 0..section.rows {
-                    let raw = lines.document()?;
-                    visitor.on_section_row(section.slot, raw)?;
-                }
+        let selected = inputs.action(&section, visitor)? == VisitAction::Read;
+        let slot = section.slot;
+        for row in 0..section.rows {
+            if !selected && !inputs.needs(slot, row) && !tools.needs(slot) {
+                lines.skip_document()?;
+                continue;
             }
-            VisitAction::Skip => {
-                for _ in 0..section.rows {
-                    lines.skip_document()?;
+            let raw = tools.row(slot, row, lines.document()?, selected)?;
+            let raw = inputs.expand(slot, row, &raw)?;
+            if selected {
+                if compact
+                    && matches!(
+                        slot,
+                        Slot::Messages | Slot::Tools | Slot::ContextModelRequest | Slot::Events
+                    )
+                {
+                    visitor.on_compact_row(slot, &raw)?;
+                } else {
+                    visitor.on_section_row(slot, &raw)?;
                 }
             }
         }
@@ -626,17 +684,48 @@ fn visit_projected_host<R: Read, V: RecordVisitor>(
     }
 }
 
+/// Read the host after import without rebuilding the checkpoint sections.
+pub(super) fn imported_host<R: Read>(
+    lines: &mut PayloadLines<R>,
+    pin: PinSource<'_>,
+) -> Result<HostValue, CodecError> {
+    struct SkipRows;
+    impl RecordVisitor for SkipRows {}
+    let BareSnapshotHead {
+        snapshot,
+        sections,
+        host,
+    } = read(lines)?;
+    let BareBody::Live(live) = snapshot.body else {
+        return Err(CodecError::format("missing live import checkpoint"));
+    };
+    let shape = host.ok_or_else(|| CodecError::Format("missing import host".into()))?;
+    visit_projected_sections(
+        lines,
+        sections,
+        &mut SkipRows,
+        Some(live.checkpoint.version),
+        false,
+        bodies::Projected::snapshot(&mut None, None, None),
+        false,
+    )?;
+    let host = read_host(lines, shape, Some(pin))?;
+    lines.finish()?;
+    Ok(host)
+}
+
 pub(super) fn project_snapshot<R: Read, P: Projection>(
     header: &Header,
     lines: &mut PayloadLines<R>,
     projection: &mut P,
+    cache: &mut bodies::Cache,
 ) -> Result<(Option<u32>, P::Snapshot), CodecError> {
     let BareSnapshotHead {
         snapshot,
         sections,
         host,
     } = serde_json::from_slice(lines.document()?)?;
-    let is_live = match (&snapshot.body, &host) {
+    let version = match (&snapshot.body, &host) {
         (BareBody::Live(live), Some(_)) => {
             crate::repository::migration::check_version(live.checkpoint.version)?;
             let () = live.checkpoint.host;
@@ -645,9 +734,9 @@ pub(super) fn project_snapshot<R: Read, P: Projection>(
                     "nonempty summary message skeleton".into(),
                 ));
             }
-            true
+            Some(live.checkpoint.version)
         }
-        (BareBody::Deleted(_), None) => false,
+        (BareBody::Deleted(_), None) => None,
         _ => {
             return Err(CodecError::Format(
                 "snapshot has missing or duplicate host ownership".into(),
@@ -673,7 +762,12 @@ pub(super) fn project_snapshot<R: Read, P: Projection>(
         live,
     };
     let mut visitor = projection.begin_snapshot(&meta)?;
-    visit_projected_sections(lines, sections, &mut visitor, is_live)?;
+    let rounds = match &snapshot.body {
+        BareBody::Live(live) => Some(live.checkpoint.rounds),
+        BareBody::Deleted(_) => None,
+    };
+    let tools = bodies::Projected::snapshot(cache, version, rounds);
+    visit_projected_sections(lines, sections, &mut visitor, version, false, tools, false)?;
     if let Some(shape) = host {
         visit_projected_host(lines, shape, &mut visitor)?;
     }
@@ -685,10 +779,12 @@ pub(super) fn project_delta<R: Read, P: Projection>(
     source_version: Option<u32>,
     lines: &mut PayloadLines<R>,
     projection: &mut P,
+    cache: &mut bodies::Cache,
 ) -> Result<P::Delta, CodecError> {
     let BareTransactionHead {
         changed_secs,
         checkpoint,
+        tool_bodies,
         sections,
         host,
     } = serde_json::from_slice(lines.document()?)?;
@@ -716,7 +812,24 @@ pub(super) fn project_delta<R: Read, P: Projection>(
         messages_length: checkpoint.messages.as_ref().map(|p| p.length),
     };
     let mut visitor = projection.begin_delta(&meta)?;
-    visit_projected_sections(lines, sections, &mut visitor, true)?;
+    check_table(tool_bodies, checkpoint.version)?;
+    let tools = bodies::Projected::delta(
+        cache,
+        lines,
+        tool_bodies,
+        checkpoint.version,
+        checkpoint.tools.map(|p| p.length),
+        checkpoint.rounds.map(|r| r.value),
+    )?;
+    visit_projected_sections(
+        lines,
+        sections,
+        &mut visitor,
+        source_version,
+        true,
+        tools,
+        tool_bodies.is_some() && !P::EXPAND_TOOL_BODIES,
+    )?;
     match host {
         None => {}
         Some(HostChange::Replace(shape)) => {
@@ -742,14 +855,22 @@ pub(super) fn read_snapshot(
 pub(super) fn read_transaction(
     input: impl Read,
     actual_remaining: usize,
+    previous: &Checkpoint,
 ) -> Result<(u64, CheckpointDelta), CodecError> {
-    decode_transaction(&mut PayloadLines::new(input, actual_remaining), None)
+    decode_transaction(
+        &mut PayloadLines::new(input, actual_remaining),
+        None,
+        previous,
+    )
 }
 pub(super) fn slice_snapshot(bytes: &[u8]) -> Result<Envelope, CodecError> {
     decode_snapshot(&mut SliceLines::new(bytes), None)
 }
-pub(super) fn slice_transaction(bytes: &[u8]) -> Result<(u64, CheckpointDelta), CodecError> {
-    decode_transaction(&mut SliceLines::new(bytes), None)
+pub(super) fn slice_transaction(
+    bytes: &[u8],
+    previous: &Checkpoint,
+) -> Result<(u64, CheckpointDelta), CodecError> {
+    decode_transaction(&mut SliceLines::new(bytes), None, previous)
 }
 #[cfg(test)]
 #[path = "file_wire_tests.rs"]

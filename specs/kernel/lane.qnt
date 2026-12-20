@@ -18,6 +18,8 @@ module lane_protocol {
   const SILENT_FENCE: bool // mutation: leave observers asleep after a failed commit
   const FOLLOW_BATCH: int // 0 = all, 1 = one follow-up per model round
   const CONTROL_IDS: Set[int]
+  // The payload denotes the full value, not a message ID. History and the
+  // applied control can share that value. Reopen must preserve sameMeaning.
   type Control = {id:int,kind:int,payload:int,sequence:int,admission:int,target:int,disposition:str}
   type OwnerWrite = {suppliedOwner:int,owner:int,ownerActive:bool,suppliedRun:int,runId:int}
   type Application = {id:int,ticket:Ticket}
@@ -311,6 +313,12 @@ module lane_protocol {
     .then(if(FRESH_BUDGET and OBSERVATION_AS_MESSAGE) Close(1,2,true,1) else Idle)
     .then(if(FRESH_BUDGET and OBSERVATION_AS_MESSAGE and REUSE_BUDGET_MESSAGE) Successor(1,2,1) else Idle)
     .expect(BudgetMessageFundsOnce==not(FRESH_BUDGET and OBSERVATION_AS_MESSAGE and REUSE_BUDGET_MESSAGE))
+  run appliedInputRestartTest = initWith(1).then(Admit(1,STEER,1,1)).then(ObserveReceipt)
+    .then(Claim(1)).then(Model(1,1,1)).then(Crash).then(Reopen(1))
+    .then(Admit(1,STEER,0,1)).expect(v.replies.length()==0)
+    .then(Admit(1,FOLLOW_UP,1,1)).expect(v.replies.length()==0)
+    .then(Admit(1,STEER,1,1))
+    .expect(Safe and v.replies==[disk.controls.get(1)] and g.applications.get(1)==1)
   run observationAckRestartTest = initWith(1).then(Admit(1,OBSERVATION,1,1)).then(ObserveReceipt)
     .then(Crash).then(Reopen(1)).then(Claim(1)).then(Model(1,1,1))
     .expect(Safe and g.applications.get(1)==1 and g.contexts.get(1)!=NO_TICKET)

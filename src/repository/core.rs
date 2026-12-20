@@ -41,6 +41,11 @@ pub trait Backend: Send {
         let bytes = snapshot_with_count(image, profile, count).map_err(SnapshotError::Encode)?;
         self.commit(&bytes).map_err(SnapshotError::Storage)
     }
+    /// Optional file-backed namespace records for the import that just committed.
+    /// Failure must leave the validated inline records usable.
+    fn imported_host(&self, _profile: &dyn Profile) -> Option<crate::host_value::HostValue> {
+        None
+    }
     fn position(&self) -> Option<super::file_codec::Position> {
         None
     }

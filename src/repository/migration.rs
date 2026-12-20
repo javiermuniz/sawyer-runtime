@@ -136,6 +136,7 @@ impl StoredCheckpoint {
         };
         checkpoint.version = SCHEMA_VERSION;
         checkpoint.validate()?;
+        checkpoint.share_applied_inputs();
         Ok(Self {
             source_version: version,
             checkpoint,

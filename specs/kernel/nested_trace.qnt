@@ -305,7 +305,7 @@ module nested_trace {
     .then(TCloseAnswer(1)).expect(Safe and n.closed.get(1).length()==1 and n.closed.get(1)[0].end=="suppressed")
     .then(TComplete(0,true)).expect(Safe and status(0)=="done")
   // An exclusive nested call with an unknown result holds no later start:
-  // see `unknownExclusiveModelTest` in nested.qnt, and runtime issue #30.
+  // see `unknownExclusiveModelTest` in nested.qnt, and runtime issue #23.
   run refine_unknownExclusiveModelTest = tFirstRuns(false,false).then(TNest(0,true)).then(tGranted(0))
     .then(TModelAuthorize(1)).then(TModelCurrent(1,0)).then(TReserve(0)).then(TComplete(0,false))
     .expect(Safe and status(0)=="uncertain").then(TModelReserve(1)).expect(Safe and runs(1))

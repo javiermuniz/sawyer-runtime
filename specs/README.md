@@ -12,7 +12,7 @@ Run `bash specs/check.sh control_cut` for the [control cut model](control-cut/RE
 tool list, effects, context, delivery, edits, unknown successor, neutral store and
 cancellation checks. The bounded verifier has a 1200-second deadline per proof
 and requires both exit zero and a successful proof report. Quint 0.33.1 gives
-no result and exit zero for a model file that is too large (sawyer-runtime#17).
+no result and exit zero for a model file that is too large ([sawyer-runtime#14](https://github.com/javiermuniz/sawyer-runtime/issues/14)).
 Thus the fault modules of `edits`, `nested`, and `tool_list` are in
 `kernel/edits_faults.qnt`, `kernel/nested_faults.qnt`, and
 `kernel/tool_list_faults.qnt`. `specs/one_main.py` gives each check of a fault
@@ -24,6 +24,8 @@ model has its own `specs/responses-ws/check.sh` entry.
 The lane model's random steps and its Rust replay include supervised child delivery, live follow-up pacing, and a successor that explicitly releases a previously queued follow-up. Ordinary mail can accompany a request started by a child. Only the supervising delivery port can grant that child permission to start the request. A reopened runtime must obtain new permission. A released follow-up can accompany a steer or a normal batch. It does not spend the batch allowance. The release belongs to the successor owner and ends when the owner is lost.
 
 `LaneDriver` issues deliveries through `ChildContinuations::deliver`, attaches that handle on claim, and calls `Owner::start_successor_from_held` for the selected follow-up. The driver records returned receipt IDs and accepted selections for comparison with the model's volatile fields. The independently observed checkpoint, returned effects, and durable control dispositions check their consequences. In `Safe`, `ReleaseOwnedBySuccessor` binds the selected inputs to the live owner and `SuccessorRequiresAuthorizedInput` checks the right to start work. The connected Poll compares both the model request and the applied controls under the caller’s live pacing setting. Three fixed model runs cover a released input beside an ordinary batch, a release beside a steer, and a crash before the reservation. The Rust cases exercise those orders and check live child delivery against a reopen with the same outstanding mail.
+
+[Tool bodies in session transactions](tool-frame-bodies.md) describes the compact wire form, its replay rules, and the allocation test for the store.
 
 All protocol definitions are local. `kernel/store_fixed.qnt` instantiates
 `store_protocol` for neutral trace tests. Its switches equal chat's policy at

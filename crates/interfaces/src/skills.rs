@@ -2,6 +2,7 @@
 //! Filesystem loading belongs to a separate implementation of this interface.
 use crate::AbortSignal;
 use futures::future::BoxFuture;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SkillKey(pub String);
@@ -33,4 +34,8 @@ pub trait SkillSource: Send + Sync {
         key: SkillKey,
         signal: AbortSignal,
     ) -> BoxFuture<'_, Result<SkillDocument, SkillLoadError>>;
+
+    /// An exclusive catalog source can discard data after metadata parsing.
+    /// Subsequent loads need only return fresh text for the accepted keys.
+    fn retain_for_open(&mut self, _accepted: &BTreeSet<SkillKey>) {}
 }
