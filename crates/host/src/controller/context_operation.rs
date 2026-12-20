@@ -6,16 +6,48 @@ use crate::compaction::{CompactionSettings, FileOperations};
 use futures::stream::BoxStream;
 use sawyer_runtime::{
     checkpoint::Checkpoint,
-    context::ContextRequest,
+    context::{ContextAnswer, ContextRequest},
     runner::{Completion, Frame, PreparationFailure},
 };
 use sawyer_runtime_interfaces::{AbortSignal, SimpleStreamOptions, StreamOptions};
 use sawyer_runtime_messages::{Message, ThinkingLevel};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+const FAILURE_LIMIT: u8 = 3;
+
+/// Share this guard between runs of one open session. Do not store it in a checkpoint.
+#[derive(Default)]
+pub struct AutoCompactionGuard {
+    failures: Mutex<u8>,
+}
+
+impl AutoCompactionGuard {
+    fn disabled(&self) -> bool {
+        *self.failures.lock().unwrap_or_else(|e| e.into_inner()) >= FAILURE_LIMIT
+    }
+
+    fn observe(&self, answer: &mut Result<ContextAnswer, String>) {
+        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        if *failures >= FAILURE_LIMIT {
+            return;
+        }
+        match answer {
+            Ok(ContextAnswer::Compacted { .. }) => *failures = 0,
+            Ok(_) => {}
+            Err(reason) => {
+                *failures += 1;
+                if *failures == FAILURE_LIMIT {
+                    reason.push_str(&format!(". Automatic compaction disabled after {FAILURE_LIMIT} consecutive failures until this session is reopened. Manual compaction is still available."));
+                }
+            }
+        }
+    }
+}
 
 pub(crate) struct Inputs {
     model: Arc<model::Inputs>,
     settings: Option<CompactionSettings>,
+    guard: Arc<AutoCompactionGuard>,
     options: StreamOptions,
     reasoning: Option<ThinkingLevel>,
     prompts: Arc<Prompts>,
@@ -33,6 +65,7 @@ impl Inputs {
     pub(crate) fn new(
         model: Arc<model::Inputs>,
         settings: Option<CompactionSettings>,
+        guard: Arc<AutoCompactionGuard>,
         options: StreamOptions,
         reasoning: Option<ThinkingLevel>,
         prompts: Arc<Prompts>,
@@ -47,6 +80,7 @@ impl Inputs {
         Ok(Self {
             model,
             settings,
+            guard,
             options,
             reasoning,
             prompts,
@@ -55,7 +89,7 @@ impl Inputs {
     }
     fn borrowed(&self, signal: AbortSignal) -> crate::context::Inputs<'_> {
         crate::context::Inputs {
-            settings: self.settings.as_ref(),
+            settings: self.settings.as_ref().filter(|_| !self.guard.disabled()),
             model: self.model.model(),
             reasoning: self.reasoning,
             headers: self.options.headers.clone(),
@@ -141,11 +175,16 @@ pub(crate) fn perform(
         Box::pin(async_stream::stream! {
             let mut explicit=inputs.options.clone();
             explicit.signal=Some(signal.clone());
-            let answer=crate::context::prepare(&snapshot,&request,inputs.borrowed(signal),
+            let preparation = inputs.borrowed(signal.clone());
+            let enabled = preparation.settings.is_some_and(|s| s.enabled);
+            let mut answer=crate::context::prepare(&snapshot,&request,preparation,
                 |context,generated| async {
                     let options=merged(explicit.clone(),generated);
                     Ok(inputs.model.summary_stream(context,options).into_message().await)
                 },||clock()).await;
+            if enabled && !signal.aborted() {
+                inputs.guard.observe(&mut answer);
+            }
             yield Frame::complete(Completion::Context(answer.map_err(|reason|PreparationFailure {
                 reason,continue_on_failure:!request.overflow,
             })));

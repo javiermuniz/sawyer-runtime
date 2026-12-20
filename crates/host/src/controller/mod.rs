@@ -10,7 +10,7 @@ pub use authorization::{
     Request as AuthorizationRequest,
 };
 pub use catalog::CatalogError;
-pub use context_operation::InputsError as ContextConfigurationError;
+pub use context_operation::{AutoCompactionGuard, InputsError as ContextConfigurationError};
 pub use lists::{tool_list_label, ToolList, ToolListError, ToolLists, Withheld, MAX_LABEL_BYTES};
 pub use model::{FailureKind, InputsError as ModelConfigurationError, TruncatedCalls};
 pub use pump::Prompts as SummaryPrompts;

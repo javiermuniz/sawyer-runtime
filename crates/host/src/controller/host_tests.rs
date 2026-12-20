@@ -204,6 +204,7 @@ fn make_host_with_classifier(
         context_operation::Inputs::new(
             model.clone(),
             None,
+            Arc::default(),
             StreamOptions::default(),
             None,
             prompts,
@@ -672,6 +673,7 @@ fn full_host_context_uses_kernel_rule_j179_decided_compaction() {
                 reserve_tokens: 100,
                 keep_recent_tokens: 1,
             }),
+            Arc::default(),
             StreamOptions {
                 api_key: Some("summary fixture key".into()),
                 session_id: Some("summary session".into()),

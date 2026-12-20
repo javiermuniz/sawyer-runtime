@@ -84,6 +84,14 @@ pub struct Controller {
 }
 impl Controller {
     pub fn new(configuration: Configuration) -> Result<Self, ConfigurationError> {
+        Self::with_compaction_guard(configuration, Arc::default())
+    }
+
+    /// Use the guard from this session instead of starting a new failure count.
+    pub fn with_compaction_guard(
+        configuration: Configuration,
+        guard: Arc<context_operation::AutoCompactionGuard>,
+    ) -> Result<Self, ConfigurationError> {
         let Configuration {
             model,
             tools,
@@ -119,6 +127,7 @@ impl Controller {
         let context = Arc::new(context_operation::Inputs::new(
             model.clone(),
             context.settings,
+            guard,
             context.options,
             context.reasoning,
             prompts.clone(),
