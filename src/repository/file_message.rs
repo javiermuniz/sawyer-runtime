@@ -325,6 +325,28 @@ mod tests {
     }
 
     #[test]
+    fn invalid_later_payload_cannot_be_hidden_by_a_join() {
+        let mut expected = message(Content::Text("x".repeat(THRESHOLD)));
+        expected.content.push(Content::Text("y".repeat(MIN_STRING)));
+        let bytes = serde_json::to_vec(&expected).unwrap();
+        let second = skeleton(&bytes).unwrap().1[1].end - 2;
+        for invalid in [br"\uD800".as_slice(), br"\q", &[0xff], &[1]] {
+            let mut raw = bytes.clone();
+            raw[second + 1 - invalid.len()..=second].copy_from_slice(invalid);
+            assert!(serde_json::from_slice::<Message>(&raw).is_err());
+            let before = raw.clone();
+            match project_large_message(&mut raw, |m, _, _| {
+                m.content.truncate(1);
+                Some(b'\n')
+            }) {
+                Err(_) => (),
+                Ok(None) => assert!(raw == before),
+                Ok(Some(_)) => panic!("joined invalid string {invalid:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn leaves_unrelated_strings_and_noncanonical_rows_intact() {
         let mut metadata = message(Content::Text(String::new()));
         metadata
