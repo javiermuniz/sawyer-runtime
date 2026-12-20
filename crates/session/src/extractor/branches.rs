@@ -268,14 +268,15 @@ impl<'de> Visitor<'de> for Messages<'_, '_> {
                     .ok_or_else(|| S::Error::custom("missing archive separator"))?;
                 raw.drain(..=comma);
             }
-            let message =
-                match file_codec::take_large_message(&mut raw).map_err(S::Error::custom)? {
-                    Some((None, message)) => message,
-                    Some((Some(_), _)) => return Err(S::Error::custom("indexed archive message")),
-                    None => serde_json::from_slice::<Stored>(&raw)
-                        .map_err(S::Error::custom)?
-                        .into_message(),
-                };
+            let message = match file_codec::project_large_message(&mut raw, join_result)
+                .map_err(S::Error::custom)?
+            {
+                Some((None, message)) => message,
+                Some((Some(_), _)) => return Err(S::Error::custom("indexed archive message")),
+                None => serde_json::from_slice::<Stored>(&raw)
+                    .map_err(S::Error::custom)?
+                    .into_message(),
+            };
             if self.summary || count >= self.output.seed_len {
                 self.output
                     .stored(message, self.summary)

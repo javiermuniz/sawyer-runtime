@@ -808,16 +808,32 @@ fn user_text_observation_is_not_message_validation() {
 fn validate_large_result_preserves_typed_checks() {
     let mut value = json!({
         "toolCallId": "call", "toolName": "lookup", "timestamp": 1, "isError": false,
-        "content":[{"type":"text", "text":"x".repeat(256 * 1024), "textSignature":"signature"}],
+        "content":[
+            {"type":"text", "text":"x".repeat(256 * 1024), "textSignature":"signature"},
+            {"type":"image", "data":"z".repeat(128 * 1024), "mimeType":"image/png"},
+            {"type":"text", "text":"y".repeat(256 * 1024)}
+        ],
         "details": {"nested": [true, null]}
     });
     let result = validate_result(&value).unwrap();
     assert_eq!(result.tool_call_id, "call");
-    assert!(matches!(&result.content[..], [InputContent::Text(t)] if t.text.is_empty()));
+    assert!(matches!(&result.content[..],
+        [InputContent::Text(a), InputContent::Image(image), InputContent::Text(b)]
+        if a.text.is_empty() && b.text.is_empty() && image.data.is_empty()));
+    assert_eq!(
+        value["content"][2]["text"].as_str().unwrap().len(),
+        256 * 1024
+    );
     for (path, invalid) in [
         ("/content/0/textSignature", json!(42)),
         ("/content/0/text", Value::Null),
         ("/content/0/type", json!("missing")),
+        ("/content/1/data", json!({})),
+        ("/content/1/mimeType", Value::Null),
+        ("/content/2", json!(false)),
+        ("/content/2/text", json!([])),
+        ("/content/2/type", json!("image")),
+        ("/content", json!("invalid")),
         ("/toolName", json!({})),
         ("/isError", json!(1)),
         ("/timestamp", json!(true)),

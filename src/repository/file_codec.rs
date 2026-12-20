@@ -16,7 +16,7 @@ const SUFFIX: usize = 32 + footer::SIZE;
 
 #[path = "file_message.rs"]
 mod message;
-pub use message::take_large_message;
+pub use message::{project_large_message, take_large_message};
 
 #[path = "file_lines.rs"]
 mod lines;
@@ -95,6 +95,16 @@ pub trait RecordVisitor {
     /// Opt in to receiving large message rows as owned values instead of JSON.
     fn wants_owned_messages(&self) -> bool {
         false
+    }
+    /// Optionally combine large payloads for this projection only.
+    /// See [`project_large_message`] for the callback contract.
+    fn join_large_payloads(
+        &self,
+        _message: &mut crate::protocol::Message,
+        _marker: &str,
+        _count: usize,
+    ) -> Option<u8> {
+        None
     }
     fn on_large_message(
         &mut self,

@@ -140,6 +140,89 @@ fn reads_through_writer_lease_including_pre_cut_rows_and_kept_summaries() {
 }
 
 #[test]
+fn tool_results_join_text_around_images_and_empty_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.session");
+    let mut cp = initial();
+    let text = |s: &str| {
+        InputContent::Text(TextContent {
+            text: s.into(),
+            text_signature: Some("signature".into()),
+        })
+    };
+    let image_block = InputContent::Image(ImageContent {
+        data: "private".repeat(32 * 1024),
+        mime_type: "image/png".into(),
+    });
+    let first = "é\n".repeat(64 * 1024);
+    let last = "🦀".repeat(48 * 1024);
+    for (i, content) in [
+        vec![
+            text(""),
+            text(&first),
+            image_block.clone(),
+            text(""),
+            text(&last),
+            text(""),
+        ],
+        vec![image_block, text(""), text("")],
+        vec![text(&first), text(&last), text(&first)],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cp.messages.push(
+            codec::encode(
+                Id(format!("result{i}")),
+                &Message::ToolResult(ToolResultMessage {
+                    tool_call_id: format!("call{i}"),
+                    tool_name: "lookup".into(),
+                    timestamp: 19,
+                    content,
+                    details: Some(json!({"omitted": true})),
+                    is_error: true,
+                }),
+            )
+            .unwrap(),
+        );
+    }
+    fs::write(
+        &path,
+        file_codec::snapshot(&image(&cp, 4), &profile()).unwrap(),
+    )
+    .unwrap();
+    let (_, events) = collect(&path, None);
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[2].text, format!("{first}\n{last}\n{first}"));
+    assert_eq!(events[0].text, format!("{first}\n\n{last}\n"));
+    assert!(events[1].text.is_empty());
+    for (seq, event) in events.iter().enumerate() {
+        assert_eq!(
+            (event.seq, event.block, event.kind),
+            (seq, 0, Kind::ToolResult)
+        );
+        assert_eq!(event.tool_name.as_deref(), Some("lookup"));
+        assert_eq!(event.call_id, Some(format!("call{seq}")));
+        assert_eq!(event.metadata, Some(json!({"is_error":true})));
+        assert_eq!(event.timestamp, Some(19));
+    }
+
+    // Validate even the blocks whose boundaries disappear in the event.
+    let sawyer_runtime::protocol::Content::ToolResult { value, .. } =
+        &mut cp.messages[2].content[0]
+    else {
+        panic!()
+    };
+    value["content"][2]["textSignature"] = json!(false);
+    fs::write(
+        &path,
+        file_codec::snapshot(&image(&cp, 4), &profile()).unwrap(),
+    )
+    .unwrap();
+    assert!(read(&path, "source", None, |_| Ok(())).is_err());
+}
+
+#[test]
 fn resumes_only_complete_frames_and_expands_tools() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.session");

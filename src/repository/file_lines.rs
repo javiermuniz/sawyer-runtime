@@ -127,6 +127,16 @@ impl<R: Read> PayloadLines<R> {
         edges(self.buffer.first().copied(), self.buffer.last().copied())?;
         Ok(&self.buffer)
     }
+    pub(super) fn message_row_with(
+        &mut self,
+        join: impl FnOnce(&mut crate::protocol::Message, &str, usize) -> Option<u8>,
+    ) -> Result<MessageRow<'_>, CodecError> {
+        self.document()?;
+        match super::project_large_message(&mut self.buffer, join)? {
+            Some((index, message)) => Ok(MessageRow::Owned(index, message)),
+            None => Ok(MessageRow::Raw(&self.buffer)),
+        }
+    }
     /// Consume an observation-only row without copying it. Boundary whitespace
     /// and CR are checked; JSON syntax and the row's semantic type are not.
     /// The framing reader below this one still hashes every consumed byte.
@@ -169,11 +179,7 @@ impl<R: Read> LineSource for PayloadLines<R> {
         self.read_line(limit_with_lf)
     }
     fn message_row(&mut self) -> Result<MessageRow<'_>, CodecError> {
-        self.document()?;
-        match super::take_large_message(&mut self.buffer)? {
-            Some((index, message)) => Ok(MessageRow::Owned(index, message)),
-            None => Ok(MessageRow::Raw(&self.buffer)),
-        }
+        self.message_row_with(|_, _, _| None)
     }
     fn consumed(&self) -> usize {
         self.input.get_ref().consumed - self.input.buffer().len()

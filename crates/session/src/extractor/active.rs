@@ -116,6 +116,15 @@ impl RecordVisitor for Rows<'_, '_> {
         true
     }
 
+    fn join_large_payloads(
+        &self,
+        message: &mut rt::Message,
+        marker: &str,
+        count: usize,
+    ) -> Option<u8> {
+        join_result(message, marker, count)
+    }
+
     fn on_large_message(
         &mut self,
         slot: Slot,
