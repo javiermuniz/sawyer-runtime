@@ -43,7 +43,7 @@ pub async fn compact<F, Fut, Clock>(
     now_ms: Clock,
 ) -> Result<Option<(Vec<Message>, CompactionInfo)>, String>
 where
-    F: FnOnce(Context, SimpleStreamOptions) -> Fut,
+    F: FnMut(Context, SimpleStreamOptions) -> Fut,
     Fut: std::future::Future<Output = Result<AssistantMessage, String>>,
     Clock: FnOnce() -> i64,
 {

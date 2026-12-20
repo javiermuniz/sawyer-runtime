@@ -36,7 +36,7 @@ pub async fn prepare<F, Fut, Clock>(
     now_ms: Clock,
 ) -> Result<ContextAnswer, String>
 where
-    F: FnOnce(Context, SimpleStreamOptions) -> Fut,
+    F: FnMut(Context, SimpleStreamOptions) -> Fut,
     Fut: std::future::Future<Output = Result<AssistantMessage, String>>,
     Clock: FnOnce() -> i64,
 {

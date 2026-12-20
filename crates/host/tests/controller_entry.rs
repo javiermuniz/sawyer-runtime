@@ -168,6 +168,7 @@ fn configuration(
                 system: Arc::from("summary system"),
                 summarize: Arc::from("summarize"),
                 update: Arc::from("update"),
+                retry: Arc::from("shorter"),
                 omitted: Arc::from("omitted"),
                 summary_prefix: Arc::from("<summary>"),
                 summary_suffix: Arc::from("</summary>"),
