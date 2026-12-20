@@ -608,7 +608,9 @@ fn visit_projected_sections<R: Read, V: RecordVisitor>(
                 && !tools.has_table()
                 && !compact
             {
-                match lines.message_row()? {
+                match lines.message_row_with(|m, marker, count| {
+                    visitor.join_large_payloads(m, marker, count)
+                })? {
                     MessageRow::Owned(index, message) => {
                         visitor.on_large_message(slot, index, message)?;
                         continue;

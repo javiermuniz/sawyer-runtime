@@ -140,6 +140,173 @@ fn reads_through_writer_lease_including_pre_cut_rows_and_kept_summaries() {
 }
 
 #[test]
+fn large_blocks_preserve_active_and_archived_event_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.session");
+    let mut cp = initial();
+    let plain = "a".repeat(160 * 1024);
+    let escaped = "🦀\"\\\n".repeat(24 * 1024);
+    let text = |s: &str| {
+        InputContent::Text(TextContent {
+            text: s.into(),
+            text_signature: None,
+        })
+    };
+    for i in 0..2 {
+        let (first, last) = if i == 0 {
+            (&plain, &escaped)
+        } else {
+            (&escaped, &plain)
+        };
+        let user = Message::User(UserMessage {
+            content: UserContent::Blocks(vec![
+                text(first),
+                InputContent::Image(ImageContent {
+                    data: "private".into(),
+                    mime_type: "image/png".into(),
+                }),
+                text(last),
+            ]),
+            timestamp: 17,
+        });
+        let result = Message::ToolResult(ToolResultMessage {
+            tool_call_id: format!("call{i}"),
+            tool_name: "lookup".into(),
+            timestamp: 18,
+            content: vec![text(first), text(last)],
+            details: None,
+            is_error: false,
+        });
+        cp.messages
+            .push(codec::encode(Id(format!("user{i}")), &user).unwrap());
+        cp.messages
+            .push(codec::encode(Id(format!("result{i}")), &result).unwrap());
+        if i == 0 {
+            cp.edit(archive::prepare(&cp, "test").unwrap(), Durability::Volatile)
+                .unwrap();
+        }
+    }
+    let bytes = file_codec::snapshot(&image(&cp, 4), &profile()).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let (scan, events) = collect(&path, None);
+    assert_eq!(scan.watermark.valid_bytes, bytes.len());
+    assert_eq!(events.len(), 6);
+    for (i, branch) in events.chunks_exact(3).enumerate() {
+        let (first, last, id) = if i == 0 {
+            (
+                &plain,
+                &escaped,
+                BranchIdentity::Archive(archive::namespace(&cp.lane, 0)),
+            )
+        } else {
+            (&escaped, &plain, BranchIdentity::Active)
+        };
+        assert!(branch.iter().all(|event| event.branch_id == id));
+        for (event, block, expected) in [(&branch[0], 0, first), (&branch[1], 2, last)] {
+            assert_eq!(
+                (event.kind, event.seq, event.block),
+                (Kind::UserText, 0, block)
+            );
+            assert!(event.text == *expected);
+        }
+        let result = &branch[2];
+        assert_eq!(
+            (result.kind, result.seq, result.block),
+            (Kind::ToolResult, 1, 0)
+        );
+        assert_eq!(result.call_id, Some(format!("call{i}")));
+        assert!(result.text == format!("{first}\n{last}"));
+    }
+    let (resume, extra) = collect(&path, Some(scan.watermark));
+    assert_eq!(resume.mode, Mode::Unchanged);
+    assert!(extra.is_empty());
+    assert!(fs::read(&path).unwrap() == bytes);
+}
+
+#[test]
+fn tool_results_join_text_around_images_and_empty_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.session");
+    let mut cp = initial();
+    let text = |s: &str| {
+        InputContent::Text(TextContent {
+            text: s.into(),
+            text_signature: Some("signature".into()),
+        })
+    };
+    let image_block = InputContent::Image(ImageContent {
+        data: "private".repeat(32 * 1024),
+        mime_type: "image/png".into(),
+    });
+    let first = "é\n".repeat(64 * 1024);
+    let last = "🦀".repeat(48 * 1024);
+    for (i, content) in [
+        vec![
+            text(""),
+            text(&first),
+            image_block.clone(),
+            text(""),
+            text(&last),
+            text(""),
+        ],
+        vec![image_block, text(""), text("")],
+        vec![text(&first), text(&last), text(&first)],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cp.messages.push(
+            codec::encode(
+                Id(format!("result{i}")),
+                &Message::ToolResult(ToolResultMessage {
+                    tool_call_id: format!("call{i}"),
+                    tool_name: "lookup".into(),
+                    timestamp: 19,
+                    content,
+                    details: Some(json!({"omitted": true})),
+                    is_error: true,
+                }),
+            )
+            .unwrap(),
+        );
+    }
+    fs::write(
+        &path,
+        file_codec::snapshot(&image(&cp, 4), &profile()).unwrap(),
+    )
+    .unwrap();
+    let (_, events) = collect(&path, None);
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[2].text, format!("{first}\n{last}\n{first}"));
+    assert_eq!(events[0].text, format!("{first}\n\n{last}\n"));
+    assert!(events[1].text.is_empty());
+    for (seq, event) in events.iter().enumerate() {
+        assert_eq!(
+            (event.seq, event.block, event.kind),
+            (seq, 0, Kind::ToolResult)
+        );
+        assert_eq!(event.tool_name.as_deref(), Some("lookup"));
+        assert_eq!(event.call_id, Some(format!("call{seq}")));
+        assert_eq!(event.metadata, Some(json!({"is_error":true})));
+        assert_eq!(event.timestamp, Some(19));
+    }
+
+    // Validate even the blocks whose boundaries disappear in the event.
+    let sawyer_runtime::protocol::Content::ToolResult { value, .. } =
+        &mut cp.messages[2].content[0]
+    else {
+        panic!()
+    };
+    value["content"][2]["textSignature"] = json!(false);
+    fs::write(
+        &path,
+        file_codec::snapshot(&image(&cp, 4), &profile()).unwrap(),
+    )
+    .unwrap();
+    assert!(read(&path, "source", None, |_| Ok(())).is_err());
+}
+
+#[test]
 fn resumes_only_complete_frames_and_expands_tools() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source.session");

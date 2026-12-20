@@ -17,7 +17,27 @@ use sawyer_runtime_session::{
     runtime_profile::SawyerProfile,
 };
 
-pub fn image(service: &SessionService, profile: &SawyerProfile, n: usize, kind: &str) -> Envelope {
+pub const BYTES: usize = 10 * 1024 * 1024;
+
+// Distinct blocks detect reordered payloads without allocating a reference
+// copy in the worker being measured.
+pub fn unit(kind: &str, block: usize) -> [u8; 16] {
+    let mut bytes = [b'x' - block as u8; 16];
+    match kind {
+        "plain" => (),
+        "escaped" | "result" => bytes[15] = b'\n',
+        _ => panic!("unknown fixture {kind}"),
+    }
+    bytes
+}
+
+pub fn image(
+    service: &SessionService,
+    profile: &SawyerProfile,
+    n: usize,
+    kind: &str,
+    blocks: usize,
+) -> Envelope {
     let mut cp = service
         .initial_checkpoint(
             "id-00000",
@@ -36,26 +56,34 @@ pub fn image(service: &SessionService, profile: &SawyerProfile, n: usize, kind: 
         )
         .unwrap();
     for index in 0..=n {
-        let text = match kind {
-            "plain" => "x".repeat(10 * 1024 * 1024),
-            "escaped" | "result" => "xxxxxxxxxxxxxxx\n".repeat(10 * 1024 * 1024 / 16),
-            _ => panic!("unknown fixture {kind}"),
+        let text =
+            |block| String::from_utf8(unit(kind, block).repeat(BYTES / blocks / 16)).unwrap();
+        let parts = || {
+            (0..blocks)
+                .map(|block| {
+                    InputContent::Text(TextContent {
+                        text: text(block),
+                        text_signature: None,
+                    })
+                })
+                .collect()
         };
         let message = if kind == "result" {
             Message::ToolResult(ToolResultMessage {
                 tool_call_id: format!("call{index}"),
                 tool_name: "lookup".into(),
-                content: vec![InputContent::Text(TextContent {
-                    text,
-                    text_signature: None,
-                })],
+                content: parts(),
                 details: None,
                 is_error: false,
                 timestamp: 0,
             })
         } else {
             Message::User(UserMessage {
-                content: UserContent::Text(text),
+                content: if blocks == 1 {
+                    UserContent::Text(text(0))
+                } else {
+                    UserContent::Blocks(parts())
+                },
                 timestamp: 0,
             })
         };

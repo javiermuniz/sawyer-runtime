@@ -10,9 +10,16 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     let args: Vec<_> = env::args().collect();
-    let [_, phase, root, archives, kind] = args.as_slice() else {
-        panic!("expected PHASE ROOT ARCHIVES KIND")
+    let [_, phase, root, archives, kind, rest @ ..] = args.as_slice() else {
+        panic!("expected PHASE ROOT ARCHIVES KIND [BLOCKS]")
     };
+    let blocks = match rest {
+        [] => 1,
+        [count] => count.parse::<usize>().unwrap(),
+        _ => panic!("unexpected arguments"),
+    };
+    assert!(matches!(blocks, 1 | 2 | 10));
+    let archives = archives.parse::<usize>().unwrap();
     let root = PathBuf::from(root);
     let service = SessionService::new(
         root.clone(),
@@ -26,33 +33,40 @@ fn main() {
     match phase.as_str() {
         "prepare" => {
             fs::create_dir_all(&dir).unwrap();
-            let image = u4::image(&service, &profile, archives.parse().unwrap(), kind);
+            let image = u4::image(&service, &profile, archives, kind, blocks);
             fs::write(source, image.encode(&profile).unwrap()).unwrap();
         }
         "extract" => {
             use sawyer_runtime_session::extractor::{read, Kind};
+            let per_block = u4::BYTES / blocks;
+            let check = |bytes: &[u8], block| {
+                assert_eq!(bytes.len(), per_block);
+                let unit = u4::unit(kind, block);
+                assert!(bytes.chunks(16).all(|chunk| chunk == unit));
+            };
             let mut count = 0;
             let scan = read(&source, "id-00000", None, |event| {
-                assert_eq!(
-                    event.kind,
-                    if kind == "result" {
-                        Kind::ToolResult
-                    } else {
-                        Kind::UserText
+                if kind == "result" {
+                    assert_eq!(event.kind, Kind::ToolResult);
+                    assert_eq!(event.call_id, Some(format!("call{count}")));
+                    assert_eq!(event.text.len(), u4::BYTES + blocks - 1);
+                    for (i, chunk) in event.text.as_bytes().chunks(per_block + 1).enumerate() {
+                        check(&chunk[..per_block], i);
+                        if i + 1 < blocks {
+                            assert_eq!(chunk[per_block], b'\n');
+                        }
                     }
-                );
-                assert_eq!(event.text.len(), 10 * 1024 * 1024);
-                let unit = if kind == "plain" {
-                    b"xxxxxxxxxxxxxxxx"
                 } else {
-                    b"xxxxxxxxxxxxxxx\n"
-                };
-                assert!(event.text.as_bytes().chunks(16).all(|chunk| chunk == unit));
+                    assert_eq!(event.kind, Kind::UserText);
+                    assert_eq!(event.block, count % blocks);
+                    check(event.text.as_bytes(), event.block);
+                }
                 count += 1;
                 Ok(())
             })
             .unwrap();
-            assert_eq!(count, archives.parse::<usize>().unwrap() + 1);
+            let events = if kind == "result" { 1 } else { blocks };
+            assert_eq!(count, (archives + 1) * events);
             assert!(!scan.torn_tail);
             assert_eq!(
                 scan.watermark.valid_bytes as u64,

@@ -27,6 +27,8 @@ The lane model's random steps and its Rust replay include supervised child deliv
 
 The host can share an automatic compaction guard between runs of one open session. Three consecutive failed preparations disable automatic compaction until reopen. An automatic summary resets the count before the cutoff. Unchanged answers do not reset it. The guard uses the existing disabled policy: unchanged context normally, or a fatal preparation failure on overflow. The kernel stores no guard state.
 
+[Large message rows](message-rows.md) specifies how owning readers and the history extractor preserve message contents when reusing row buffers.
+
 [Tool bodies in session transactions](tool-frame-bodies.md) describes the compact wire form, its replay rules, and the allocation test for the store.
 
 All protocol definitions are local. `kernel/store_fixed.qnt` instantiates

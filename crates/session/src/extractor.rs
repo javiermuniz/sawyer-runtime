@@ -168,9 +168,33 @@ struct Output<'a> {
     emit: &'a mut dyn FnMut(Event) -> Result<(), ProjectionError>,
 }
 
-// Projection validates the envelope and pairing. For a single text block,
-// move the payload straight into the event, leaving a valid empty string
-// for projection instead of cloning the text into a second message.
+// Extraction emits one text event per result. When every payload is a
+// separate nonempty text block, join them while decoding the row. Validate
+// all original blocks before discarding their boundaries. Mixed and small
+// blocks use the ordinary projection below.
+fn join_result(message: &mut rt::Message, marker: &str, count: usize) -> Option<u8> {
+    if message.role != Role::Tool {
+        return None;
+    }
+    runtime_adapter::decode(message).ok()?;
+    let [rt::Content::ToolResult { value, .. }] = message.content.as_mut_slice() else {
+        return None;
+    };
+    let parts = value.get_mut("content")?.as_array_mut()?;
+    if parts.len() != count
+        || !parts.iter().all(|part| {
+            part.get("type").and_then(Value::as_str) == Some("text")
+                && part.get("text").and_then(Value::as_str) == Some(marker)
+        })
+    {
+        return None;
+    }
+    parts.truncate(1);
+    Some(b'\n')
+}
+
+// Project the envelope and pairing with empty strings in place of the
+// payloads. Preserve malformed fields for the normal decoder to reject.
 fn take_result_text(message: &mut rt::Message) -> Option<String> {
     let [rt::Content::ToolResult { value, .. }] = message.content.as_mut_slice() else {
         return None;
@@ -178,16 +202,40 @@ fn take_result_text(message: &mut rt::Message) -> Option<String> {
     if let Value::String(text) = value {
         return Some(std::mem::take(text));
     }
-    let [block] = value.get_mut("content")?.as_array_mut()?.as_mut_slice() else {
-        return None;
-    };
-    if block.get("type")?.as_str()? != "text" {
-        return None;
+    let parts = value.get_mut("content")?.as_array_mut()?;
+    // Compute the final size before changing any field. Non-object
+    // encodings fall back to projection of the original message.
+    let bytes = parts
+        .iter()
+        .try_fold(0usize, |len, part| match part.get("type")?.as_str()? {
+            "text" => Some(len + usize::from(len != 0) + part.get("text")?.as_str()?.len()),
+            "image" => Some(len),
+            _ => None,
+        })?;
+    let mut texts = parts.iter_mut().filter_map(|part| {
+        let image = part.get("type")?.as_str()? == "image";
+        if let Some(Value::String(signature)) = part.get_mut("textSignature") {
+            *signature = String::new();
+        }
+        let Value::String(payload) = part.get_mut(if image { "data" } else { "text" })? else {
+            return None;
+        };
+        let payload = std::mem::take(payload);
+        (!image).then_some(payload)
+    });
+    // Images and leading empty blocks contribute no separators. Once text
+    // begins, even an empty block contributes a newline.
+    let mut joined = texts.find(|text| !text.is_empty()).unwrap_or_default();
+    joined.reserve_exact(bytes - joined.len());
+    for text in texts {
+        joined.push('\n');
+        joined.push_str(&text);
     }
-    let Value::String(text) = block.get_mut("text")? else {
-        return None;
-    };
-    Some(std::mem::take(text))
+    // Details are opaque and omitted from events.
+    if let Some(details) = value.get_mut("details") {
+        *details = Value::Null;
+    }
+    Some(joined)
 }
 
 impl Output<'_> {

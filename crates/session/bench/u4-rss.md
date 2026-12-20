@@ -6,9 +6,9 @@ Run this command from the worktree root on Linux with Bash, GNU coreutils, and G
 bash crates/session/bench/u4-rss.sh
 ```
 
-The script builds `examples/u4_rss.rs` in release mode with the workspace lockfile. Each run has a new directory under `target/u4-rss.*`. It retains `results.csv`, source digests, and both session images for each size. Allow about 700 MB of disk space per run, apart from the build.
+The script builds `examples/u4_rss.rs` in release mode with the workspace lockfile. Each run has a new directory under `target/u4-rss.*`. It retains `results.csv`, source digests, and both session images for each fixture. Allow about 1 GB of disk space per run, apart from the build.
 
-Each fixture in `tests/support/u4.rs` has one active 10 MiB message. Plain user text has 0, 5, or 20 archived messages of the same size. Escaped user text and a typed tool result each have one archived message and a newline every 16 bytes. A separate process creates the session before measurement.
+Each fixture in `tests/support/u4.rs` has one active 10 MiB message. Plain user text has 0, 5, or 20 archived messages of the same size. Escaped user text and a typed tool result each have one archived message and a newline every 16 bytes. The multi-block fixtures split 10 MiB equally across 2 or 10 blocks, with one archive for each of the three message types. Each block uses a distinct byte pattern to detect changes in order. A separate process creates the session before measurement.
 
 GNU time measures three fresh worker processes against the same file.
 
@@ -20,7 +20,26 @@ GNU time measures three fresh worker processes against the same file.
 
 ## Message buffer reuse
 
-The script fails at **25,000,000 bytes** for any measured operation. A canonical message or indexed replacement of at least 256 KiB can reuse its row allocation when one string in a single content block accounts for all but 64 KiB of the row. Escaped text is decoded in bounded pieces. Other shapes use the regular decoder.
+The script fails if any of the 33 measured operations reaches **25,000,000 bytes**. A canonical message or indexed replacement of at least 256 KiB can reuse its row allocation when replacing large payload strings (at least 32 KiB encoded) with placeholders leaves at most 64 KiB of JSON. Unsupported locations, placeholder collisions and noncanonical structure fall back to the regular decoder.
+
+Open and fork preserve block boundaries. The decoder splits strings off the end of the row, copying the smaller side of each split and decoding escapes in bounded pieces. Extraction can join a tool result directly in the row buffer when every block contains large text and all large strings belong to those text fields. It validates the original blocks before combining them and inserts a newline between blocks. User text still produces one event per block.
+
+## Multi-block measurements
+
+The same release benchmark ran on Linux arm64 with Rust 1.96.1 against `7b68b8f` and the multi-block decoder. Each fixture below has one archived message and one active message. The source files for all 11 fixtures matched byte for byte across revisions. Each cell shows one observation per revision, with memory in decimal MB.
+
+| Fixture | Blocks | Open peak (MB) | Fork peak (MB) | Extract peak (MB) | Extract time (s) |
+|---|---:|---:|---:|---:|---:|
+| Plain user | 2 | 25.2 → 20.1 | 24.9 → 19.8 | 25.1 → 20.0 | 0.30 → 0.29 |
+| Plain user | 10 | 25.3 → 16.0 | 24.9 → 16.0 | 25.1 → 15.9 | 0.30 → 0.29 |
+| Escaped user | 2 | 31.1 → 21.1 | 30.8 → 20.8 | 31.1 → 22.0 | 0.37 → 0.38 |
+| Escaped user | 10 | 27.0 → 16.7 | 26.7 → 16.3 | 27.0 → 17.4 | 0.36 → 0.38 |
+| Typed tool result | 2 | 31.1 → 21.1 | 30.8 → 20.8 | 52.2 → 15.9 | 0.39 → 0.37 |
+| Typed tool result | 10 | 27.0 → 16.7 | 26.7 → 16.3 | 48.0 → 15.9 | 0.38 → 0.41 |
+
+Across all 33 measurements, 16 reached the budget before the change. All passed afterward. Two equal blocks require a larger temporary copy than ten equal blocks, so two-block escaped user extraction had the highest peak at 22.0 MB.
+
+## Single-block measurements
 
 The same release benchmark ran on Linux arm64 with Rust 1.96.1 at `2d0adab` and with buffer reuse. Each cell shows one before and after observation. Memory figures use decimal MB. All five source session files were byte-for-byte identical across revisions.
 

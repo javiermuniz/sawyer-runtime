@@ -582,43 +582,49 @@ fn validate_shallow_with(message: &rt::Message, invalid_view: bool) -> Result<()
     }
     Ok(())
 }
-// Keep the normal ToolResultMessage decoder responsible for validation.
-// A large text field can be represented by an empty string once we know
-// its type. Opaque details accept any value and do not affect pairing.
+// Keep the normal wire decoders responsible for validation. Decode the
+// envelope and each block separately so their maps can borrow the original
+// values. Opaque details accept any value and do not affect pairing.
 fn validate_result(value: &Value) -> Result<ToolResultMessage, serde_json::Error> {
+    use serde::de::value::MapDeserializer;
     let Some(fields) = value.as_object() else {
         return ToolResultMessage::deserialize(value);
     };
-    let content = fields.get("content").and_then(validation_content);
+    let parts = fields.get("content").and_then(Value::as_array);
+    let empty = Value::Array(Vec::new());
     let fields = fields.iter().map(|(k, v)| {
         let field = match k.as_str() {
-            "content" => content.as_ref().unwrap_or(v),
+            "content" if parts.is_some() => &empty,
             "details" => &Value::Null,
             _ => v,
         };
         (k.as_str(), field)
     });
-    ToolResultMessage::deserialize(serde::de::value::MapDeserializer::new(fields))
-}
-
-fn validation_content(content: &Value) -> Option<Value> {
-    let [part] = content.as_array()?.as_slice() else {
-        return None;
+    let mut result = ToolResultMessage::deserialize(MapDeserializer::new(fields))?;
+    let Some(parts) = parts else {
+        return Ok(result);
     };
-    let block = part.as_object()?;
-    if block.get("type")?.as_str()? != "text" || block.get("text")?.as_str()?.len() < 64 * 1024 {
-        return None;
-    }
-    let mut small = serde_json::Map::new();
-    for (key, value) in block {
-        let value = if key == "text" {
-            Value::String(String::new())
-        } else {
-            value.clone()
+    result.content.reserve_exact(parts.len());
+    let empty = Value::String(String::new());
+    for part in parts {
+        let Some(block) = part.as_object() else {
+            result.content.push(InputContent::deserialize(part)?);
+            continue;
         };
-        small.insert(key.clone(), value);
+        let fields = block.iter().map(|(k, v)| {
+            // Check the type before substituting each string. Preserve the
+            // tag and all malformed field values for the decoder.
+            let field = match k.as_str() {
+                "text" | "data" | "textSignature" if v.is_string() => &empty,
+                _ => v,
+            };
+            (k.as_str(), field)
+        });
+        result
+            .content
+            .push(InputContent::deserialize(MapDeserializer::new(fields))?);
     }
-    Some(Value::Array(vec![Value::Object(small)]))
+    Ok(result)
 }
 
 fn validate_blocks(
