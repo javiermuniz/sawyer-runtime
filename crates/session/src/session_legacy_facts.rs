@@ -66,6 +66,14 @@ impl LegacyFacts {
         reader: impl std::io::BufRead,
         identity: Option<&str>,
     ) -> Result<Self, ReadError> {
+        Self::decode_with_path(reader, identity).map(|(facts, _)| facts)
+    }
+
+    /// Also return the selected ancestry for indexing pre-compaction turns.
+    pub(crate) fn decode_with_path(
+        reader: impl std::io::BufRead,
+        identity: Option<&str>,
+    ) -> Result<(Self, Vec<usize>), ReadError> {
         let mut facts = Vec::new();
         let parsed = read_entries(reader, identity, |entry, positions| {
             facts.push(Fact::from_entry(&entry, positions));
@@ -120,15 +128,18 @@ impl LegacyFacts {
                 ordinal += 1;
             }
         }
-        Ok(Self {
-            complete: parsed.complete,
-            leaf,
-            count: LegacyCount {
-                rule: RULE,
-                value: count,
+        Ok((
+            Self {
+                complete: parsed.complete,
+                leaf,
+                count: LegacyCount {
+                    rule: RULE,
+                    value: count,
+                },
+                preview,
             },
-            preview,
-        })
+            path,
+        ))
     }
 }
 

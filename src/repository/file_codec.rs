@@ -71,6 +71,23 @@ pub struct DeltaMeta<'a> {
 /// Implementations must stage data without mutating the caller's live fold until
 /// the frame checksum succeeds.
 pub trait RecordVisitor {
+    /// For context updates, the final durable summary length if patched.
+    /// A context replacement clears the previous summary before any full rows.
+    fn on_durable_summary(
+        &mut self,
+        _replacement: bool,
+        _length: usize,
+    ) -> Result<(), ProjectionError> {
+        Ok(())
+    }
+    /// File projections may select text namespaces as checked, lazy ranges.
+    fn on_pinned_text(
+        &mut self,
+        _key: &str,
+        _text: crate::host_value::PinnedText,
+    ) -> Result<(), ProjectionError> {
+        Err("unexpected pinned namespace".into())
+    }
     fn section_action(
         &mut self,
         _slot: Slot,
@@ -142,6 +159,8 @@ pub trait Projection {
     fn apply_snapshot(&mut self, snapshot: Self::Snapshot) -> Result<(), ProjectionError>;
     fn begin_delta(&mut self, meta: &DeltaMeta<'_>) -> Result<Self::Delta, ProjectionError>;
     fn apply_delta(&mut self, delta: Self::Delta, revision: u64) -> Result<(), ProjectionError>;
+    /// Called after applying each authenticated record, including the snapshot.
+    fn on_position(&mut self, _position: Position) {}
     fn finish(self) -> Result<Self::Output, ProjectionError>;
 }
 
@@ -160,21 +179,62 @@ pub struct Projected<T> {
 pub fn project<P: Projection>(
     reader: impl Read,
     format: &Format,
-    mut projection: P,
+    projection: P,
 ) -> Result<Projected<P::Output>, CodecError> {
+    project_stream(reader, format, projection, None)
+}
+
+/// Like [`project`], starting at byte zero, with selected text namespaces
+/// delivered to [`RecordVisitor::on_pinned_text`] on the same open file.
+/// Selection takes precedence over the visitor's namespace action.
+pub fn project_file<P: Projection>(
+    mut file: &std::fs::File,
+    format: &Format,
+    projection: P,
+    select_text: impl Fn(&str) -> bool,
+) -> Result<Projected<P::Output>, CodecError> {
+    file.rewind()?;
+    let source = crate::host_value::PinnedText::source(file)?;
+    project_stream(
+        file,
+        format,
+        projection,
+        Some(wire::PinSource {
+            file: &|| Ok(source.clone()),
+            selects: &select_text,
+            payload_start: 0,
+        }),
+    )
+}
+
+fn project_stream<P: Projection>(
+    reader: impl Read,
+    format: &Format,
+    mut projection: P,
+    pin: Option<wire::PinSource<'_>>,
+) -> Result<Projected<P::Output>, CodecError> {
+    let at = |payload_start| {
+        pin.map(|source| wire::PinSource {
+            payload_start,
+            ..source
+        })
+    };
     let mut tools = P::EXPAND_TOOL_BODIES.then(Default::default);
-    let (mut stream, (version, snapshot)) = Stream::open(reader, format, |header, input| {
-        let mut lines = PayloadLines::new(input, 0);
-        wire::project_snapshot(header, &mut lines, &mut projection, &mut tools)
-    })?;
-    projection.apply_snapshot(snapshot)?;
-    loop {
-        match stream.next_record(|input| {
+    let (mut stream, (version, snapshot)) =
+        Stream::open_payload(reader, format, |header, start, input| {
             let mut lines = PayloadLines::new(input, 0);
-            wire::project_delta(version, &mut lines, &mut projection, &mut tools)
+            wire::project_snapshot(header, &mut lines, &mut projection, &mut tools, at(start))
+        })?;
+    projection.apply_snapshot(snapshot)?;
+    projection.on_position(stream.position());
+    loop {
+        match stream.next_payload(|start, input| {
+            let mut lines = PayloadLines::new(input, 0);
+            wire::project_delta(version, &mut lines, &mut projection, &mut tools, at(start))
         })? {
             StreamRecord::Record { value, revision } => {
                 projection.apply_delta(value, revision)?;
+                projection.on_position(stream.position());
             }
             StreamRecord::End { torn } => {
                 let header = stream.header().clone();

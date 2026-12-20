@@ -331,6 +331,28 @@ impl PinSource<'_> {
             .ok_or(CodecError::Overflow("text chunk offset overflow"))
     }
 }
+fn pin_text(
+    lines: &mut dyn LineSource,
+    pin: PinSource<'_>,
+    bytes: usize,
+    chunks: usize,
+) -> Result<PinnedText, CodecError> {
+    let start = pin.offset(lines)?;
+    let mut hash = Sha256::new();
+    text_chunks(lines, bytes, chunks, |_, raw| {
+        hash.update(raw);
+        hash.update(b"\n");
+        Ok(())
+    })?;
+    Ok(PinnedText::new(
+        (pin.file)()?,
+        start..pin.offset(lines)?,
+        bytes,
+        chunks,
+        hash.finalize().into(),
+    ))
+}
+
 fn namespace_value(
     lines: &mut dyn LineSource,
     key: &str,
@@ -339,20 +361,7 @@ fn namespace_value(
 ) -> Result<NamespaceRecord, CodecError> {
     if let (ValueHead::Text { bytes, chunks }, Some(pin)) = (&head, pin) {
         if (pin.selects)(key) {
-            let start = pin.offset(lines)?;
-            let mut hash = Sha256::new();
-            text_chunks(lines, *bytes, *chunks, |_, raw| {
-                hash.update(raw);
-                hash.update(b"\n");
-                Ok(())
-            })?;
-            return Ok(NamespaceRecord::Pinned(PinnedText::new(
-                (pin.file)()?,
-                start..pin.offset(lines)?,
-                *bytes,
-                *chunks,
-                hash.finalize().into(),
-            )));
+            return pin_text(lines, pin, *bytes, *chunks).map(NamespaceRecord::Pinned);
         }
     }
     value(lines, head).map(|v| NamespaceRecord::Json(v.into()))
@@ -536,6 +545,7 @@ struct BareDelta {
     lane: String,
     scope: String,
     messages: Option<BareRecordPatch>,
+    context: Option<BareContextPatch>,
     tools: Option<BareRecordPatch>,
     rounds: Option<crate::delta::Changed<u64>>,
     host: Option<IgnoredAny>,
@@ -545,6 +555,17 @@ struct BareDelta {
 struct BareRecordPatch {
     length: usize,
     replacements: Vec<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+enum BareContextPatch {
+    Replace(IgnoredAny),
+    Update { durable: BareViewPatch },
+}
+
+#[derive(Deserialize)]
+struct BareViewPatch {
+    summary: Option<BareRecordPatch>,
 }
 
 fn value_kind(head: ValueHead) -> NamespaceValueKind {
@@ -605,6 +626,7 @@ fn visit_projected_namespaces<R: Read, V: RecordVisitor>(
     count: usize,
     replacing: bool,
     visitor: &mut V,
+    pin: Option<PinSource<'_>>,
 ) -> Result<(), CodecError> {
     let mut previous: Option<String> = None;
     for _ in 0..count {
@@ -618,6 +640,13 @@ fn visit_projected_namespaces<R: Read, V: RecordVisitor>(
             None => visitor.on_namespace_removed(&key)?,
             Some(head) => {
                 let kind = value_kind(head);
+                if let (NamespaceValueKind::Text { bytes, chunks }, Some(pin)) = (kind, pin) {
+                    if (pin.selects)(&key) {
+                        visitor.on_pinned_text(&key, pin_text(lines, pin, bytes, chunks)?)?;
+                        previous = Some(key);
+                        continue;
+                    }
+                }
                 match visitor.namespace_action(&key, kind)? {
                     VisitAction::Skip => {
                         match kind {
@@ -654,9 +683,10 @@ fn visit_projected_host<R: Read, V: RecordVisitor>(
     lines: &mut PayloadLines<R>,
     shape: HostShape,
     visitor: &mut V,
+    pin: Option<PinSource<'_>>,
 ) -> Result<(), CodecError> {
     match shape {
-        HostShape::Object(count) => visit_projected_namespaces(lines, count, true, visitor),
+        HostShape::Object(count) => visit_projected_namespaces(lines, count, true, visitor, pin),
         HostShape::Other => {
             let head: ValueHead = serde_json::from_slice(lines.document()?)?;
             let kind = value_kind(head);
@@ -719,6 +749,7 @@ pub(super) fn project_snapshot<R: Read, P: Projection>(
     lines: &mut PayloadLines<R>,
     projection: &mut P,
     cache: &mut bodies::Cache,
+    pin: Option<PinSource<'_>>,
 ) -> Result<(Option<u32>, P::Snapshot), CodecError> {
     let BareSnapshotHead {
         snapshot,
@@ -769,7 +800,7 @@ pub(super) fn project_snapshot<R: Read, P: Projection>(
     let tools = bodies::Projected::snapshot(cache, version, rounds);
     visit_projected_sections(lines, sections, &mut visitor, version, false, tools, false)?;
     if let Some(shape) = host {
-        visit_projected_host(lines, shape, &mut visitor)?;
+        visit_projected_host(lines, shape, &mut visitor, pin)?;
     }
     lines.finish()?;
     Ok((meta.live.map(|live| live.version), visitor))
@@ -780,6 +811,7 @@ pub(super) fn project_delta<R: Read, P: Projection>(
     lines: &mut PayloadLines<R>,
     projection: &mut P,
     cache: &mut bodies::Cache,
+    pin: Option<PinSource<'_>>,
 ) -> Result<P::Delta, CodecError> {
     let BareTransactionHead {
         changed_secs,
@@ -812,6 +844,15 @@ pub(super) fn project_delta<R: Read, P: Projection>(
         messages_length: checkpoint.messages.as_ref().map(|p| p.length),
     };
     let mut visitor = projection.begin_delta(&meta)?;
+    match checkpoint.context {
+        Some(BareContextPatch::Replace(_)) => visitor.on_durable_summary(true, 0)?,
+        Some(BareContextPatch::Update { durable }) => {
+            if let Some(summary) = durable.summary {
+                visitor.on_durable_summary(false, summary.length)?;
+            }
+        }
+        None => {}
+    }
     check_table(tool_bodies, checkpoint.version)?;
     let tools = bodies::Projected::delta(
         cache,
@@ -834,10 +875,10 @@ pub(super) fn project_delta<R: Read, P: Projection>(
         None => {}
         Some(HostChange::Replace(shape)) => {
             visitor.on_host_replace()?;
-            visit_projected_host(lines, shape, &mut visitor)?;
+            visit_projected_host(lines, shape, &mut visitor, pin)?;
         }
         Some(HostChange::Namespaces(count)) => {
-            visit_projected_namespaces(lines, count, false, &mut visitor)?;
+            visit_projected_namespaces(lines, count, false, &mut visitor, pin)?;
         }
     }
     lines.finish()?;

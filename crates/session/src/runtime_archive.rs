@@ -23,11 +23,11 @@ pub(crate) const PREFIX: &str = "sawyer.archive.v1:";
 /// `UnknownOperation::parent`. A reader of version 4 refuses unknown fields,
 /// so a branch with that field needs a version that such a reader refuses
 /// by its number.
-const VERSION: u32 = 5;
+pub(crate) const VERSION: u32 = 5;
 /// The oldest branch version that this code reads. A session that an older
 /// release sealed keeps its version 4 branches: a checkpoint migration cannot
 /// see inside a branch.
-const OLDEST_VERSION: u32 = 4;
+pub(crate) const OLDEST_VERSION: u32 = 4;
 /// The version of the branch index. Version 5 of a branch did not change it.
 const INDEX_VERSION: u32 = 4;
 

@@ -29,6 +29,23 @@ fn main() {
             let image = u4::image(&service, &profile, archives.parse().unwrap());
             fs::write(source, image.encode(&profile).unwrap()).unwrap();
         }
+        "extract" => {
+            use sawyer_runtime_session::extractor::{read, Kind};
+            let mut count = 0;
+            let scan = read(&source, "id-00000", None, |event| {
+                assert_eq!(event.kind, Kind::UserText);
+                assert_eq!(event.text.len(), 10 * 1024 * 1024);
+                count += 1;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(count, archives.parse::<usize>().unwrap() + 1);
+            assert!(!scan.torn_tail);
+            assert_eq!(
+                scan.watermark.valid_bytes as u64,
+                fs::metadata(source).unwrap().len()
+            );
+        }
         "open" => {
             let _repo = service.open_existing("id-00000", None).unwrap();
         }
