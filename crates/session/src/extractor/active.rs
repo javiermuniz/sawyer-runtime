@@ -67,6 +67,34 @@ impl Rows<'_, '_> {
     fn summary_due(&self) -> bool {
         self.next == self.summary_at && self.summary < self.summaries.len()
     }
+
+    fn visit(
+        &mut self,
+        slot: Slot,
+        decode: impl FnOnce() -> Result<(Option<usize>, rt::Message), ProjectionError>,
+    ) -> Result<(), ProjectionError> {
+        let summary = slot == Slot::ContextDurable;
+        if !summary && self.summary_due() {
+            return Ok(());
+        }
+        let (next, origins) = if summary {
+            (&mut self.summary, self.summaries)
+        } else {
+            (&mut self.next, self.messages)
+        };
+        let row = self.row;
+        self.row += 1;
+        if origins.get(*next) != Some(&self.revision) {
+            return Ok(());
+        }
+        let (index, message) = decode()?;
+        if index.unwrap_or(row) != *next {
+            return Ok(());
+        }
+        self.output.stored(message, summary)?;
+        *next += 1;
+        Ok(())
+    }
 }
 
 impl RecordVisitor for Rows<'_, '_> {
@@ -84,36 +112,29 @@ impl RecordVisitor for Rows<'_, '_> {
         })
     }
 
+    fn wants_owned_messages(&self) -> bool {
+        true
+    }
+
+    fn on_large_message(
+        &mut self,
+        slot: Slot,
+        index: Option<usize>,
+        message: rt::Message,
+    ) -> Result<(), ProjectionError> {
+        self.visit(slot, || Ok((index, message)))
+    }
+
     fn on_section_row(&mut self, slot: Slot, raw: &[u8]) -> Result<(), ProjectionError> {
-        let summary = slot == Slot::ContextDurable;
-        if !summary && self.summary_due() {
-            return Ok(());
-        }
-        let (next, origins) = if summary {
-            (&mut self.summary, self.summaries)
-        } else {
-            (&mut self.next, self.messages)
-        };
-        let row = self.row;
-        self.row += 1;
-        if origins.get(*next) != Some(&self.revision) {
-            return Ok(());
-        }
-        let message: Stored = if raw.starts_with(b"[") {
-            let (index, message): (usize, Stored) = serde_json::from_slice(raw)?;
-            if index != *next {
-                return Ok(());
+        self.visit(slot, || {
+            if raw.starts_with(b"[") {
+                let (index, message): (usize, Stored) = serde_json::from_slice(raw)?;
+                Ok((Some(index), message.into_message()))
+            } else {
+                let message: Stored = serde_json::from_slice(raw)?;
+                Ok((None, message.into_message()))
             }
-            message
-        } else {
-            if row != *next {
-                return Ok(());
-            }
-            serde_json::from_slice(raw)?
-        };
-        self.output.stored(message.into_message(), summary)?;
-        *next += 1;
-        Ok(())
+        })
     }
 }
 

@@ -1,5 +1,5 @@
 //! Schema 11 line payloads. Logical checkpoint/delta serde stays unchanged.
-use super::lines::{LineSource, SliceLines};
+use super::lines::{LineSource, MessageRow, SliceLines};
 use super::*;
 use crate::{
     delta::HostPatch,
@@ -601,7 +601,24 @@ fn visit_projected_sections<R: Read, V: RecordVisitor>(
                 lines.skip_document()?;
                 continue;
             }
-            let raw = tools.row(slot, row, lines.document()?, selected)?;
+            let raw = if selected
+                && visitor.wants_owned_messages()
+                && matches!(slot, Slot::Messages | Slot::ContextDurable)
+                && !inputs.needs(slot, row)
+                && !tools.has_table()
+                && !compact
+            {
+                match lines.message_row()? {
+                    MessageRow::Owned(index, message) => {
+                        visitor.on_large_message(slot, index, message)?;
+                        continue;
+                    }
+                    MessageRow::Raw(raw) => raw,
+                }
+            } else {
+                lines.document()?
+            };
+            let raw = tools.row(slot, row, raw, selected)?;
             let raw = inputs.expand(slot, row, &raw)?;
             if selected {
                 if compact

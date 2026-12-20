@@ -125,10 +125,7 @@ pub fn encode_user(id: rt::Id, message: &UserMessage) -> Result<rt::Message, ser
         id,
         role: rt::Role::User,
         content,
-        metadata: std::collections::BTreeMap::from([(
-            REPLAY.into(),
-            serde_json::to_value(residual)?,
-        )]),
+        metadata: rt::MessageMetadata::from([(REPLAY.into(), serde_json::to_value(residual)?)]),
     })
 }
 
@@ -240,7 +237,7 @@ pub fn encode(id: rt::Id, source: &Message) -> Result<rt::Message, serde_json::E
             )
         }
     };
-    let mut metadata = std::collections::BTreeMap::new();
+    let mut metadata = rt::MessageMetadata::new();
     if let Some(residual) = residual {
         metadata.insert(REPLAY.into(), serde_json::to_value(residual)?);
     }
@@ -577,7 +574,7 @@ fn validate_shallow_with(message: &rt::Message, invalid_view: bool) -> Result<()
     }
     if let [rt::Content::ToolResult { call, value, error }] = message.content.as_slice() {
         if value.get("toolCallId").is_some() {
-            let result = ToolResultMessage::deserialize(value).map_err(|e| e.to_string())?;
+            let result = validate_result(value).map_err(|e| e.to_string())?;
             if result.tool_call_id != call.0 || result.is_error != *error {
                 return Err("typed tool result pairing mismatch".into());
             }
@@ -585,6 +582,45 @@ fn validate_shallow_with(message: &rt::Message, invalid_view: bool) -> Result<()
     }
     Ok(())
 }
+// Keep the normal ToolResultMessage decoder responsible for validation.
+// A large text field can be represented by an empty string once we know
+// its type. Opaque details accept any value and do not affect pairing.
+fn validate_result(value: &Value) -> Result<ToolResultMessage, serde_json::Error> {
+    let Some(fields) = value.as_object() else {
+        return ToolResultMessage::deserialize(value);
+    };
+    let content = fields.get("content").and_then(validation_content);
+    let fields = fields.iter().map(|(k, v)| {
+        let field = match k.as_str() {
+            "content" => content.as_ref().unwrap_or(v),
+            "details" => &Value::Null,
+            _ => v,
+        };
+        (k.as_str(), field)
+    });
+    ToolResultMessage::deserialize(serde::de::value::MapDeserializer::new(fields))
+}
+
+fn validation_content(content: &Value) -> Option<Value> {
+    let [part] = content.as_array()?.as_slice() else {
+        return None;
+    };
+    let block = part.as_object()?;
+    if block.get("type")?.as_str()? != "text" || block.get("text")?.as_str()?.len() < 64 * 1024 {
+        return None;
+    }
+    let mut small = serde_json::Map::new();
+    for (key, value) in block {
+        let value = if key == "text" {
+            Value::String(String::new())
+        } else {
+            value.clone()
+        };
+        small.insert(key.clone(), value);
+    }
+    Some(Value::Array(vec![Value::Object(small)]))
+}
+
 fn validate_blocks(
     content: &[rt::Content],
     blocks: Vec<Block>,

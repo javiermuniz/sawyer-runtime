@@ -18,6 +18,11 @@ fn edges(first: Option<u8>, last: Option<u8>) -> Result<(), CodecError> {
     }
     Ok(())
 }
+pub(super) enum MessageRow<'a> {
+    Raw(&'a [u8]),
+    Owned(Option<usize>, crate::protocol::Message),
+}
+
 pub(super) trait LineSource {
     fn document(&mut self) -> Result<&[u8], CodecError>;
     fn bounded_document(&mut self, limit_with_lf: usize) -> Result<&[u8], CodecError> {
@@ -26,6 +31,9 @@ pub(super) trait LineSource {
             return Err(CodecError::Format("oversized text chunk or length".into()));
         }
         Ok(line)
+    }
+    fn message_row(&mut self) -> Result<MessageRow<'_>, CodecError> {
+        self.document().map(MessageRow::Raw)
     }
     fn remaining(&self) -> usize;
     fn consumed(&self) -> usize;
@@ -159,6 +167,13 @@ impl<R: Read> PayloadLines<R> {
 impl<R: Read> LineSource for PayloadLines<R> {
     fn bounded_document(&mut self, limit_with_lf: usize) -> Result<&[u8], CodecError> {
         self.read_line(limit_with_lf)
+    }
+    fn message_row(&mut self) -> Result<MessageRow<'_>, CodecError> {
+        self.document()?;
+        match super::take_large_message(&mut self.buffer)? {
+            Some((index, message)) => Ok(MessageRow::Owned(index, message)),
+            None => Ok(MessageRow::Raw(&self.buffer)),
+        }
     }
     fn consumed(&self) -> usize {
         self.input.get_ref().consumed - self.input.buffer().len()

@@ -426,7 +426,29 @@ fn join(
         ));
     }
     for ((_, target), section) in targets.into_iter().zip(sections) {
-        target.read(lines, section, version, patch)?
+        match target {
+            Target::Messages(messages) => {
+                for row in 0..section.rows {
+                    let message = match lines.message_row()? {
+                        MessageRow::Raw(raw) => section.read(row, raw, version, patch)?,
+                        MessageRow::Owned(None, message) => message,
+                        _ => return Err(CodecError::format("indexed message in full section")),
+                    };
+                    messages.push(message);
+                }
+            }
+            Target::MessagePatch(messages) => {
+                for row in 0..section.rows {
+                    let row = match lines.message_row()? {
+                        MessageRow::Raw(raw) => section.read(row, raw, version, patch)?,
+                        MessageRow::Owned(Some(index), message) => (index, message.into()),
+                        _ => return Err(CodecError::format("missing message patch index")),
+                    };
+                    messages.push(row);
+                }
+            }
+            _ => target.read(lines, section, version, patch)?,
+        }
     }
     Ok(())
 }

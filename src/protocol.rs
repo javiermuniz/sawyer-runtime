@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+mod metadata;
+pub use metadata::MessageMetadata;
 mod suppression;
 pub use suppression::{SkipCauseCode, SuppressionCause};
 
@@ -53,7 +55,7 @@ pub struct Message {
     pub content: Vec<Content>,
     /// Provider replay data, including signatures and encrypted reasoning.
     /// Compaction must retain these fields with their associated message.
-    pub metadata: BTreeMap<String, Value>,
+    pub metadata: MessageMetadata,
 }
 
 // JSON arrays have no size hint. Do not retain four Content slots for one block.
