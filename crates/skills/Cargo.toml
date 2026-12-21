@@ -12,7 +12,7 @@ keywords = ["agent", "runtime", "skills", "catalog", "yaml"]
 categories = ["development-tools", "parsing"]
 
 [dependencies]
-sawyer-runtime-interfaces = { version = "0.4.1", path = "../interfaces" }
+sawyer-runtime-interfaces = { version = "0.5.0", path = "../interfaces" }
 serde_yaml_ng = "0.10"
 
 [dev-dependencies]
