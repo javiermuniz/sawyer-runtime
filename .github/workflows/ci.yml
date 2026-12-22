@@ -99,6 +99,10 @@ jobs:
     timeout-minutes: 60
     env:
       QUINT_VERSION: "0.33.1"
+      # Quint 0.33.1 uses this evaluator (QUINT_EVALUATOR_VERSION in its
+      # binaryManager.js) and this Apalache. Change the three together.
+      QUINT_EVALUATOR_VERSION: "v0.7.1"
+      APALACHE_VERSION: "0.62.4"
       QUINT_SEED: "1"
     steps:
       - uses: actions/checkout@v4
@@ -112,6 +116,32 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      # Quint gets its Rust evaluator from the GitHub API with no token, and
+      # the jobs of the matrix share one rate limit. This step gets the
+      # evaluator and Apalache with a token, into the folders where Quint
+      # looks for them. Quint then downloads nothing.
+      - name: Restore the Quint tools
+        id: quint-tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.quint
+          key: quint-tools-${{ runner.os }}-${{ env.QUINT_VERSION }}-${{ env.QUINT_EVALUATOR_VERSION }}-${{ env.APALACHE_VERSION }}
+
+      - name: Install the Quint evaluator and Apalache
+        if: steps.quint-tools.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          evaluator="$HOME/.quint/rust-evaluator-${QUINT_EVALUATOR_VERSION}"
+          apalache="$HOME/.quint/apalache-dist-${APALACHE_VERSION}"
+          mkdir -p "$evaluator" "$apalache"
+          gh release download "evaluator/${QUINT_EVALUATOR_VERSION}" --repo quint-co/quint \
+            --pattern quint_evaluator-x86_64-unknown-linux-gnu.tar.gz --output - | tar -xzf - -C "$evaluator"
+          chmod +x "$evaluator/quint_evaluator"
+          gh release download "v${APALACHE_VERSION}" --repo apalache-mc/apalache \
+            --pattern apalache.tgz --output - | tar -xzf - -C "$apalache"
+          test -x "$apalache/apalache/bin/apalache-mc"
 
       - name: Install the Quint CLI
         run: npm install --global "@informalsystems/quint@${QUINT_VERSION}"
@@ -160,6 +190,10 @@ jobs:
           - {model: responses_ws, minutes: 60, command: bash specs/responses-ws/check.sh}
     env:
       QUINT_VERSION: "0.33.1"
+      # Quint 0.33.1 uses this evaluator (QUINT_EVALUATOR_VERSION in its
+      # binaryManager.js) and this Apalache. Change the three together.
+      QUINT_EVALUATOR_VERSION: "v0.7.1"
+      APALACHE_VERSION: "0.62.4"
     steps:
       - uses: actions/checkout@v4
 
@@ -183,6 +217,32 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         if: matrix.rust
+
+      # Quint gets its Rust evaluator from the GitHub API with no token, and
+      # the jobs of the matrix share one rate limit. This step gets the
+      # evaluator and Apalache with a token, into the folders where Quint
+      # looks for them. Quint then downloads nothing.
+      - name: Restore the Quint tools
+        id: quint-tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.quint
+          key: quint-tools-${{ runner.os }}-${{ env.QUINT_VERSION }}-${{ env.QUINT_EVALUATOR_VERSION }}-${{ env.APALACHE_VERSION }}
+
+      - name: Install the Quint evaluator and Apalache
+        if: steps.quint-tools.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          evaluator="$HOME/.quint/rust-evaluator-${QUINT_EVALUATOR_VERSION}"
+          apalache="$HOME/.quint/apalache-dist-${APALACHE_VERSION}"
+          mkdir -p "$evaluator" "$apalache"
+          gh release download "evaluator/${QUINT_EVALUATOR_VERSION}" --repo quint-co/quint \
+            --pattern quint_evaluator-x86_64-unknown-linux-gnu.tar.gz --output - | tar -xzf - -C "$evaluator"
+          chmod +x "$evaluator/quint_evaluator"
+          gh release download "v${APALACHE_VERSION}" --repo apalache-mc/apalache \
+            --pattern apalache.tgz --output - | tar -xzf - -C "$apalache"
+          test -x "$apalache/apalache/bin/apalache-mc"
 
       - name: Install the Quint CLI
         run: npm install --global "@informalsystems/quint@${QUINT_VERSION}"
