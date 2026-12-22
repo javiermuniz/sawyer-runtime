@@ -8,6 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source ../check-lib.sh
+require_tools
 model=nested.qnt
 seeds=(Parents Running Sibling Waiting Exclusive Detached Closing NestedUnknown Alone Beside Approval)
 export TLC_CONFIG=$PWD/tlc.json

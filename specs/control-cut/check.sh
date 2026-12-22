@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source specs/check-lib.sh
+require_tools
 spec=specs/control-cut/cut.qnt
 quint typecheck "$spec"
 bounded_verify "$spec" --server-endpoint="localhost:${CONTROL_CUT_PORT:-18842}" --main=control_cut --max-steps=6 --invariant=Safe

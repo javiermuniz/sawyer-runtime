@@ -7,7 +7,13 @@ Thank you for your interest in contributing to `sawyer-runtime`.
 Install Rust `1.96.1` with the `rustfmt` and `clippy` components.
 `rust-toolchain.toml` pins this version automatically when you use `rustup`.
 
-If you change formal specifications, install `quint` and `python3`.
+If you change formal specifications, install these tools:
+
+- Quint `0.33.1`. The gate of the host model refuses a different version.
+- Java 17 or later. Apalache and TLC need it. CI uses Java 21. On macOS, the gates use `/opt/homebrew/opt/openjdk@21` if it is there.
+- Python 3.11 or later, as `python3` on `PATH`. `specs/host/checker.py` needs `hashlib.file_digest`.
+
+The gates stop before the first check if Java or Python is too old.
 
 ## Local checks
 
@@ -34,21 +40,24 @@ If a command fails, fix the issue before you push your branch.
 
 Protocol changes in the kernel, host controller, MCP client, or Responses WebSocket transport require matching specification updates in `specs/`.
 
-Run the model checks with `quint` and `python3` on `PATH`:
+Run the model checks with `quint`, `java`, and `python3` on `PATH`:
 
 ```bash
 python3 specs/check_gate_test.py
 bash specs/check.sh
-bash specs/responses-ws/check.sh
 ```
 
 You can also check one model at a time, for example `bash specs/check.sh lane`.
+The CI job `model-check` runs the gate of each model on each pull request.
+[specs/README.md](specs/README.md) lists the models, the gates, and what each gate establishes.
 
-Run the Quint-to-Rust trace tests when `quint` is on `PATH`:
+Run the replays of the model traces on the real code when `quint` is on `PATH`:
 
 ```bash
-cargo test --workspace quint_ -- --ignored --nocapture
+QUINT_SEED=1 cargo test --workspace --locked --lib --bins --tests -- --ignored --skip platform_measure_durable_control_latency
 ```
+
+The CI job `model-replay` runs this command on each pull request.
 
 ## Pull requests
 

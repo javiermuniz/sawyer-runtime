@@ -3,6 +3,7 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
 cd "$script_dir/.."
 source "$script_dir/check-lib.sh"
+require_tools
 selected=${1:-all}
 python3 "$script_dir/check_gate_test.py"
 case "$selected" in all|control|lane|scheduling|nested|tool_list|effects|context|delivery|unknown_successor|edits|store|cancellation|mcp|host|tool_retention|control_cut) ;; *) echo "unknown runtime model: $selected" >&2; exit 2;; esac

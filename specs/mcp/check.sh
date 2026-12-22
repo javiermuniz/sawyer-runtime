@@ -3,6 +3,7 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
 cd "$script_dir"
 source ../check-lib.sh
+require_tools
 quint typecheck lifecycle.qnt
 quint typecheck catalog.qnt
 quint test lifecycle.qnt --main=mcp_lifecycle_fixed --max-samples=1

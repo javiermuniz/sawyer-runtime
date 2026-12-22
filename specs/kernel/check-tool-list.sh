@@ -9,6 +9,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source ../check-lib.sh
+require_tools
 model=tool_list.qnt
 seeds=(Queued Script Reduced Limited Paired)
 export TLC_CONFIG=$PWD/tlc.json

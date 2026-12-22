@@ -3,6 +3,7 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
 cd "$script_dir/../.."
 source specs/check-lib.sh
+require_tools
 source_file=specs/kernel/tool_retention.qnt
 log_command() { printf 'COMMAND:'; printf ' %q' "$@"; printf '\n'; }
 run() { log_command "$@"; "$@" < /dev/null; }

@@ -1,9 +1,55 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# A selected model is used by the CI matrix; no argument checks the whole area.
-# Each proof has a hard deadline. Keep its depth; a slow proof fails the gate
-# with 124 instead of silently skipping it.
+# The gate scripts get their shared functions from this file. The CI job
+# `model-check` of .github/workflows/ci.yml runs `bash specs/check.sh <model>`
+# for one model in each job of its matrix. With no argument, check.sh checks
+# each model.
+# Each bounded check has a deadline of 1200 seconds, and each TLC search has
+# a deadline of 900 seconds. Keep the depth of a check. A slow check fails
+# the gate with the exit code 124. The gate does not skip it.
 check_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+# Apalache and TLC need Java 17 or later. The gates use Java 21 from Homebrew
+# if it is there.
+if [[ -d /opt/homebrew/opt/openjdk@21 ]]; then
+  export JAVA_HOME=/opt/homebrew/opt/openjdk@21
+  export PATH="$JAVA_HOME/bin:$PATH"
+fi
+
+# Fail before the first check if a tool is absent or too old. Apalache and
+# TLC start `java` from PATH and need Java 17 or later. specs/host/checker.py
+# needs `hashlib.file_digest`, which is in Python 3.11 and later.
+# usage: require_tools
+require_tools() {
+  local tool line version major
+  for tool in quint java python3; do
+    if ! command -v "$tool" > /dev/null; then
+      echo "the model gates need $tool on PATH: see CONTRIBUTING.md" >&2
+      return 1
+    fi
+  done
+  # The first line is, for example, `openjdk version "21.0.5" 2024-10-15`.
+  # Java 8 and earlier have the form `1.8.0_461`.
+  line=$(java -version 2>&1 | head -n 1) || true
+  version=$(sed -n 's/^[^"]*"\([^"]*\)".*$/\1/p' <<< "$line")
+  major=${version%%[.+_-]*}
+  if [[ "$major" == 1 ]]; then
+    version=${version#1.}
+    major=${version%%[.+_-]*}
+  fi
+  if ! [[ "$major" =~ ^[0-9]+$ ]]; then
+    echo "the model gates cannot read the Java version from: $line" >&2
+    return 1
+  fi
+  if [[ "$major" -lt 17 ]]; then
+    echo "the model gates need Java 17 or later, and \`java\` on PATH is Java $major: see CONTRIBUTING.md" >&2
+    return 1
+  fi
+  if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+    echo "the model gates need Python 3.11 or later, and \`python3\` on PATH is $(python3 --version 2>&1): see CONTRIBUTING.md" >&2
+    return 1
+  fi
+}
 
 # A search with TLC of each reachable state. `positive` must find no violation
 # of the invariant. `negative` must find one: a model that cannot show the

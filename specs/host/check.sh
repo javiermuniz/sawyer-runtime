@@ -3,6 +3,7 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
 cd "$script_dir"
 source ../check-lib.sh
+require_tools
 log_command() { printf 'COMMAND:'; printf ' %q' "$@"; printf '\n'; }
 run() { log_command "$@"; "$@" < /dev/null; }
 run_bounded() { log_command quint verify "$@"; bounded_verify "$@"; }
