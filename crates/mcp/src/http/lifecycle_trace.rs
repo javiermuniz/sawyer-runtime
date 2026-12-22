@@ -1,9 +1,10 @@
 //! Replays decisions on the production types, with actual pending futures.
 //! It does not pretend that pure traces prove HTTP correlation or deadlines.
+use super::trace_corpus::{self as corpus, Corpus, Counts};
 use crate::http::state::{
     Connection, Control, Key, Phase, Request, Selected, SendPhase, SendSlot, SendTarget, Shutdown,
 };
-use quint_connect::{quint_run, switch, Driver, Result, State, Step};
+use quint_connect::{switch, Driver, Result, State, Step};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -101,10 +102,13 @@ struct LifecycleDriver {
     sends: Vec<(SendTarget, SendSlot)>,
     shutdown: Shutdown,
     now: Instant,
+    /// The number of steps of each action, for each driver of one test.
+    counts: Counts,
 }
 impl LifecycleDriver {
-    fn new(slots: usize) -> Self {
+    fn new(slots: usize, counts: &Counts) -> Self {
         Self {
+            counts: counts.clone(),
             owners: Vec::new(),
             calls: (0..slots).map(|_| None).collect(),
             live: (0..slots).map(|_| Arc::new(AtomicUsize::new(0))).collect(),
@@ -145,7 +149,7 @@ impl LifecycleDriver {
         assert!(call.network().unwrap().as_mut().poll(&mut cx).is_pending());
     }
     fn seed(&mut self, kind: u8) {
-        *self = Self::new(self.calls.len());
+        *self = Self::new(self.calls.len(), &self.counts);
         self.owners.push(Connection::new(0));
         self.register(0, 0);
         self.permit(0);
@@ -280,7 +284,7 @@ impl LifecycleDriver {
         self.now += Duration::from_millis(1);
         let deadline = self.now + Duration::from_secs(1);
         switch!(step {
-            init => *self = Self::new(self.calls.len()),
+            init => *self = Self::new(self.calls.len(), &self.counts),
             initSubmitted => self.seed(0),
             initSelected => self.seed(1),
             initMixed => self.seed(2),
@@ -347,62 +351,110 @@ impl LifecycleDriver {
 impl Driver for LifecycleDriver {
     type State = Spec;
     fn step(&mut self, step: &Step) -> Result {
+        *self
+            .counts
+            .lock()
+            .unwrap()
+            .entry(step.action_taken.clone())
+            .or_default() += 1;
         self.act(step)?;
         self.observe();
         Ok(())
     }
 }
 
-#[quint_run(
-    spec = "../../specs/mcp/lifecycle.qnt",
-    main = "mcp_lifecycle_fixed",
-    max_samples = 300,
-    max_steps = 40
-)]
-#[ignore = "needs the quint CLI; run by ci.yml"]
-fn quint_mcp_lifecycle() -> impl Driver {
-    LifecycleDriver::new(2)
+/// The initial states of the replay with two slots. A seed test of the
+/// model shows that real actions reach each seed.
+const INITS: [&str; 4] = ["init", "initSubmitted", "initSelected", "initMixed"];
+/// `step` is the step of the gate. `traceStep` stops a call, an owner, or
+/// the client less often, so its runs from `init` start requests.
+const STEPS: [&str; 2] = ["step", "traceStep"];
+/// Each fixed corpus has this number of runs.
+const RUNS: usize = 300;
+/// Each action of the fixed model: `FaultResend` needs a fault. The corpora
+/// of `step` from `init` have 0 steps of the first four.
+const ACTIONS: [&str; 23] = [
+    "StartRequest",
+    "MatchingResponse",
+    "AttemptSend",
+    "TakeProgress",
+    "Connect",
+    "Register",
+    "PermitSend",
+    "ResponseFailure",
+    "Abort",
+    "DropSurface",
+    "PublishProgress",
+    "EmitTerminal",
+    "Retire",
+    "RefusedRetire",
+    "RegisterReply",
+    "FinishSend",
+    "BeginOwnerClose",
+    "ExpireOwnerClose",
+    "BeginClose",
+    "ExpireClose",
+    "DropOwner",
+    "AttemptDelete",
+    "FinishDelete",
+];
+
+fn corpus<'a>(name: &'a str, main: &'a str, init: &'a str, step: &'a str) -> Corpus<'a> {
+    Corpus {
+        name,
+        spec: corpus::spec("../../specs/mcp/lifecycle.qnt"),
+        main,
+        init,
+        step,
+        max_steps: 40,
+    }
 }
-#[quint_run(
-    spec = "../../specs/mcp/lifecycle.qnt",
-    main = "mcp_lifecycle_fixed",
-    init = "initSubmitted",
-    max_samples = 300,
-    max_steps = 40
-)]
-#[ignore = "needs the quint CLI; run by ci.yml"]
-fn quint_mcp_lifecycle_submitted() -> impl Driver {
-    LifecycleDriver::new(2)
+
+/// The corpora of one module: each initial state with each step. Each
+/// action has `minimum` steps or more in the sum of the fixed corpora.
+fn replay(name: &str, main: &str, slots: usize, inits: &[&str], minimum: u64) -> Result {
+    let counts = Counts::default();
+    for init in inits {
+        for step in STEPS {
+            let driver = LifecycleDriver::new(slots, &counts);
+            corpus(name, main, init, step).fixed(&format!("{init}-{step}"), driver, RUNS)?;
+        }
+    }
+    let runs = (RUNS * STEPS.len()) as u64;
+    let coverage = corpus::fixed_counts(name, &counts, inits[0], runs);
+    for init in inits {
+        assert_eq!(
+            coverage.get(*init),
+            Some(&runs),
+            "actual exported trace count"
+        );
+    }
+    corpus::at_least(name, &coverage, &ACTIONS, minimum);
+    for init in inits {
+        for step in STEPS {
+            let driver = || LifecycleDriver::new(slots, &Counts::default());
+            corpus(name, main, init, step).explore(driver, RUNS)?;
+        }
+    }
+    Ok(())
 }
-#[quint_run(
-    spec = "../../specs/mcp/lifecycle.qnt",
-    main = "mcp_lifecycle_fixed",
-    init = "initSelected",
-    max_samples = 300,
-    max_steps = 40
-)]
+
+/// Two slots: the sum of 8 fixed corpora.
+#[test]
 #[ignore = "needs the quint CLI; run by ci.yml"]
-fn quint_mcp_lifecycle_selected() -> impl Driver {
-    LifecycleDriver::new(2)
+fn quint_mcp_lifecycle() -> Result {
+    replay("mcp_lifecycle", "mcp_lifecycle_fixed", 2, &INITS, 100)
 }
-#[quint_run(
-    spec = "../../specs/mcp/lifecycle.qnt",
-    main = "mcp_lifecycle_fixed",
-    init = "initMixed",
-    max_samples = 300,
-    max_steps = 40
-)]
+
+/// Three slots: the sum of 2 fixed corpora from `init`.
+#[test]
 #[ignore = "needs the quint CLI; run by ci.yml"]
-fn quint_mcp_lifecycle_mixed() -> impl Driver {
-    LifecycleDriver::new(2)
-}
-#[quint_run(
-    spec = "../../specs/mcp/lifecycle.qnt",
-    main = "mcp_lifecycle_three",
-    max_samples = 300,
-    max_steps = 40
-)]
-#[ignore = "needs the quint CLI; run by ci.yml"]
-fn quint_mcp_lifecycle_three() -> impl Driver {
-    LifecycleDriver::new(3)
+fn quint_mcp_lifecycle_three() -> Result {
+    replay(
+        "mcp_lifecycle_three",
+        "mcp_lifecycle_three",
+        3,
+        &INITS[..1],
+        30,
+    )
 }

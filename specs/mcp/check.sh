@@ -22,6 +22,13 @@ for pair in lifecycle:init lifecycle:initMixed lifecycle:initSubmitted lifecycle
   initial=${pair#*:}
   quint run "$model.qnt" --main="mcp_${model}_fixed" --init="$initial" --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=Safe
 done
+# The step of the Rust replays: see `traceStep` in each model.
+for pair in lifecycle:init lifecycle:initMixed lifecycle:initSubmitted lifecycle:initSelected catalog:init catalog:initPublished; do
+  model=${pair%%:*}
+  initial=${pair#*:}
+  quint run "$model.qnt" --main="mcp_${model}_fixed" --init="$initial" --step=traceStep --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=Safe
+done
+quint run lifecycle.qnt --main=mcp_lifecycle_three --step=traceStep --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=Safe
 while read -r model fault invariant initial; do
   main="mcp_${model}_${fault}"
   quint test "$model.qnt" --main="$main" --match=counterexampleTest --max-samples=1 | require_quint_tests
