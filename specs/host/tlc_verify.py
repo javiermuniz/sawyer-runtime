@@ -6,6 +6,9 @@ import subprocess
 import sys
 
 negative = sys.argv[1] == "negative"
+# The deadline of one search, in seconds. TLC_DEADLINE gives a different one
+# for a machine with few cores. CI uses it for the nested and tool list gates.
+deadline = int(os.environ.get("TLC_DEADLINE", "900"))
 process = subprocess.Popen(
     ["quint", "verify", *sys.argv[2:]],
     start_new_session=True,
@@ -14,7 +17,7 @@ process = subprocess.Popen(
     text=True,
 )
 try:
-    output, _ = process.communicate(timeout=900)
+    output, _ = process.communicate(timeout=deadline)
 except subprocess.TimeoutExpired:
     os.killpg(process.pid, signal.SIGTERM)
     try:
@@ -23,7 +26,7 @@ except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         output, _ = process.communicate()
     print(output, end="", flush=True)
-    print("TLC verification timed out after 900 seconds", file=sys.stderr)
+    print(f"the TLC search exceeded its deadline of {deadline} seconds", file=sys.stderr)
     sys.exit(124)
 print(output, end="", flush=True)
 if negative:

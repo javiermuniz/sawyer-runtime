@@ -88,20 +88,19 @@ bash tests/compat/check-v0.2.1-reader.sh
 The `specs/` directory holds Quint specifications for kernel protocols, cancellation, host presentation, MCP lifecycle, and Responses WebSocket continuation.
 See [specs/README.md](specs/README.md) for model details.
 
-If `quint` and `python3` are on `PATH`, run the specification checks:
+The model checks need Quint `0.33.1`, Java 17 or later, and Python 3.11 or later. Run them with `quint`, `java`, and `python3` on `PATH`:
 
 ```bash
 bash specs/check.sh
-bash specs/responses-ws/check.sh
 ```
 
-Run the connected Rust trace tests with `quint` on `PATH`:
+Run the replays of the model traces on the real code with `quint` on `PATH`:
 
 ```bash
-cargo test --workspace quint_ -- --ignored --nocapture
+QUINT_SEED=1 cargo test --workspace --locked --lib --bins --tests -- --ignored --skip platform_measure_durable_control_latency
 ```
 
-The CI job `model-replay` runs five of them on each pull request, with the fixed seed 1: `quint_nested`, `quint_scheduling`, `quint_edits`, `quint_unknown_successor`, and `quint_tool_list`. The last one is in the host crate: it replays the tool list model on the real kernel and on the real controller host. Its fixed corpus comes from eight commands, with the seeds 1 to 8, because the Quint tool holds each trace of one command in memory. The fixed corpus of `quint_nested` comes from two commands, with the seeds 1 and 2. The job also runs the tests of `crates/session-traces`, which replay the edits model on the real seal of the session crate.
+The CI job `model-check` runs the gate of each model on each pull request. The CI job `model-replay` runs the replay command above. Seed 1 selects the fixed corpus of each replay, with its coverage minima.
 
 ## Contributing and security
 

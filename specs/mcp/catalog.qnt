@@ -78,6 +78,19 @@ module mcp_catalog_protocol {
     any { StartRefresh(job), ReceivePage(job, page), RefuseCandidate(job), Complete(job),
       Select(handle, job), Call(handle), Close }
   }
+  // The step of the Rust replay. `step` takes `Close` in one half of the
+  // first steps, and a closed state has no next action. Thus most runs of
+  // `step` are short and do not complete a catalog. This step takes `Close`
+  // in 1 of 16 picks, and `RefuseCandidate` in 3 of 16. Each run of this
+  // step is a run of `step`.
+  action traceStep = {
+    nondet page = PAGES.oneOf()
+    nondet handle = HANDLES.oneOf()
+    nondet job = JOBS.oneOf()
+    nondet roll = 0.to(15).oneOf()
+    any { StartRefresh(job), ReceivePage(job, page), Complete(job), Select(handle, job), Call(handle),
+      all { roll < 3, RefuseCandidate(job) }, all { roll == 0, Close } }
+  }
   val NoPartialCatalog = k.complete.subseteq(k.validComplete)
   val OldSelectionStable = HANDLES.forall(h => {
     val selected = k.handles.get(h)

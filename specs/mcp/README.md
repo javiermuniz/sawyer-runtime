@@ -51,12 +51,15 @@ a seed is pinned by a fixed run that reaches exactly the same whole state.
 
 ## Checks and evidence
 
-`bash check.sh` checks types, fixed examples, bounded proofs, 20,000 x 40 fixed
-simulations and each negative at the same simulation budget, seed 0x51a7. It
-uses the existing owner helper's 900-second hard deadline per bounded query and
-requires both a successful proof outcome and exit status. Negative simulation
-must report an actual violation, not merely fail to run. Java 21 and Quint
-0.33.1 are required. Run locally only; no hosted workflow is enabled.
+`bash check.sh` checks the types, and runs the fixed runs, the bounded checks,
+the random simulations of 20,000 samples and 40 steps with the seed 0x51a7,
+and each fault module with the same numbers. A bounded check has a deadline
+of 1200 seconds. The check of the lifecycle model for 8 steps from `init` has
+a deadline of 3600 seconds, because its measured time is above 1200 seconds.
+A bounded check must have exit code 0 and a report with no violation. The
+simulation of a fault module must report a violation. Java 17 or later and
+Quint 0.33.1 are necessary. The CI job `model-check` runs this gate.
+[The README of the models](../README.md) has the list of the checks.
 
 Bounds are eight steps from the empty lifecycle, six from two submitted sibling
 requests, four from an already selected response, four from a submitted/registered

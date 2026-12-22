@@ -283,6 +283,32 @@ module mcp_lifecycle_protocol {
       BeginOwnerClose(owner), ExpireOwnerClose(owner), BeginClose, ExpireClose, DropOwner(owner), AttemptDelete(owner), FinishDelete(owner)
     }
   }
+  // The step of the Rust replay. `step` takes `BeginClose` in most of the
+  // first steps, and then each call is stopped. `Abort` and `RefusedRetire`
+  // are almost always possible, and they are most of the steps. Thus a run
+  // of `step` from `init` does not start a request. This step takes an
+  // action that stops a call, an owner, or the client in a small part of
+  // its picks. Each run of this step is a run of `step`.
+  action traceStep = {
+    nondet slot = SLOTS.oneOf()
+    nondet owner = OWNERS.oneOf()
+    nondet kind = Set("cancel", "reply").oneOf()
+    nondet wireId = Set(0, 1, 2).oneOf()
+    nondet roll = 0.to(39).oneOf()
+    any {
+      Connect(owner), Register(slot, owner), PermitSend(slot), StartRequest(slot),
+      PublishProgress(slot, owner, wireId), TakeProgress(slot),
+      EmitTerminal(slot), FaultResend(slot, owner),
+      RegisterReply(slot), AttemptSend(slot, kind), FinishSend(slot, kind),
+      ExpireOwnerClose(owner), AttemptDelete(owner), FinishDelete(owner),
+      all { roll >= 20, MatchingResponse(slot, owner, wireId) },
+      all { roll < 10, ResponseFailure(slot) }, all { roll < 4, Abort(slot) },
+      all { roll < 3, DropSurface(slot) }, all { roll < 3, Retire(owner) },
+      all { roll < 4, RefusedRetire(owner) }, all { roll == 4, BeginOwnerClose(owner) },
+      all { roll == 5, DropOwner(owner) }, all { roll == 6, BeginClose },
+      all { roll < 10, ExpireClose }
+    }
+  }
   val OneTerminal = SLOTS.forall(s => {
     val c = k.calls.get(s)
     c.delivered <= 1 and c.selected == c.first

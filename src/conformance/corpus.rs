@@ -76,8 +76,9 @@ impl Corpus<'_> {
     /// part makes the replay longer.
     ///
     /// A better way for a rare state is a fixed seed state: a corpus that
-    /// starts in that state reaches it in each run, with no random rate. No
-    /// corpus has this now.
+    /// starts in that state reaches it in each run, with no random rate. The
+    /// corpora of `tests/quint_lane.rs` and `tests/quint_unknown_successor.rs`
+    /// start in seed states.
     pub fn fixed_parts<D: Driver>(
         &self,
         label: &str,

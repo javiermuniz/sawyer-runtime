@@ -1,8 +1,9 @@
+use super::trace_corpus::{self as corpus, Corpus, Counts};
 use crate::http::{
     catalog::Candidate,
     state::{Connection, Phase},
 };
-use quint_connect::{quint_run, switch, Driver, Result, State, Step};
+use quint_connect::{switch, Driver, Result, State, Step};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,6 +27,8 @@ struct CatalogDriver {
     handles: [Option<Arc<[Item]>>; 2],
     calls: BTreeSet<u64>,
     originals: [i64; 2],
+    /// The number of steps of each action, for each driver of one test.
+    counts: Counts,
 }
 impl Default for CatalogDriver {
     fn default() -> Self {
@@ -35,6 +38,7 @@ impl Default for CatalogDriver {
             handles: [None, None],
             calls: BTreeSet::new(),
             originals: [-1; 2],
+            counts: Counts::default(),
         }
     }
 }
@@ -160,6 +164,16 @@ impl CatalogDriver {
             )
             .unwrap();
     }
+    /// A new driver with the counts of this one.
+    fn reset(&mut self) {
+        *self = Self::counting(&self.counts);
+    }
+    fn counting(counts: &Counts) -> Self {
+        Self {
+            counts: counts.clone(),
+            ..Self::default()
+        }
+    }
     fn complete(&mut self, job: usize) {
         let candidate = self.jobs[job].candidate.take().unwrap();
         self.jobs[job].result = Some(candidate.finish().unwrap());
@@ -168,9 +182,15 @@ impl CatalogDriver {
 impl Driver for CatalogDriver {
     type State = Spec;
     fn step(&mut self, step: &Step) -> Result {
+        *self
+            .counts
+            .lock()
+            .unwrap()
+            .entry(step.action_taken.clone())
+            .or_default() += 1;
         switch!(step {
-            init => *self = Self::default(),
-            initPublished => { *self = Self::default(); self.start(0); self.page(0, 0); self.page(0, 1); self.complete(0); self.handles[0] = self.jobs[0].result.clone(); self.originals[0] = 0; },
+            init => self.reset(),
+            initPublished => { self.reset(); self.start(0); self.page(0, 0); self.page(0, 1); self.complete(0); self.handles[0] = self.jobs[0].result.clone(); self.originals[0] = 0; },
             StartRefresh(job: usize) => self.start(job),
             ReceivePage(job: usize, page: u64) => self.page(job, page),
             RefuseCandidate(job: usize) => self.jobs[job].candidate.as_mut().unwrap().refuse(),
@@ -189,24 +209,61 @@ impl Driver for CatalogDriver {
         })
     }
 }
-#[quint_run(
-    spec = "../../specs/mcp/catalog.qnt",
-    main = "mcp_catalog_fixed",
-    max_samples = 300,
-    max_steps = 40
-)]
-#[ignore = "needs the quint CLI; run by ci.yml"]
-fn quint_mcp_catalog() -> impl Driver {
-    CatalogDriver::default()
+/// The initial states of the replay. A seed test of the model shows that
+/// real actions reach `initPublished`.
+const INITS: [&str; 2] = ["init", "initPublished"];
+/// `step` is the step of the gate. `traceStep` takes `Close` less often, so
+/// its runs complete and select catalogs.
+const STEPS: [&str; 2] = ["step", "traceStep"];
+/// Each fixed corpus has this number of runs.
+const RUNS: usize = 300;
+/// Each action of the fixed model. Each one has a minimum of 100 steps in
+/// the sum of the fixed corpora. The corpora of `step` have these counts:
+/// 0 of `Complete` and of `Select` from `init`, and 2 of `Complete` from
+/// `initPublished`. The corpora of `traceStep` give the other steps.
+const ACTIONS: [&str; 7] = [
+    "StartRefresh",
+    "ReceivePage",
+    "RefuseCandidate",
+    "Complete",
+    "Select",
+    "Call",
+    "Close",
+];
+
+fn corpus<'a>(init: &'a str, step: &'a str) -> Corpus<'a> {
+    Corpus {
+        name: "mcp_catalog",
+        spec: corpus::spec("../../specs/mcp/catalog.qnt"),
+        main: "mcp_catalog_fixed",
+        init,
+        step,
+        max_steps: 40,
+    }
 }
-#[quint_run(
-    spec = "../../specs/mcp/catalog.qnt",
-    main = "mcp_catalog_fixed",
-    init = "initPublished",
-    max_samples = 300,
-    max_steps = 40
-)]
+
+#[test]
 #[ignore = "needs the quint CLI; run by ci.yml"]
-fn quint_mcp_catalog_selected() -> impl Driver {
-    CatalogDriver::default()
+fn quint_mcp_catalog() -> Result {
+    let counts = Counts::default();
+    for init in INITS {
+        for step in STEPS {
+            let driver = CatalogDriver::counting(&counts);
+            corpus(init, step).fixed(&format!("{init}-{step}"), driver, RUNS)?;
+        }
+    }
+    let runs = (RUNS * STEPS.len()) as u64;
+    let coverage = corpus::fixed_counts("mcp_catalog", &counts, INITS[0], runs);
+    assert_eq!(
+        coverage.get(INITS[1]),
+        Some(&runs),
+        "actual exported trace count"
+    );
+    corpus::at_least("mcp_catalog", &coverage, &ACTIONS, 100);
+    for init in INITS {
+        for step in STEPS {
+            corpus(init, step).explore(CatalogDriver::default, RUNS)?;
+        }
+    }
+    Ok(())
 }

@@ -199,6 +199,47 @@ module unknown_successor_protocol {
   run failedCommitTest = init.then(Admit(3,1)).then(Successor(0)).then(Reopen)
     .expect(Safe and k.disk.runId==1 and k.disk.archive==[PRIOR])
     .then(Claim(1)).then(Successor(1)).then(RequestModel(1)).expect(Safe)
+
+  // Seed states for the bounded checks and for the replay on the real code.
+  // ReserveNext is 7 steps from `init`, and the restart after it is 9 steps
+  // from `init`. A bounded check of 5 steps from `init` does not reach them.
+  // A check from a seed does. The seed tests below show that real actions
+  // reach each seed.
+  pure def live(d:Image):State = {disk:d,memory:d,alive:true,fenced:false,owned:true,reopens:0}
+  // After the successor: run 2 is open, and the archive has the unknown calls.
+  pure val SUCCEEDED:Image = EMPTY.with("runId",2).with("closed",false).with("tools",[]).with("nested",[])
+    .with("controls",EMPTY.controls.append({id:3,sequence:3,kind:"message"}))
+    .with("archive",[PRIOR,UNKNOWN,UNKNOWN_NESTED]).with("transcript",EMPTY.transcript.concat(EXPECTED_RESULTS))
+  pure val SUCCEEDED_GHOST:Ghost = {successors:[true],dispatches:[77,101,102,103],contexts:[],receipts:Set(3)}
+  action initSucceeded = all {k'=live(SUCCEEDED),g'=SUCCEEDED_GHOST}
+  // After the answer of the model: the call of the next round is pending.
+  pure val ANSWERED:Image = SUCCEEDED.with("model",true).with("nextTool","pending")
+    .with("transcript",SUCCEEDED.transcript.concat([{kind:"message",id:1,value:0,nested:[]},{kind:"message",id:3,value:0,nested:[]}]))
+  pure val ANSWERED_GHOST:Ghost = SUCCEEDED_GHOST.with("contexts",[ANSWERED.transcript])
+  action initAnswered = all {k'=live(ANSWERED),g'=ANSWERED_GHOST}
+  // After the grant: the next step can reserve the call.
+  pure val PREPARED:Image = ANSWERED.with("nextTool","prepared")
+  action initPrepared = all {k'=live(PREPARED),g'=ANSWERED_GHOST}
+  run succeededSeedTest = init.then(Admit(3,1)).then(Successor(1))
+    .expect(k==live(SUCCEEDED) and g==SUCCEEDED_GHOST and Safe)
+  run answeredSeedTest = init.then(Admit(3,1)).then(Successor(1)).then(RequestModel(1)).then(ModelAnswer(1))
+    .expect(k==live(ANSWERED) and g==ANSWERED_GHOST and Safe)
+  run preparedSeedTest = init.then(Admit(3,1)).then(Successor(1)).then(RequestModel(1)).then(ModelAnswer(1))
+    .then(AuthorizeNext(1)).then(GrantNext(1))
+    .expect(k==live(PREPARED) and g==ANSWERED_GHOST and Safe)
+  // The reservation gets a new dispatch. A restart after it makes the result
+  // of the call unknown, and the call does not get a second dispatch.
+  run reserveRestartTest = initPrepared.then(ReserveNext(1)).then(Crash).then(Reopen).then(Claim(1))
+    .expect(Safe and k.disk.nextTool=="uncertain" and g.dispatches==[77,101,102,103,201])
+  // The answer to the reservation is lost. The reopen finds the reservation on the disk.
+  run reserveLostAnswerTest = initPrepared.then(ReserveNext(2)).then(Reopen)
+    .expect(Safe and k.disk.nextTool=="uncertain" and g.dispatches==[77,101,102,103,201])
+  // A restart before the reservation returns the call to the pending state.
+  // The call gets a new authorization, and then one dispatch.
+  run grantRestartTest = initAnswered.then(AuthorizeNext(1)).then(GrantNext(1)).then(Crash).then(Reopen)
+    .expect(Safe and k.disk.nextTool=="pending")
+    .then(Claim(1)).then(AuthorizeNext(1)).then(GrantNext(1)).then(ReserveNext(1))
+    .expect(Safe and g.dispatches==[77,101,102,103,201])
 }
 module unknown_successor_fixed { import unknown_successor_protocol(PAIR_ONLY_UNKNOWN=false,ARCHIVE_AS_DONE=false,REPEAT_PROJECTION=false,REPLAY_ARCHIVED=false,ALLOW_OLD_MESSAGE=false,EARLY_PROJECTION=false,DROP_NESTED=false,DROP_LIST=false).* }
 module unknown_successor_only_unknown { import unknown_successor_protocol(PAIR_ONLY_UNKNOWN=true,ARCHIVE_AS_DONE=false,REPEAT_PROJECTION=false,REPLAY_ARCHIVED=false,ALLOW_OLD_MESSAGE=false,EARLY_PROJECTION=false,DROP_NESTED=false,DROP_LIST=false).* }

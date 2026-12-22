@@ -2,6 +2,7 @@
 //! bytes and actual return values supply the observations. Uncertain/reconcile
 //! are imported summaries traced by effects and the combined scenario.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use super::corpus::Counts;
 use crate::{
     checkpoint::*,
     protocol::*,
@@ -198,6 +199,10 @@ impl Wake for Signal {
     }
 }
 pub struct LaneDriver {
+    /// The number of steps of each action. `<action>Saved` is the number of
+    /// those steps that wrote a new image to the store. A new start state
+    /// does not clear the counts.
+    pub counts: Counts,
     released: BTreeSet<u64>,
     children: Option<ChildContinuations>,
     delivered: BTreeSet<u64>,
@@ -358,6 +363,7 @@ impl LaneDriver {
         }));
         let runtime = Runtime::open(memory.clone(), Box::new(FaultStore(journal.clone()))).unwrap();
         Self {
+            counts: Default::default(),
             released: BTreeSet::new(),
             children: Some(runtime.child_continuations()),
             delivered: BTreeSet::new(),
@@ -384,12 +390,43 @@ impl LaneDriver {
             waiting: None,
         }
     }
-    #[cfg(test)]
-    fn closed_receipt(batch: Option<NonZeroUsize>, chat: bool) -> Self {
+    /// The seed `initModelIntent` of lane.qnt: the owner has a model request
+    /// in the store, and the caller does not have its effect.
+    fn model_intent(batch: Option<NonZeroUsize>, chat: bool) -> Self {
         let mut d = Self::new_with_policy(1, batch, chat);
         d.claim(1).unwrap();
         d.model(1, 1, 1).unwrap();
+        d
+    }
+    /// The seed `initPublished` of lane.qnt: the caller also has the effect.
+    fn published(batch: Option<NonZeroUsize>, chat: bool) -> Self {
+        let mut d = Self::model_intent(batch, chat);
         d.publications.push(d.returned.pop_front().unwrap());
+        d
+    }
+    /// The seed `initLateFollowUp` of lane.qnt: the run is closed, and a
+    /// follow-up waits for the next run. The caller did not read its receipt.
+    fn late_follow_up(batch: Option<NonZeroUsize>, chat: bool) -> Self {
+        let mut d = Self::published(batch, chat);
+        d.model_end(1, 1, false, 1).unwrap();
+        d.close(1, 1, false, 1).unwrap();
+        d.admit(1, 2, 0, 1).unwrap();
+        d
+    }
+    /// The seed `initBudgetPending` of lane.qnt: the run is closed because
+    /// of its budget, and a steer waits for the next run. The store lost the
+    /// answer to the caller, so there is no receipt.
+    fn budget_pending(batch: Option<NonZeroUsize>, chat: bool) -> Self {
+        let mut d = Self::new_with_policy(0, batch, chat);
+        d.claim(1).unwrap();
+        d.close(1, 1, true, 1).unwrap();
+        d.admit(1, 1, 0, 3).unwrap();
+        d
+    }
+    /// The seed `initClosedReceipt` of lane.qnt: the model request failed,
+    /// and the caller has the receipt of a cancel that came too late.
+    fn closed_receipt(batch: Option<NonZeroUsize>, chat: bool) -> Self {
+        let mut d = Self::published(batch, chat);
         d.fail(1, 1, 1).unwrap();
         d.admit(1, 5, 0, 1).unwrap();
         d.receipts.push(d.replies.pop_front().unwrap());
@@ -1079,10 +1116,35 @@ impl Driver for LaneDriver {
     type State = Projection;
     #[allow(non_snake_case)]
     fn step(&mut self, step: &Step) -> Result {
+        // A start state makes a new driver. The counts stay.
+        let counts = self.counts.clone();
+        let saved = self.journal.lock().unwrap().saved.len();
+        let start = step.action_taken.starts_with("init");
+        self.apply(step)?;
+        self.counts = counts;
+        let mut counts = self.counts.lock().unwrap();
+        *counts.entry(step.action_taken.clone()).or_default() += 1;
+        if !start && self.journal.lock().unwrap().saved.len() > saved {
+            *counts
+                .entry(format!("{}Saved", step.action_taken))
+                .or_default() += 1;
+        }
+        Ok(())
+    }
+}
+impl LaneDriver {
+    #[allow(non_snake_case)]
+    fn apply(&mut self, step: &Step) -> Result {
+        let (batch, chat) = (self.follow_up_batch, self.chat);
         switch!(step {
-            init(limit:u64)=>*self=Self::new_with_policy(limit,self.follow_up_batch,self.chat),
+            init(limit:u64)=>*self=Self::new_with_policy(limit,batch,chat),
             initBudgetTransferred=>*self=Self::budget_transferred(),
             initUnknownClosed=>*self=Self::unknown_closed(),
+            initModelIntent=>*self=Self::model_intent(batch,chat),
+            initPublished=>*self=Self::published(batch,chat),
+            initLateFollowUp=>*self=Self::late_follow_up(batch,chat),
+            initBudgetPending=>*self=Self::budget_pending(batch,chat),
+            initClosedReceipt=>*self=Self::closed_receipt(batch,chat),
             TrySuccessor(cookie:u64,runId:u64)=>{
                 self.configure(1,"refused-successor",cookie,runId);
                 let before=self.runtime().snapshot()?;

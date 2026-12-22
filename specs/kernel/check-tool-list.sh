@@ -9,6 +9,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source ../check-lib.sh
+require_tools
+SHARD_GATE=1
 model=tool_list.qnt
 seeds=(Queued Script Reduced Limited Paired)
 export TLC_CONFIG=$PWD/tlc.json
@@ -27,18 +29,32 @@ python3 nested_gen.py --check
 quint typecheck "$model"
 # The old rules: one module for each fault.
 quint typecheck tool_list_faults.qnt
-# Each fixed run, and each seed test: real actions reach each seed.
-quint test "$model" --main=tool_list_fixed --max-samples=1 | require_quint_tests
-samples "$model" tool_list_fixed --max-samples=10000
-for seed in "${seeds[@]}"; do
-  samples "$model" tool_list_fixed --init="init$seed" --max-samples=10000
-done
+# The gate has these units of work for SHARD: see in_shard in check-lib.sh.
+# The first unit has the fixed runs and the random simulations. Each search
+# from an initial state is one unit, and each row of tool_list_cases.tsv is
+# one unit. Each part does the checks above and writes the model files.
+if in_shard; then
+  # Each fixed run, and each seed test: real actions reach each seed.
+  quint test "$model" --main=tool_list_fixed --max-samples=1 | require_quint_tests
+  samples "$model" tool_list_fixed --max-samples=10000
+  for seed in "${seeds[@]}"; do
+    samples "$model" tool_list_fixed --init="init$seed" --max-samples=10000
+  done
+  quint test tool_list_trace.qnt --main=tool_list_trace --match="refine_.*Test" --max-samples=1 | require_quint_tests
+  samples tool_list_trace.qnt tool_list_trace --init=traceInit --step=traceStep --max-samples=5000
+fi
 # One small model file for each TLC search. See tool_list_gen.py.
 python3 tool_list_gen.py --bounded "$work"
 cd "$work"
-tlc_search positive tool_list_bounded.qnt tool_list_bounded boundedInit Safe --step=boundedStep
+if in_shard; then
+  tlc_search positive tool_list_bounded.qnt tool_list_bounded boundedInit Safe --step=boundedStep
+fi
 for seed in "${seeds[@]}"; do
-  tlc_search positive "tool_list_bounded_${seed,,}.qnt" "tool_list_bounded_${seed,,}" "bounded$seed" Safe --step=boundedStep
+  if in_shard; then
+    # The file name has the seed in lowercase. Bash 3.2 of macOS has no `${seed,,}`.
+    lower=$(tr '[:upper:]' '[:lower:]' <<< "$seed")
+    tlc_search positive "tool_list_bounded_$lower.qnt" "tool_list_bounded_$lower" "bounded$seed" Safe --step=boundedStep
+  fi
 done
 # One row for each old rule: the fixed runs state the broken invariant, and
 # TLC finds a counterexample for that invariant from the seed.
@@ -48,5 +64,3 @@ fault() { # name, fixed runs, invariant, seed
 }
 tlc_fault_rows "$here/tool_list_cases.tsv" fault
 cd "$here"
-quint test tool_list_trace.qnt --main=tool_list_trace --match="refine_.*Test" --max-samples=1 | require_quint_tests
-samples tool_list_trace.qnt tool_list_trace --init=traceInit --step=traceStep --max-samples=5000

@@ -16,6 +16,14 @@ mod framing_tests;
 mod lifecycle_trace;
 #[cfg(test)]
 mod state_tests;
+/// The corpus functions of the trace tests, from the source file of
+/// `sawyer-runtime`. This crate must not depend on `sawyer-runtime`, also
+/// not for tests: see `tests/mcp_boundary.rs`. Thus the tests compile the
+/// file as a module of their own.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../../src/conformance/corpus.rs"]
+mod trace_corpus;
 
 pub use client::{Client, Config, Connection, Error};
 pub(crate) use operation::{Call, CallToolParams, Event, McpMethod};

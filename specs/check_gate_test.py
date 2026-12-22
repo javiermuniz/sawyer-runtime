@@ -1,4 +1,4 @@
-"""Reject a zero-status checker response unless it actually reports a proof."""
+"""Tests of the gate functions of check-lib.sh and of one_main.py."""
 import os
 from pathlib import Path
 import subprocess
@@ -145,6 +145,112 @@ class QuintOneTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("the model file has no module model_absent", result.stderr)
         self.assertNotIn("quint ran", result.stdout)
+
+
+class GateFunctionTests(unittest.TestCase):
+    """The functions of check-lib.sh that refuse an old tool or an empty result."""
+
+    def gate(self, body, tools=None, stdin=""):
+        """Run `body` after check-lib.sh, with replacement tools first on PATH."""
+        with tempfile.TemporaryDirectory(prefix="quint-gate-") as directory:
+            root = Path(directory)
+            for name, text in (tools or {}).items():
+                (root / name).write_text("#!/bin/sh\n" + text)
+                (root / name).chmod(0o700)
+            (root / "log").write_text(stdin)
+            library = Path(__file__).with_name("check-lib.sh")
+            # check-lib.sh can put Java of Homebrew first, so PATH changes after it.
+            (root / "gate.sh").write_text(
+                f'source {library}\nPATH="{root}:$PATH"\ncd {root}\n{body}\n'
+            )
+            return subprocess.run(
+                ["bash", str(root / "gate.sh")], capture_output=True, text=True, timeout=15
+            )
+
+    def test_an_old_tool_fails_with_its_name(self):
+        java = "echo 'openjdk version \"%s\" 2024-10-15' >&2\n"
+        good = "exit 0\n"
+        cases = [
+            ("21.0.5", good, 0, ""),
+            ("17", good, 0, ""),
+            ("1.8.0_461", good, 1, "need Java 17 or later, and `java` on PATH is Java 8"),
+            ("11.0.2", good, 1, "need Java 17 or later, and `java` on PATH is Java 11"),
+            ("21.0.5", "exit 1\n", 1, "need Python 3.11 or later"),
+        ]
+        for version, python, expected, message in cases:
+            with self.subTest(version=version, python=python):
+                tools = {"java": java % version, "python3": python, "quint": good}
+                result = self.gate("require_tools", tools)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertIn(message, result.stderr)
+
+    def test_a_slow_check_fails_at_its_deadline(self):
+        # The replacement Quint is silent for 3 seconds. The deadline of one
+        # call is 1 second, and the default deadline is 1200 seconds.
+        quint = "sleep 3\necho 'The outcome is: NoError'\necho '[ok] No violation found'\n"
+        for deadline, expected in (("BOUNDED_DEADLINE=1 ", 124), ("", 0)):
+            with self.subTest(deadline=deadline):
+                result = self.gate(deadline + "bounded_verify fixture", {"quint": quint})
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+    def test_the_parts_of_a_gate_have_each_unit_one_time(self):
+        # A gate with 23 units: one unit, a loop of units, and fault rows.
+        body = (
+            "SHARD_GATE=1\nif in_shard; then echo base; fi\n"
+            "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do if in_shard; then echo search$i; fi; done\n"
+            "row() { echo row$1; }\n"
+            "printf '%s\\tt\\ti\\ts\\n' a b c d e f g h i j > rows.tsv\n"
+            "tlc_fault_rows rows.tsv row | grep -v counterexample\n"
+        )
+        units = sorted(["base"] + [f"search{i}" for i in range(1, 13)] + [f"row{c}" for c in "abcdefghij"])
+        for count in range(1, 6):
+            seen = []
+            for part in range(1, count + 1):
+                result = subprocess.run(
+                    ["bash", "-c", f"source {Path(__file__).with_name('check-lib.sh')}\ncd $(mktemp -d)\n{body}"],
+                    env={**os.environ, "SHARD": f"{part}/{count}"}, capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                seen += result.stdout.split()
+            with self.subTest(count=count):
+                self.assertEqual(sorted(seen), units)
+
+    def test_a_wrong_part_fails(self):
+        library = Path(__file__).with_name("check-lib.sh")
+        cases = [("3/2", "true"), ("0/2", "true"), ("x", "true"), ("2/2", "in_shard")]
+        for shard, body in cases:
+            with self.subTest(shard=shard):
+                result = subprocess.run(
+                    ["bash", "-c", f"source {library}\n{body}"],
+                    env={**os.environ, "SHARD": shard}, capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+    def test_a_filter_with_no_test_fails(self):
+        cases = [("  2 passing (10ms)\n", 0), ("  0 passing (1ms)\n", 1), ("\n", 1)]
+        for output, expected in cases:
+            with self.subTest(output=output):
+                result = self.gate("require_quint_tests < log", stdin=output)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, output)
+
+    def test_a_witness_with_a_zero_total_fails(self):
+        log = (
+            "WFirst was witnessed in 0 trace(s) out of 500 explored (0.00%)\n"
+            "WSecond was witnessed in 0 trace(s) out of 500 explored (0.00%)\n"
+            "WFirst was witnessed in 2 trace(s) out of 500 explored (0.40%)\n"
+            "WSecond was witnessed in 0 trace(s) out of 500 explored (0.00%)\n"
+        )
+        cases = [
+            ("WFirst", 0, "witness total: WFirst 2"),
+            ("WFirst WSecond", 1, "the witness WSecond has no trace"),
+            ("WFirst WAbsent", 1, "the witness WAbsent has no trace"),
+        ]
+        for names, expected, message in cases:
+            with self.subTest(names=names):
+                result = self.gate(f"require_witnesses log {names}", stdin=log)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertIn(message, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
