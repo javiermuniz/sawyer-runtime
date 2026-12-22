@@ -2,7 +2,8 @@
 //! reachable prefix uses the kernel to archive one earlier unknown execution
 //! and then close a mixed batch; no checkpoint state is fabricated.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use quint_connect::{quint_run, switch, Driver, Result, State, Step};
+use quint_connect::{switch, Driver, Result, State, Step};
+use sawyer_runtime::conformance::corpus::{self, Corpus, Counts};
 use sawyer_runtime::{
     checkpoint::*,
     policy::*,
@@ -12,7 +13,7 @@ use sawyer_runtime::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 mod common;
@@ -297,6 +298,8 @@ struct UnknownDriver {
     fenced: bool,
     reopens: u64,
     receipts: BTreeSet<u64>,
+    /// The number of steps of each action of the replay.
+    counts: Counts,
 }
 impl Default for UnknownDriver {
     fn default() -> Self {
@@ -320,6 +323,7 @@ impl Default for UnknownDriver {
             fenced: false,
             reopens: 0,
             receipts: BTreeSet::new(),
+            counts: Default::default(),
         }
     }
 }
@@ -520,6 +524,29 @@ fn image(s: &Checkpoint) -> Image {
     }
 }
 impl UnknownDriver {
+    /// The initial state of the model. The counts stay.
+    fn reset(&mut self) {
+        let counts = self.counts.clone();
+        *self = Self {
+            counts,
+            ..Self::default()
+        };
+    }
+    /// A seed state of the model, from the real calls of its seed test:
+    /// the successor, then the answer of the model, then the grant.
+    fn seed(&mut self, answered: bool, prepared: bool) {
+        self.reset();
+        self.admit(3, 1);
+        self.successor(1);
+        if answered {
+            self.model(1);
+            self.model_answer(1, false);
+        }
+        if prepared {
+            self.authorize(1);
+            self.grant(1);
+        }
+    }
     fn runtime(&self) -> &Runtime {
         self.runtime.as_ref().unwrap()
     }
@@ -704,8 +731,18 @@ impl Driver for UnknownDriver {
     type State = Projection;
     #[allow(non_snake_case)]
     fn step(&mut self, step: &Step) -> Result {
+        *self
+            .counts
+            .lock()
+            .unwrap()
+            .entry(step.action_taken.clone())
+            .or_default() += 1;
         switch!(step {
-            init=>*self=Self::default(),
+            init=>self.reset(),
+            // A seed of the model. The real calls of its seed test make it.
+            initSucceeded=>self.seed(false,false),
+            initAnswered=>self.seed(true,false),
+            initPrepared=>self.seed(true,true),
             Admit(id:u64,outcome:u64)=>self.admit(id,outcome),
             Claim(outcome:u64)=>self.claim(outcome),
             Successor(outcome:u64)=>self.successor(outcome),
@@ -725,15 +762,57 @@ impl Driver for UnknownDriver {
         })
     }
 }
-#[quint_run(
-    spec = "specs/kernel/unknown_successor.qnt",
-    main = "unknown_successor_fixed",
-    max_samples = 256,
-    max_steps = 40
-)]
+/// Each action that `unknown_successor_fixed` can take. Each one has a
+/// minimum of 10 in the sum of the fixed corpora. Only a fault module can
+/// take `ProjectWithoutSuccessor`.
+const ACTIONS: [&str; 13] = [
+    "Admit",
+    "Successor",
+    "TrySuccessor",
+    "RequestModel",
+    "ModelAnswer",
+    "AuthorizeNext",
+    "GrantNext",
+    "ReserveNext",
+    "Crash",
+    "Reopen",
+    "Claim",
+    "LateModelAnswer",
+    "Idle",
+];
+/// The initial states of the fixed corpora: `init`, and the seeds of the
+/// model. `ReserveNext` is 7 steps from `init`, and the corpus from `init`
+/// does not take it. The corpora from the seeds take it. A fixed run of this
+/// model has no record of its actions, so `Corpus::tests` cannot replay it.
+const INITIAL: [&str; 4] = ["init", "initSucceeded", "initAnswered", "initPrepared"];
+
+#[test]
 #[ignore = "needs the quint CLI; run by ci.yml"]
-fn quint_unknown_successor() -> impl Driver {
-    UnknownDriver::default()
+fn quint_unknown_successor() -> Result {
+    let corpus = |init| Corpus {
+        name: "unknown_successor",
+        spec: corpus::spec("specs/kernel/unknown_successor.qnt"),
+        main: "unknown_successor_fixed",
+        init,
+        step: "step",
+        max_steps: 40,
+    };
+    let counts: Counts = Default::default();
+    let driver = || UnknownDriver {
+        counts: counts.clone(),
+        ..UnknownDriver::default()
+    };
+    let mut total: BTreeMap<String, u64> = BTreeMap::new();
+    for init in INITIAL {
+        counts.lock().unwrap().clear();
+        corpus(init).fixed(init, driver(), 256)?;
+        let name = format!("unknown_successor {init}");
+        for (action, count) in corpus::fixed_counts(&name, &counts, init, 256) {
+            *total.entry(action).or_default() += count;
+        }
+    }
+    corpus::at_least("unknown_successor", &total, &ACTIONS, 10);
+    corpus("init").explore(UnknownDriver::default, 256)
 }
 
 #[test]
