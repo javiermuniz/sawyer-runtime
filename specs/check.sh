@@ -101,7 +101,13 @@ initPendingOnly 4
 initPreservedPending 4
 EDIT_PROOFS
   elif [[ "$model" == unknown_successor ]]; then
-    bounded_verify specs/kernel/unknown_successor.qnt --main=unknown_successor_fixed --max-steps=5 --invariant=Safe
+    # ReserveNext is 7 steps from `init`. The seed tests show that real actions
+    # reach each seed. Five steps from initAnswered have the reservation, the
+    # crash, and the reopen. Five steps from initPrepared also have the claim
+    # after the reopen.
+    for initial in init initSucceeded initAnswered initPrepared; do
+      bounded_verify specs/kernel/unknown_successor.qnt --main=unknown_successor_fixed --init="$initial" --max-steps=5 --invariant=Safe
+    done
     # The old rules with a search: the fixed runs state the broken invariant,
     # and TLC finds a counterexample for it. The rows after `CASES` below
     # have the old rules with a fixed run only.
@@ -162,6 +168,11 @@ NESTED_EDIT_TESTS
     while read -r variant initial invariant; do
       # Quint can exit before a long trace drains to the pipe. Capture only the summary.
       if output=$(quint_one run specs/kernel/edits_faults.qnt --main="edits_$variant" --init="$initial" --invariant="$invariant" --max-samples=2000 --max-steps=35 --seed=0x51a7 --verbosity=1 2>&1); then
+  if [[ "$model" == unknown_successor ]]; then
+    for initial in initSucceeded initAnswered initPrepared; do
+      quint run specs/kernel/unknown_successor.qnt --main=unknown_successor_fixed --init="$initial" --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=Safe
+    done
+  fi
         echo "expected edit counterexample: $variant" >&2
         exit 1
       fi
