@@ -1097,7 +1097,7 @@ A model file with many modules is too large for Quint: Quint 0.33.1 gives no res
 
 CI (`.github/workflows/ci.yml`) runs these jobs on each pull request and on each push to `main`:
 
-- `model-check`: one job for each model of the table above, with Quint 0.33.1, Java 21, and Python 3.12. Each job runs the gate of its model.
+- `model-check`: one job for each model of the table above, with Quint 0.33.1, Java 21, and Python 3.12. Each job runs the gate of its model. The gates of `nested` and `tool_list` run in four and three jobs, because their searches are too long for one job on a runner with 4 cores. `SHARD=k/n` selects part k of n parts of such a gate. The first unit of a gate has its fixed runs and simulations, and each search and each fault row is one more unit. Unit number i is in the part (i mod n) + 1, so the parts together have each unit one time. These jobs give each TLC search a deadline of 3600 seconds.
 - `model-replay`: the replay command above, with `QUINT_SEED=1` and Quint 0.33.1.
 
 If you change a model or the weights of a trace step, measure the fixed corpus of its replay again. Add `--mbt --n-traces=N --seed=1 --out-itf=<dir>/t{seq}.itf.json` to `quint run`, and count the values of `mbt::actionTaken`.

@@ -68,6 +68,31 @@ tlc_search() {
     --init="$init" --invariant="$invariant" --verbosity=3 "$@"
 }
 
+# A gate with many searches can run in parts, each part in its own CI job.
+# SHARD=k/n selects part k of n parts. With no SHARD, a gate runs each unit.
+# A gate that has parts calls `in_shard` one time before each unit of work,
+# in the same order in each part. Unit number i, from 0, is in the part
+# (i mod n) + 1. Thus each unit is in exactly one part, and the parts
+# together have each unit.
+# usage: SHARD_GATE=1, and then: if in_shard; then <one unit of work>; fi
+SHARD=${SHARD:-1/1}
+if ! [[ "$SHARD" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]] || [[ "${SHARD%/*}" -gt "${SHARD#*/}" ]]; then
+  echo "SHARD must be k/n with 1 <= k <= n, and it is: $SHARD" >&2
+  exit 2
+fi
+shard_unit=0
+in_shard() {
+  # A gate with parts sets SHARD_GATE. In a different gate, a part would
+  # skip rows with no message.
+  if [[ "$SHARD" != 1/1 && -z "${SHARD_GATE:-}" ]]; then
+    echo "this gate has no parts, and SHARD is: $SHARD" >&2
+    exit 2
+  fi
+  local mine=$(( shard_unit % ${SHARD#*/} == ${SHARD%/*} - 1 ))
+  shard_unit=$((shard_unit + 1))
+  [[ "$mine" -eq 1 ]]
+}
+
 # One row for each old rule of a model. A row has four fields with a tab
 # between them: the name of the fault, the fixed runs that state the broken
 # invariant, that invariant, and the seed of the search. The command gets the
@@ -77,8 +102,11 @@ tlc_search() {
 tlc_fault_rows() {
   local rows=0 name tests invariant seed
   while IFS=$'\t' read -r name tests invariant seed; do
-    "$2" "$name" "$tests" "$invariant" "$seed"
-    echo "counterexample: $name breaks $invariant from $seed"
+    # Each row is one unit of work: see in_shard.
+    if in_shard; then
+      "$2" "$name" "$tests" "$invariant" "$seed"
+      echo "counterexample: $name breaks $invariant from $seed"
+    fi
     rows=$((rows+1))
   done < "$1"
   if [[ "$rows" -eq 0 ]]; then echo "no fault row was checked" >&2; exit 1; fi
