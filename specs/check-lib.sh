@@ -91,6 +91,26 @@ require_tests() { awk '{print} /^test result: ok\. [1-9][0-9]* passed;/ {ran=1} 
 # usage: quint test ... | require_quint_tests
 require_quint_tests() { awk '{print} /^[[:space:]]*[1-9][0-9]* passing/ {ran=1} END {exit !ran}'; }
 
+# Fail if a witness has a total of zero in the output of `quint run
+# --witnesses`. The log can have the output of many runs. The total of a
+# witness is the sum of its counts in these runs. A witness with no line in
+# the log also fails.
+# usage: require_witnesses <log file> <witness>...
+require_witnesses() {
+  local log=$1 name total failed=0
+  shift
+  for name in "$@"; do
+    # A line is, for example, `WNoWork was witnessed in 12 trace(s) out of 500 explored (2.40%)`.
+    total=$(awk -v name="$name" '$1 == name && $2 == "was" && $3 == "witnessed" {sum += $5; seen = 1} END {print seen ? sum : "absent"}' "$log")
+    echo "witness total: $name $total"
+    if [[ "$total" == absent || "$total" -eq 0 ]]; then
+      echo "the witness $name has no trace in the simulation" >&2
+      failed=1
+    fi
+  done
+  return "$failed"
+}
+
 # A Quint command for one module of a file with many modules, for example a
 # file with the module of each old rule. Quint gets a copy of the file with
 # only the modules that the main module needs: see one_main.py. The copy is

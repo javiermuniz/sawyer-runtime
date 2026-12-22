@@ -13,10 +13,18 @@ run quint typecheck presentation_trace.qnt
 run quint typecheck presentation.qnt
 run quint test presentation.qnt --main=host_presentation_fixed --max-samples=1
 witnesses=(WSequentialEnd WParallelEnd WUncertainFlush WFailedFlush WActiveResumeEnd WSuccessorEnd WNoWork)
+witness_log=$(mktemp)
+trap 'rm -f "$witness_log"' EXIT
 for initial in init initParallel initSequential initResume initUnpaired; do
-  run quint run presentation.qnt --main=host_presentation_fixed --init="$initial" --max-samples=100000 --max-steps=40 --seed=0x51a7 --invariant=Safe --witnesses "${witnesses[@]}"
+  run quint run presentation.qnt --main=host_presentation_fixed --init="$initial" --max-samples=100000 --max-steps=40 --seed=0x51a7 --invariant=Safe --witnesses "${witnesses[@]}" | tee -a "$witness_log"
 done
-run quint run presentation.qnt --main=host_presentation_fixed --step=completionStep --max-samples=5000 --max-steps=40 --seed=0x51a7 --invariant=Safe --witnesses WSequentialEnd WParallelEnd
+# One initial state can have a count of zero for a witness. The total of each
+# witness in the five simulations must not be zero: see README.md.
+require_witnesses "$witness_log" "${witnesses[@]}"
+: > "$witness_log"
+run quint run presentation.qnt --main=host_presentation_fixed --step=completionStep --max-samples=5000 --max-steps=40 --seed=0x51a7 --invariant=Safe --witnesses WSequentialEnd WParallelEnd | tee -a "$witness_log"
+# This simulation is in the gate for the complete rounds, so it must have both ends.
+require_witnesses "$witness_log" WSequentialEnd WParallelEnd
 faults_run=0
 while read -r fault invariant; do
   faults_run=$((faults_run + 1))
