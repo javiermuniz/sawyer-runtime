@@ -184,6 +184,48 @@ class GateFunctionTests(unittest.TestCase):
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 self.assertIn(message, result.stderr)
 
+    def test_a_slow_check_fails_at_its_deadline(self):
+        # The replacement Quint is silent for 3 seconds. The deadline of one
+        # call is 1 second, and the default deadline is 1200 seconds.
+        quint = "sleep 3\necho 'The outcome is: NoError'\necho '[ok] No violation found'\n"
+        for deadline, expected in (("BOUNDED_DEADLINE=1 ", 124), ("", 0)):
+            with self.subTest(deadline=deadline):
+                result = self.gate(deadline + "bounded_verify fixture", {"quint": quint})
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+    def test_the_parts_of_a_gate_have_each_unit_one_time(self):
+        # A gate with 23 units: one unit, a loop of units, and fault rows.
+        body = (
+            "SHARD_GATE=1\nif in_shard; then echo base; fi\n"
+            "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do if in_shard; then echo search$i; fi; done\n"
+            "row() { echo row$1; }\n"
+            "printf '%s\\tt\\ti\\ts\\n' a b c d e f g h i j > rows.tsv\n"
+            "tlc_fault_rows rows.tsv row | grep -v counterexample\n"
+        )
+        units = sorted(["base"] + [f"search{i}" for i in range(1, 13)] + [f"row{c}" for c in "abcdefghij"])
+        for count in range(1, 6):
+            seen = []
+            for part in range(1, count + 1):
+                result = subprocess.run(
+                    ["bash", "-c", f"source {Path(__file__).with_name('check-lib.sh')}\ncd $(mktemp -d)\n{body}"],
+                    env={**os.environ, "SHARD": f"{part}/{count}"}, capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                seen += result.stdout.split()
+            with self.subTest(count=count):
+                self.assertEqual(sorted(seen), units)
+
+    def test_a_wrong_part_fails(self):
+        library = Path(__file__).with_name("check-lib.sh")
+        cases = [("3/2", "true"), ("0/2", "true"), ("x", "true"), ("2/2", "in_shard")]
+        for shard, body in cases:
+            with self.subTest(shard=shard):
+                result = subprocess.run(
+                    ["bash", "-c", f"source {library}\n{body}"],
+                    env={**os.environ, "SHARD": shard}, capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
     def test_a_filter_with_no_test_fails(self):
         cases = [("  2 passing (10ms)\n", 0), ("  0 passing (1ms)\n", 1), ("\n", 1)]
         for output, expected in cases:

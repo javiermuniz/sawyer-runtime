@@ -158,8 +158,9 @@ jobs:
   # later, and Python 3.11 or later. Quint gets Apalache 0.62.4 on its first
   # check.
   #
-  # A bounded check has a deadline of 1200 seconds, and a TLC search has a
-  # deadline of 900 seconds. A gate has many of them, so the timeout of a job
+  # A bounded check has a deadline of 1200 seconds (3600 seconds for one
+  # check of the MCP gate), and a TLC search has a deadline of 900 seconds
+  # (3600 seconds in the jobs of the nested and tool list gates). A gate has many of them, so the timeout of a job
   # is larger than one deadline. A gate that fails or that is too slow fails
   # the job. Do not decrease a depth or a sample count to make a job pass.
   model-check:
@@ -182,7 +183,8 @@ jobs:
           - {model: edits, minutes: 240}
           - {model: store, minutes: 240}
           - {model: cancellation, minutes: 60}
-          - {model: mcp, minutes: 150}
+          # One bounded check of this gate has a deadline of 3600 seconds.
+          - {model: mcp, minutes: 240}
           - {model: host, minutes: 180}
           - {model: tool_retention, minutes: 120}
           # This gate also runs the replays of its model on the real code.

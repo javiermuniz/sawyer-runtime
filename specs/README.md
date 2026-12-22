@@ -44,8 +44,8 @@ The file paths in the second column are relative to `specs/`.
 
 Each model has an invariant `Safe`: a conjunction of named predicates on one state. This document uses these terms for the methods that examine an invariant:
 
-- **Bounded check.** Apalache examines each state that is at most N steps from one initial state (`bounded_verify` in `check-lib.sh`). It says nothing about a state that is more than N steps away. A bounded check has a deadline of 1200 seconds.
-- **Exhaustive search.** TLC visits each state that it can reach (`tlc_search` in `check-lib.sh`, `host/tlc_verify.py`). For a model with a finite state space, the search visits the full reachable state space. For `nested` and `tool_list`, a step counter in the model file limits the search to the states that are at most N steps from the initial state. Each section gives the bound. A search has a deadline of 900 seconds.
+- **Bounded check.** Apalache examines each state that is at most N steps from one initial state (`bounded_verify` in `check-lib.sh`). It says nothing about a state that is more than N steps away. A bounded check has a deadline of 1200 seconds. One check has 3600 seconds, because its measured time is above 1200 seconds: `mcp_lifecycle_fixed` for 8 steps from `init`.
+- **Exhaustive search.** TLC visits each state that it can reach (`tlc_search` in `check-lib.sh`, `host/tlc_verify.py`). For a model with a finite state space, the search visits the full reachable state space. For `nested` and `tool_list`, a step counter in the model file limits the search to the states that are at most N steps from the initial state. Each section gives the bound. A search has a deadline of 900 seconds. `TLC_DEADLINE` gives a different deadline in seconds, for a machine with few cores.
 - **Random simulation.** `quint run` takes a number of random runs (samples) with a maximum number of steps, from a seed. It finds a violation only if a sampled run has one.
 - **Fixed run.** `quint test` executes a `run` of the model: one fixed sequence of actions with an expected result.
 - **Fault module.** An instance of a model with one rule broken. The gate fails if the method of the row does not find a violation in it. A fault module shows that a predicate can detect a defect. A predicate with no fault module can be true by definition, and the gate cannot tell.
@@ -973,7 +973,7 @@ With no fault, `NoCrossConnection`, `NoPermissionAfterStop`, `SelectedTerminalEn
 
 Checks of `Safe`:
 
-- Bounded check: `mcp_lifecycle_fixed`, 8 steps from `init`, 6 steps from `initSubmitted`, and 4 steps from each of `initSelected` and `initMixed`.
+- Bounded check: `mcp_lifecycle_fixed`, 8 steps from `init`, 6 steps from `initSubmitted`, and 4 steps from each of `initSelected` and `initMixed`. The check from `init` has a deadline of 3600 seconds.
 - Bounded check: `mcp_catalog_fixed`, 10 steps from `init` and 4 steps from `initPublished`.
 - Random simulation: 20000 samples, 40 steps, seed `0x51a7`, for `mcp_lifecycle_fixed` from each of its four initial states and for `mcp_catalog_fixed` from each of its two initial states. Each one runs one time with the step `step` and one time with the step `traceStep`.
 - Random simulation: `mcp_lifecycle_three`, 20000 samples, 40 steps, seed `0x51a7`, from `init` with the step `traceStep`.

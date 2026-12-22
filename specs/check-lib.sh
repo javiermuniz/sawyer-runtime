@@ -4,8 +4,9 @@ set -euo pipefail
 # `model-check` of .github/workflows/ci.yml runs `bash specs/check.sh <model>`
 # for one model in each job of its matrix. With no argument, check.sh checks
 # each model.
-# Each bounded check has a deadline of 1200 seconds, and each TLC search has
-# a deadline of 900 seconds. Keep the depth of a check. A slow check fails
+# Each bounded check has a deadline of 1200 seconds, but one check of the MCP
+# gate has 3600 seconds. Each TLC search has a deadline of 900 seconds, and
+# TLC_DEADLINE can give a different one. Keep the depth of a check. A slow check fails
 # the gate with the exit code 124. The gate does not skip it.
 check_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -56,7 +57,9 @@ require_tools() {
 # defect of an old rule gives no evidence.
 # usage: tlc_search positive|negative <model file> <main> <init> <invariant> [quint option...]
 # TLC_CONFIG names the file with the heap and the workers of TLC. The default
-# is specs/host/tlc.json.
+# is specs/host/tlc.json. The deadline of a search is 900 seconds.
+# TLC_DEADLINE gives a different deadline in seconds, for a machine with few
+# cores: see host/tlc_verify.py.
 tlc_search() {
   local expect=$1 file=$2 main=$3 init=$4 invariant=$5
   shift 5
@@ -134,8 +137,11 @@ quint_one() {
 }
 
 # A bounded check with Apalache: each state that is at most `--max-steps`
-# steps from the initial state. The deadline is 1200 seconds. The result must
-# have exit code 0 and the report of Apalache with no violation.
+# steps from the initial state. The deadline is 1200 seconds. BOUNDED_DEADLINE
+# gives one call a different deadline in seconds. Use it only for a check
+# with a measured time above 1200 seconds, and keep the depth of the check.
+# The result must have exit code 0 and the report of Apalache with no
+# violation.
 # Two gates that run at the same time must not share one Apalache server.
 # If APALACHE_ENDPOINT is set, for example to `localhost:18850`, each bounded
 # check uses the server at that address.
@@ -148,7 +154,7 @@ import signal
 import subprocess
 import sys
 
-timeout_seconds = 1200
+timeout_seconds = int(os.environ.get("BOUNDED_DEADLINE", "1200"))
 process = subprocess.Popen(
     ["quint", "verify", *sys.argv[1:]], start_new_session=True,
     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
