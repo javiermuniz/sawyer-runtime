@@ -265,6 +265,26 @@ module lane_protocol {
       Renew(outcome),Successor(cookie,runId,outcome),SuccessorWithReleased(cookie,runId,outcome,Set(id)),TrySuccessor(cookie,runId),ObserveReceipt,PublishEffect,
       Crash,Reopen(outcome),WorkerRead,WorkerSleep,WorkerWake,Idle}
   }
+  // A weighted step for the trace corpus. Each step of ownerStep is also a
+  // step of traceStep. The caller is the live owner of the current run, if
+  // there is one. The store call succeeds, or it loses only its answer.
+  // Thus the store accepts most calls of the owner. In traceStep, the caller
+  // is the owner in 1 of 6 calls, and the store call fails in 2 of 4.
+  action ownerStep = {
+    nondet id=CONTROL_IDS.oneOf()
+    nondet kind=Set(STEER,FOLLOW_UP,PAUSE,RESUME,CANCEL,OBSERVATION).oneOf()
+    nondet payload=Set(0,1).oneOf()
+    nondet outcome=Set(1,3).oneOf()
+    nondet cookie=(if(v.held>0) Set(v.held) else CONTROL_IDS).oneOf()
+    nondet runId=Set(memory.runId).oneOf()
+    nondet budget=Set(false,true).oneOf()
+    nondet withTools=Set(false,true).oneOf()
+    nondet oneAtATime=Set(false,true).oneOf()
+    any {Admit(id,kind,payload,outcome),DeliverChild(id,outcome),Claim(outcome),Release(cookie,runId,outcome),ModelChoice(cookie,runId,outcome,true,oneAtATime),
+      ModelEnd(cookie,runId,withTools,outcome),Close(cookie,runId,budget,outcome),CloseFailure(cookie,runId,outcome),
+      Renew(outcome),Successor(cookie,runId,outcome),SuccessorWithReleased(cookie,runId,outcome,Set(id)),TrySuccessor(cookie,runId),ObserveReceipt,PublishEffect,
+      Crash,Reopen(outcome),WorkerRead,WorkerSleep,WorkerWake,Idle}
+  }
   val ReceiptIsDurable = g.receipts.listAll(r=>entries(disk).exists(c=>sameMeaning(c,r)))
   val OneMeaningPerId = CONTROL_IDS.forall(id=>g.accepted.get(id).id==0 or sameMeaning(disk.controls.get(id),g.accepted.get(id)))
     and CONTROL_IDS.forall(a=>CONTROL_IDS.forall(b=>a==b or g.accepted.get(a).id==0 or g.accepted.get(b).id==0 or g.accepted.get(a).sequence!=g.accepted.get(b).sequence))
@@ -402,6 +422,35 @@ module lane_protocol {
     .expect(disk==BUDGET_DISK and memory==BUDGET_DISK and v==BUDGET_V and g==BUDGET_G)
   run closedPrefixTest = initWith(1).then(Claim(1)).then(Model(1,1,1)).then(PublishEffect).then(CloseFailure(1,1,1)).then(Admit(1,CANCEL,0,1)).then(ObserveReceipt)
     .expect(disk==CLOSED_DISK and memory==CLOSED_DISK and v==CLOSED_V and g==CLOSED_G)
+  // Three seeds for the trace corpus. Random steps from `init` reach these
+  // states in very few runs. Each prefix test compares each modeled field.
+  pure val PUBLISHED_TICKET:Ticket = {owner:1,runId:1,operation:1}
+  // The model request has its intent in the store, and the caller does not
+  // have the effect: PublishEffect is possible in the next step.
+  pure val INTENT_V = LIVE.with("held",1).with("cookies",Set(1)).with("revision",2).with("returned",[PUBLISHED_TICKET])
+  pure val INTENT_G = HISTORY.with("owners",[CLOSE_WRITE]).with("intents",[PUBLISHED_TICKET])
+  action initModelIntent = all {disk'=PUBLISHED_DISK,memory'=PUBLISHED_DISK,v'=INTENT_V,g'=INTENT_G}
+  run modelIntentPrefixTest = initWith(1).then(Claim(1)).then(Model(1,1,1))
+    .expect(disk==PUBLISHED_DISK and memory==PUBLISHED_DISK and v==INTENT_V and g==INTENT_G)
+  // The caller also has the effect: ModelEnd and CloseFailure are possible
+  // in the next step.
+  pure val PUBLISHED_DISK = EMPTY.with("owner",1).with("ownerActive",true).with("operation",1).with("rounds",1).with("phase","model").with("active",PUBLISHED_TICKET)
+  pure val PUBLISHED_V = LIVE.with("held",1).with("cookies",Set(1)).with("revision",2)
+  pure val PUBLISHED_G = HISTORY.with("owners",[CLOSE_WRITE]).with("intents",[PUBLISHED_TICKET]).with("publications",[PUBLISHED_TICKET])
+  action initPublished = all {disk'=PUBLISHED_DISK,memory'=PUBLISHED_DISK,v'=PUBLISHED_V,g'=PUBLISHED_G}
+  run publishedPrefixTest = initWith(1).then(Claim(1)).then(Model(1,1,1)).then(PublishEffect)
+    .expect(disk==PUBLISHED_DISK and memory==PUBLISHED_DISK and v==PUBLISHED_V and g==PUBLISHED_G)
+  // The run is closed, and a late follow-up waits for run 2. The owner can
+  // release that follow-up: SuccessorWithReleased is possible in the next step.
+  pure val LATE_FOLLOW_UP:Control = {id:1,kind:FOLLOW_UP,payload:0,sequence:1,admission:1,target:2,disposition:"pending"}
+  pure val LATE_FOLLOW_UP_DISK = EMPTY.with("owner",1).with("ownerActive",true).with("operation",1).with("rounds",1).with("phase","closed")
+    .with("controls",EMPTY.controls.set(1,LATE_FOLLOW_UP))
+  pure val LATE_FOLLOW_UP_V = LIVE.with("held",1).with("cookies",Set(1)).with("revision",5).with("replies",[LATE_FOLLOW_UP])
+  pure val LATE_FOLLOW_UP_G = PUBLISHED_G.with("accepted",HISTORY.accepted.set(1,LATE_FOLLOW_UP)).with("owners",[CLOSE_WRITE,CLOSE_WRITE,CLOSE_WRITE])
+  action initLateFollowUp = all {disk'=LATE_FOLLOW_UP_DISK,memory'=LATE_FOLLOW_UP_DISK,v'=LATE_FOLLOW_UP_V,g'=LATE_FOLLOW_UP_G}
+  run lateFollowUpPrefixTest = initWith(1).then(Claim(1)).then(Model(1,1,1)).then(PublishEffect)
+    .then(ModelEnd(1,1,false,1)).then(Close(1,1,false,1)).then(Admit(1,FOLLOW_UP,0,1))
+    .expect(disk==LATE_FOLLOW_UP_DISK and memory==LATE_FOLLOW_UP_DISK and v==LATE_FOLLOW_UP_V and g==LATE_FOLLOW_UP_G)
   run acknowledgedRestartTest = init.then(Admit(1,STEER,0,1)).then(ObserveReceipt).then(Crash).then(Reopen(1))
     .expect(ReceiptIsDurable and not(NeverRecoveredReceipt))
   run budgetTest = initWith(1).then(Claim(1)).then(Model(1,1,1)).then(PublishEffect).then(ModelEnd(1,1,true,1)).then(Close(1,1,true,1)).then(Admit(1,STEER,0,3))

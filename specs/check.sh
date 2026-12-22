@@ -227,7 +227,12 @@ EDIT_CASES
     quint run specs/kernel/effects_trace.qnt --main=effects_trace --init=traceInit --step=traceStep --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=traceSafe
   fi
   if [[ "$model" == lane ]]; then
-    quint test specs/kernel/lane.qnt --main=lane_child --match='child.*Test' --max-samples=1
+    # The prefix tests show that real actions reach each seed. The bounded
+    # checks above have the first three seeds. The replay uses the other seeds.
+    for initial in initBudgetPending initClosedReceipt initUnknownClosed initModelIntent initPublished initLateFollowUp; do
+      quint run specs/kernel/lane.qnt --main=lane_fixed --init="$initial" --max-samples=10000 --max-steps=40 --seed=0x51a7 --invariant=Safe
+    done
+    quint test specs/kernel/lane.qnt --main=lane_child --match='child.*Test' --max-samples=1 | require_quint_tests
   fi
   # Deterministic tests assert the violated invariant in each retained variant.
   # They cannot silently pass because random exploration missed the bad path.
