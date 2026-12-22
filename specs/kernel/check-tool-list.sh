@@ -39,7 +39,9 @@ python3 tool_list_gen.py --bounded "$work"
 cd "$work"
 tlc_search positive tool_list_bounded.qnt tool_list_bounded boundedInit Safe --step=boundedStep
 for seed in "${seeds[@]}"; do
-  tlc_search positive "tool_list_bounded_${seed,,}.qnt" "tool_list_bounded_${seed,,}" "bounded$seed" Safe --step=boundedStep
+  # The file name has the seed in lowercase. Bash 3.2 of macOS has no `${seed,,}`.
+  lower=$(tr '[:upper:]' '[:lower:]' <<< "$seed")
+  tlc_search positive "tool_list_bounded_$lower.qnt" "tool_list_bounded_$lower" "bounded$seed" Safe --step=boundedStep
 done
 # One row for each old rule: the fixed runs state the broken invariant, and
 # TLC finds a counterexample for that invariant from the seed.

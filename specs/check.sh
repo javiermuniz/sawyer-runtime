@@ -6,8 +6,8 @@ source "$script_dir/check-lib.sh"
 require_tools
 selected=${1:-all}
 python3 "$script_dir/check_gate_test.py"
-case "$selected" in all|control|lane|scheduling|nested|tool_list|effects|context|delivery|unknown_successor|edits|store|cancellation|mcp|host|tool_retention|control_cut) ;; *) echo "unknown runtime model: $selected" >&2; exit 2;; esac
-for model in control lane scheduling nested tool_list effects context delivery unknown_successor edits store cancellation mcp host tool_retention control_cut; do
+case "$selected" in all|control|lane|scheduling|nested|tool_list|effects|context|delivery|unknown_successor|edits|store|cancellation|mcp|host|tool_retention|control_cut|responses_ws) ;; *) echo "unknown runtime model: $selected" >&2; exit 2;; esac
+for model in control lane scheduling nested tool_list effects context delivery unknown_successor edits store cancellation mcp host tool_retention control_cut responses_ws; do
   if [[ "$selected" != all && "$selected" != "$model" && !( "$selected" == lane && "$model" == control ) ]]; then continue; fi
   start=$SECONDS
   # A model with a gate script of its own.
@@ -18,6 +18,7 @@ for model in control lane scheduling nested tool_list effects context delivery u
     nested) script=specs/kernel/check-nested.sh;;
     tool_list) script=specs/kernel/check-tool-list.sh;;
     mcp|host) script="specs/$model/check.sh";;
+    responses_ws) script=specs/responses-ws/check.sh;;
   esac
   if [[ -n "$script" ]]; then
     bash "$script"
@@ -29,10 +30,10 @@ for model in control lane scheduling nested tool_list effects context delivery u
     quint typecheck "$source"
     # Ten steps cover two waiters, the abort, and both resumed polls.
     bounded_verify "$source" --main=cancellation_fixed --max-steps=10 --invariant=Safe
-    quint test "$source" --main=cancellation_fixed --max-samples=1
+    quint test "$source" --main=cancellation_fixed --max-samples=1 | require_quint_tests
     quint run "$source" --main=cancellation_fixed --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=Safe
     while read -r variant invariant; do
-      quint test "$source" --main="cancellation_$variant" --match=counterexampleTest --max-samples=1
+      quint test "$source" --main="cancellation_$variant" --match=counterexampleTest --max-samples=1 | require_quint_tests
       if output=$(quint run "$source" --main="cancellation_$variant" --invariant="$invariant" --max-samples=20000 --max-steps=40 --seed=0x51a7 2>&1); then
         echo "expected cancellation counterexample: $variant" >&2
         exit 1
@@ -45,7 +46,7 @@ reset StickyCancellation
 isolated ClonesAgree
 drop DropsDoNotCancel
 CANCELLATION_CASES
-    quint test "$source" --main=cancellation_reset --match=latePollCounterexampleTest --max-samples=1
+    quint test "$source" --main=cancellation_reset --match=latePollCounterexampleTest --max-samples=1 | require_quint_tests
     echo "$model: $((SECONDS-start)) s"
     continue
   fi
@@ -129,10 +130,10 @@ EDIT_PROOFS
   if [[ "$model" == store ]]; then model_file=specs/kernel/store_fixed.qnt; fi
   quint run "$model_file" --main="${model}_fixed" --max-samples="$samples" --max-steps=40 --seed=0x51a7 --invariant=Safe
   if [[ "$model" != control ]]; then
-    quint test "$model_file" --main="${model}_fixed" --max-samples=1
+    quint test "$model_file" --main="${model}_fixed" --max-samples=1 | require_quint_tests
   fi
   if [[ "$model" == store ]]; then
-    quint test specs/kernel/store_fixed.qnt --main=store_create_over_image --match='.*[Cc]ounterexampleTest' --max-samples=1
+    quint test specs/kernel/store_fixed.qnt --main=store_create_over_image --match='.*[Cc]ounterexampleTest' --max-samples=1 | require_quint_tests
     if output=$(quint run specs/kernel/store_fixed.qnt --main=store_create_over_image --init=initLiveDirty --invariant=NoCreateOverExistingImage --max-samples=20000 --max-steps=40 --seed=0x51a7 2>&1); then
       echo "expected create-over-image counterexample" >&2; exit 1
     fi
@@ -146,10 +147,10 @@ EDIT_PROOFS
     # The module of each old rule is in edits_faults.qnt. Each check gets a
     # copy of that file with one module: see quint_one.
     for variant in stale_archive archive_as_active drop_pending_archive drop_mail_dedup; do
-      quint_one test specs/kernel/edits_faults.qnt --main="edits_$variant" --match=counterexampleTest --max-samples=1
+      quint_one test specs/kernel/edits_faults.qnt --main="edits_$variant" --match=counterexampleTest --max-samples=1 | require_quint_tests
     done
     while read -r variant tests; do
-      quint_one test specs/kernel/edits_faults.qnt --main="edits_$variant" --match="$tests" --max-samples=1
+      quint_one test specs/kernel/edits_faults.qnt --main="edits_$variant" --match="$tests" --max-samples=1 | require_quint_tests
     done <<'NESTED_EDIT_TESTS'
 drop_nested_audit clearNestedUnknownTest
 drop_nested_seal preserveNestedUnknownTest
@@ -202,16 +203,16 @@ EDIT_CASES
   fi
 
   if [[ "$model" == context ]]; then
-    quint test specs/kernel/context_trace.qnt --main=context_trace --match="refine_.*Test" --max-samples=1
+    quint test specs/kernel/context_trace.qnt --main=context_trace --match="refine_.*Test" --max-samples=1 | require_quint_tests
     quint run specs/kernel/context_trace.qnt --main=context_trace --init=traceInit --step=traceStep --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=traceSafe
   fi
   if [[ "$model" == scheduling ]]; then
-    quint test specs/kernel/scheduling_trace.qnt --main=scheduling_trace --match="refine_.*Test" --max-samples=1
+    quint test specs/kernel/scheduling_trace.qnt --main=scheduling_trace --match="refine_.*Test" --max-samples=1 | require_quint_tests
     quint run specs/kernel/scheduling_trace.qnt --main=scheduling_trace --init=traceInit --step=traceStep --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=Safe
   fi
   if [[ "$model" == effects ]]; then
     quint run specs/kernel/effects.qnt --main=effects_fixed --init=initKeptObservation --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=Safe
-    quint test specs/kernel/effects_trace.qnt --main=effects_trace --match='refine_.*Test' --max-samples=1
+    quint test specs/kernel/effects_trace.qnt --main=effects_trace --match='refine_.*Test' --max-samples=1 | require_quint_tests
     quint run specs/kernel/effects_trace.qnt --main=effects_trace --init=traceInit --step=traceStep --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=traceSafe
   fi
   if [[ "$model" == lane ]]; then
@@ -221,7 +222,7 @@ EDIT_CASES
   # They cannot silently pass because random exploration missed the bad path.
   while read -r area main test; do
     if [[ "$area" == "$model" ]]; then
-      quint test "specs/kernel/$area.qnt" --main="$main" --max-samples=1 --match="$test"
+      quint test "specs/kernel/$area.qnt" --main="$main" --max-samples=1 --match="$test" | require_quint_tests
     fi
   done <<'CASES'
 unknown_successor unknown_successor_only_unknown mixedBatchTest

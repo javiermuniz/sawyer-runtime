@@ -11,7 +11,7 @@ run python3 checker.py
 run python3 generate_trace.py --check
 run quint typecheck presentation_trace.qnt
 run quint typecheck presentation.qnt
-run quint test presentation.qnt --main=host_presentation_fixed --max-samples=1
+run quint test presentation.qnt --main=host_presentation_fixed --max-samples=1 | require_quint_tests
 witnesses=(WSequentialEnd WParallelEnd WUncertainFlush WFailedFlush WActiveResumeEnd WSuccessorEnd WNoWork)
 witness_log=$(mktemp)
 trap 'rm -f "$witness_log"' EXIT
@@ -29,7 +29,7 @@ faults_run=0
 while read -r fault invariant; do
   faults_run=$((faults_run + 1))
   main="host_presentation_${fault}"
-  run quint test presentation.qnt --main="$main" '--match=.*[Cc]ounterexampleTest' --max-samples=1
+  run quint test presentation.qnt --main="$main" '--match=.*[Cc]ounterexampleTest' --max-samples=1 | require_quint_tests
   run quint run presentation.qnt --main="$main" --max-samples=5000 --max-steps=40 --seed=0x51a7 --invariant=MonitorAndOffers
   log_command quint run presentation.qnt --main="$main" --max-samples=5000 --max-steps=40 --seed=0x51a7 --invariant="$invariant"
   if output=$(quint run presentation.qnt --main="$main" --max-samples=5000 --max-steps=40 --seed=0x51a7 --invariant="$invariant" < /dev/null 2>&1); then

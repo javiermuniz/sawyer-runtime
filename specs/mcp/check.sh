@@ -6,9 +6,9 @@ source ../check-lib.sh
 require_tools
 quint typecheck lifecycle.qnt
 quint typecheck catalog.qnt
-quint test lifecycle.qnt --main=mcp_lifecycle_fixed --max-samples=1
-quint test lifecycle.qnt --main=mcp_lifecycle_three --max-samples=1
-quint test catalog.qnt --main=mcp_catalog_fixed --max-samples=1
+quint test lifecycle.qnt --main=mcp_lifecycle_fixed --max-samples=1 | require_quint_tests
+quint test lifecycle.qnt --main=mcp_lifecycle_three --max-samples=1 | require_quint_tests
+quint test catalog.qnt --main=mcp_catalog_fixed --max-samples=1 | require_quint_tests
 # Reachable seeds expose sibling retirement and selected-result/drop races
 # without spending every bounded step establishing two network requests.
 bounded_verify lifecycle.qnt --main=mcp_lifecycle_fixed --max-steps=8 --invariant=Safe
@@ -24,7 +24,7 @@ for pair in lifecycle:init lifecycle:initMixed lifecycle:initSubmitted lifecycle
 done
 while read -r model fault invariant initial; do
   main="mcp_${model}_${fault}"
-  quint test "$model.qnt" --main="$main" --match=counterexampleTest --max-samples=1
+  quint test "$model.qnt" --main="$main" --match=counterexampleTest --max-samples=1 | require_quint_tests
   if output=$(quint run "$model.qnt" --main="$main" --init="$initial" --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant="$invariant" 2>&1); then
     echo "missing expected MCP fault: $fault" >&2
     exit 1

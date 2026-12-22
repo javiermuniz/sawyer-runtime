@@ -8,7 +8,7 @@ source_file=specs/kernel/tool_retention.qnt
 log_command() { printf 'COMMAND:'; printf ' %q' "$@"; printf '\n'; }
 run() { log_command "$@"; "$@" < /dev/null; }
 run quint typecheck "$source_file"
-run quint test "$source_file" --main=tool_retention_fixed '--match=.*Test' --max-samples=1
+run quint test "$source_file" --main=tool_retention_fixed '--match=.*Test' --max-samples=1 | require_quint_tests
 for initial in init initClosed initUnpaired initMixed initStructural; do
   depth=4
   if [[ "$initial" == init ]]; then depth=8; fi
@@ -17,7 +17,7 @@ for initial in init initClosed initUnpaired initMixed initStructural; do
   run quint run "$source_file" --main=tool_retention_fixed --init="$initial" --invariant=Safe --max-samples=20000 --max-steps=40 --seed=0x51a7
 done
 while read -r fault initial invariant; do
-  run quint test "$source_file" --main="tool_retention_$fault" --match="${fault}Witness" --max-samples=1
+  run quint test "$source_file" --main="tool_retention_$fault" --match="${fault}Witness" --max-samples=1 | require_quint_tests
   log_command quint run "$source_file" --main="tool_retention_$fault" --init="$initial" --invariant="$invariant" --max-samples=20000 --max-steps=40 --seed=0x51a7
   if output=$(quint run "$source_file" --main="tool_retention_$fault" --init="$initial" --invariant="$invariant" --max-samples=20000 --max-steps=40 --seed=0x51a7 < /dev/null 2>&1); then
     printf '%s\nMissing expected fault: %s\n' "$output" "$fault" >&2

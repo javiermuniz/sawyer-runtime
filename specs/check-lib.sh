@@ -53,7 +53,7 @@ require_tools() {
 
 # A search with TLC of each reachable state. `positive` must find no violation
 # of the invariant. `negative` must find one: a model that cannot show the
-# defect of an old rule proves nothing.
+# defect of an old rule gives no evidence.
 # usage: tlc_search positive|negative <model file> <main> <init> <invariant> [quint option...]
 # TLC_CONFIG names the file with the heap and the workers of TLC. The default
 # is specs/host/tlc.json.
@@ -133,7 +133,15 @@ quint_one() {
   return "$code"
 }
 
+# A bounded check with Apalache: each state that is at most `--max-steps`
+# steps from the initial state. The deadline is 1200 seconds. The result must
+# have exit code 0 and the report of Apalache with no violation.
+# Two gates that run at the same time must not share one Apalache server.
+# If APALACHE_ENDPOINT is set, for example to `localhost:18850`, each bounded
+# check uses the server at that address.
+# usage: bounded_verify <model file> [quint option...]
 bounded_verify() {
+  if [[ -n "${APALACHE_ENDPOINT:-}" ]]; then set -- "$@" "--server-endpoint=$APALACHE_ENDPOINT"; fi
   python3 - "$@" <<'VERIFY'
 import os
 import signal
@@ -149,12 +157,12 @@ try:
     output, _ = process.communicate(timeout=timeout_seconds)
     print(output, end="", flush=True)
     result = process.returncode
-    # Quint can exit 0 after Apalache rejects an unsupported expression. Require
-    # an actual successful proof, never infer it from the command status alone.
+    # Quint can exit 0 after Apalache rejects an unsupported expression. The
+    # exit code alone is not sufficient: the report of the check must be there.
     if result == 0 and not (
         "[ok] No violation found" in output and "The outcome is: NoError" in output
     ):
-        print("bounded verification did not report a successful proof", file=sys.stderr)
+        print("the bounded check did not report a result with no violation", file=sys.stderr)
         result = 1
 except subprocess.TimeoutExpired:
     os.killpg(process.pid, signal.SIGTERM)
@@ -163,7 +171,7 @@ except subprocess.TimeoutExpired:
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         process.wait()
-    print(f"bounded verification timed out after {timeout_seconds} seconds", file=sys.stderr)
+    print(f"the bounded check exceeded its deadline of {timeout_seconds} seconds", file=sys.stderr)
     sys.exit(124)
 sys.exit(result)
 VERIFY

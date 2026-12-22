@@ -27,7 +27,7 @@ quint typecheck "$model"
 # The old rules: one module for each fault constant.
 quint typecheck nested_faults.qnt
 # Each fixed run, and each seed test: real actions reach each seed.
-quint test "$model" --main=nested_fixed --max-samples=1
+quint test "$model" --main=nested_fixed --max-samples=1 | require_quint_tests
 samples "$model" nested_fixed --max-samples=10000
 for seed in "${seeds[@]}"; do
   samples "$model" nested_fixed --init="init$seed" --max-samples=10000
@@ -42,11 +42,11 @@ done
 # One row for each old rule: the fixed runs state the broken invariant, and
 # TLC finds a counterexample for that invariant from the seed.
 fault() { # name, fixed runs, invariant, seed
-  quint_one test "$here/nested_faults.qnt" --main="nested_$1" --max-samples=1 --match="$2"
+  quint_one test "$here/nested_faults.qnt" --main="nested_$1" --max-samples=1 --match="$2" | require_quint_tests
   tlc_search negative "nested_bounded_$1.qnt" "nested_bounded_$1" "bounded$4" "$3" --step=boundedStep
 }
 tlc_fault_rows "$here/nested_cases.tsv" fault
 cd "$here"
-quint test nested_trace.qnt --main=nested_trace --match="refine_.*Test" --max-samples=1
+quint test nested_trace.qnt --main=nested_trace --match="refine_.*Test" --max-samples=1 | require_quint_tests
 samples nested_trace.qnt nested_trace --init=traceInit --step=traceStep --max-samples=20000
 samples nested_trace.qnt nested_trace --init=traceInit --step=exclusiveStep --max-samples=20000
