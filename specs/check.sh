@@ -145,8 +145,32 @@ EDIT_PROOFS
     fi
     if ! grep -q '^\[violation\]' <<< "$output"; then echo "$output" >&2; exit 1; fi
     echo "$output"
+    # The old rules of store_faults.qnt: one row for each fault constant. The
+    # fixed run states the broken invariant, and the simulation must find a
+    # violation of it from the seed. Each check gets a copy of the file with
+    # one module: see quint_one.
+    quint typecheck specs/kernel/store_faults.qnt
+    store_fault() { # name, fixed runs, invariant, seed
+      local output
+      quint_one test specs/kernel/store_faults.qnt --main="store_$1" --match="$2" --max-samples=1 | require_quint_tests
+      if output=$(quint_one run specs/kernel/store_faults.qnt --main="store_$1" --init="$4" --invariant="$3" --max-samples=20000 --max-steps=40 --seed=0x51a7 --verbosity=1 2>&1); then
+        echo "expected store counterexample: $1" >&2; exit 1
+      fi
+      if ! grep -q '^\[violation\]' <<< "$output"; then echo "$output" >&2; exit 1; fi
+    }
+    tlc_fault_rows specs/kernel/store_cases.tsv store_fault
+    # The switches of the import-call faults, with no fault: RETRY_SOURCE_CLEANUP
+    # and ALLOW_ERASE are false. The faults of that group need this baseline.
+    for initial in init initSources initPrefixSource initImageLaterSource initCorruptLaterSource initSourceLeftover initUncertainSource; do
+      quint_one run specs/kernel/store_faults.qnt --main=store_import_once --init="$initial" --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=Safe
+    done
     for initial in initLiveDirty initDeletedDirty initCorrupt initInvalidLegacy initUnequalImport initAbsent initPreserved initWritten initSynced initTailLarge initInteriorDamage initGap initInvalidFinal; do
       quint run specs/kernel/store_fixed.qnt --main=store_fixed --init="$initial" --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=Safe
+    done
+  fi
+  if [[ "$model" == unknown_successor ]]; then
+    for initial in initSucceeded initAnswered initPrepared; do
+      quint run specs/kernel/unknown_successor.qnt --main=unknown_successor_fixed --init="$initial" --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=Safe
     done
   fi
   if [[ "$model" == edits ]]; then
@@ -168,11 +192,6 @@ NESTED_EDIT_TESTS
     while read -r variant initial invariant; do
       # Quint can exit before a long trace drains to the pipe. Capture only the summary.
       if output=$(quint_one run specs/kernel/edits_faults.qnt --main="edits_$variant" --init="$initial" --invariant="$invariant" --max-samples=2000 --max-steps=35 --seed=0x51a7 --verbosity=1 2>&1); then
-  if [[ "$model" == unknown_successor ]]; then
-    for initial in initSucceeded initAnswered initPrepared; do
-      quint run specs/kernel/unknown_successor.qnt --main=unknown_successor_fixed --init="$initial" --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=Safe
-    done
-  fi
         echo "expected edit counterexample: $variant" >&2
         exit 1
       fi
