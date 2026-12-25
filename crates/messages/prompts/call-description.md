@@ -1,1 +1,1 @@
-Start with a present participle, such as “Reading”, “Writing”, or “Checking”. Name the action and its purpose in one line. Example: “Running the export tests to check empty input.” Do not include secrets or copy raw arguments.
+Start with an -ing verb. Give action and purpose on one line. Omit secrets and raw arguments.
