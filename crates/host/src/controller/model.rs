@@ -9,7 +9,8 @@ use sawyer_runtime::{
 };
 use sawyer_runtime_interfaces::{ApiProvider, SimpleStreamOptions};
 use sawyer_runtime_messages::{
-    AssistantMessage, AssistantMessageEvent, Context, Message, Model, StopReason, Tool,
+    call_description, AssistantMessage, AssistantMessageEvent, Context, Message, Model, StopReason,
+    Tool,
 };
 use std::sync::Arc;
 
@@ -81,10 +82,14 @@ impl Inputs {
         self.skill_prompt = prompt;
         self
     }
-    /// The system text of one request: the text of the model configuration,
-    /// then the text of the tool list, then the block of the skills.
-    fn system_prompt(&self, list: Option<&str>) -> Option<String> {
-        let parts = [Some(&*self.system), list, self.skill_prompt.as_deref()];
+    /// Append shared display guidance only when the request offers tools.
+    fn system_prompt(&self, list: Option<&str>, has_tools: bool) -> Option<String> {
+        let parts = [
+            Some(&*self.system),
+            list,
+            self.skill_prompt.as_deref(),
+            has_tools.then(call_description::guidance),
+        ];
         let texts = || parts.iter().flatten().filter(|text| !text.is_empty());
         let length: usize = texts().map(|text| text.len() + 2).sum();
         if length == 0 {
@@ -166,10 +171,10 @@ pub(crate) fn perform(
             drop(snapshot);
             let tools = (!catalog.entries().is_empty()).then(|| catalog.entries().iter().map(|entry| Tool {
                 name: entry.definition.name.clone(), description: entry.definition.description.clone(),
-                parameters: sawyer_runtime_messages::call_description::model_parameters(entry.definition.parameters.clone()),
+                parameters: call_description::model_parameters(entry.definition.parameters.clone()),
             }).collect());
             let context = Context {
-                system_prompt: inputs.system_prompt(system.as_deref()),
+                system_prompt: inputs.system_prompt(system.as_deref(), tools.is_some()),
                 messages, tools,
             };
             let mut options = inputs.options.clone();
