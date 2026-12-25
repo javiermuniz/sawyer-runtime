@@ -52,6 +52,19 @@ mod tests {
     }
 
     #[test]
+    fn repeated_display_guidance_is_short_and_excludes_sensitive_data() {
+        let model = model_parameters(json!({"type":"object"}));
+        let guidance = model["properties"][CALL_DESCRIPTION]["description"]
+            .as_str()
+            .unwrap();
+        assert_eq!(guidance.lines().count(), 1);
+        assert!(guidance.len() <= 96, "each tool repeats this guidance");
+        assert!(guidance.starts_with("Start with an -ing verb."));
+        assert!(guidance.contains("action and purpose on one line"));
+        assert!(guidance.contains("Omit secrets and raw arguments"));
+    }
+
+    #[test]
     fn model_schema_preserves_the_task_title_and_tool_constraints() {
         let native = json!({"type":"object", "properties":{"description":{"type":"string"}},
             "required":["description"], "additionalProperties":false});
