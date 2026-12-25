@@ -1445,7 +1445,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "sawyer-runtime"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "sawyer-runtime-host"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1482,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "sawyer-runtime-interfaces"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -1496,7 +1496,7 @@ dependencies = [
 
 [[package]]
 name = "sawyer-runtime-mcp"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -1515,7 +1515,7 @@ dependencies = [
 
 [[package]]
 name = "sawyer-runtime-messages"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "futures",
  "proptest",
@@ -1525,7 +1525,7 @@ dependencies = [
 
 [[package]]
 name = "sawyer-runtime-providers"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1544,7 +1544,7 @@ dependencies = [
 
 [[package]]
 name = "sawyer-runtime-session"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "proptest",
  "sawyer-runtime",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "sawyer-runtime-session-traces"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "quint-connect",
  "sawyer-runtime",
@@ -1569,7 +1569,7 @@ dependencies = [
 
 [[package]]
 name = "sawyer-runtime-skills"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "futures",
  "proptest",
@@ -1580,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "sawyer-runtime-skills-fs"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "futures",
  "proptest",

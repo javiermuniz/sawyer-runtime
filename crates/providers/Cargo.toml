@@ -12,8 +12,8 @@ keywords = ["agent", "llm", "openai", "anthropic", "streaming"]
 categories = ["api-bindings", "asynchronous", "network-programming"]
 
 [dependencies]
-sawyer-runtime-messages = { version = "0.5.0", path = "../messages" }
-sawyer-runtime-interfaces = { version = "0.5.0", path = "../interfaces" }
+sawyer-runtime-messages = { version = "0.5.1", path = "../messages" }
+sawyer-runtime-interfaces = { version = "0.5.1", path = "../interfaces" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures = "0.3"

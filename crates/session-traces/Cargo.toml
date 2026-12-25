@@ -15,8 +15,8 @@ publish = false
 # tests only: its own tests, and the trace tests of a host that seals a
 # branch with the session crate.
 [dependencies]
-sawyer-runtime = { version = "0.5.0", path = "../..", features = ["trace-support"] }
-sawyer-runtime-session = { version = "0.5.0", path = "../session" }
+sawyer-runtime = { version = "0.5.1", path = "../..", features = ["trace-support"] }
+sawyer-runtime-session = { version = "0.5.1", path = "../session" }
 serde_json = "1"
 
 [dev-dependencies]
