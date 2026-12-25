@@ -39,6 +39,13 @@ const POLICY: &str = "0";
 const LABELS: [&str; 2] = ["complete", "reduced"];
 const TEXTS: [&str; 2] = ["the complete list", "the reduced list"];
 
+fn expected_prompt(text: &str) -> String {
+    format!(
+        "{text}\n\n{}",
+        sawyer_runtime_messages::call_description::guidance()
+    )
+}
+
 /// Each tool start records the call, the implementation, and the live handle.
 type Starts = Arc<Mutex<Vec<(String, u64, NestedCalls)>>>;
 
@@ -344,7 +351,7 @@ impl ListDriver {
             .any(|tool| tool.name == "removed");
         let text = TEXTS
             .iter()
-            .position(|text| context.system_prompt.as_deref() == Some(*text))
+            .position(|text| context.system_prompt == Some(expected_prompt(text)))
             .ok_or_else(|| anyhow::anyhow!("the system text {:?}", context.system_prompt))?;
         self.requests.push(Requested {
             version,
@@ -988,5 +995,5 @@ fn a_change_between_the_reservation_and_the_start_starts_no_tool() {
     // The next model request has the new list.
     let contexts = provider.contexts.lock().unwrap();
     assert_eq!(contexts.len(), 2);
-    assert_eq!(contexts[1].system_prompt.as_deref(), Some(TEXTS[1]));
+    assert_eq!(contexts[1].system_prompt, Some(expected_prompt(TEXTS[1])));
 }

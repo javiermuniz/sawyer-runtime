@@ -83,12 +83,12 @@ fn overflow_resolves_kept_partial_prepares_and_retries_model() {
     );
     let requests = s.provider.requests.lock().unwrap();
     assert_eq!(requests.len(), 3, "model, forced summary, model retry");
-    assert_eq!(requests[0].1.system_prompt.as_deref(), Some("system"));
+    assert_eq!(requests[0].1.system_prompt, Some(with_guidance("system")));
     assert_eq!(
         requests[1].1.system_prompt.as_deref(),
         Some("summary system")
     );
-    assert_eq!(requests[2].1.system_prompt.as_deref(), Some("system"));
+    assert_eq!(requests[2].1.system_prompt, Some(with_guidance("system")));
     let cp = runtime.snapshot_shared().unwrap();
     assert_eq!(cp.phase, Phase::Terminal(Terminal::Completed));
     assert_eq!(cp.rounds, 1);

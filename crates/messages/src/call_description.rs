@@ -3,18 +3,17 @@ use serde_json::{json, Value};
 
 pub const CALL_DESCRIPTION: &str = "_call_description";
 
+/// Include this instruction once in each request that offers tools.
+pub fn guidance() -> &'static str {
+    include_str!("../prompts/call-description.md").trim_end()
+}
+
 /// Add the display field to the provider's copy of the tool schema.
 pub fn model_parameters(mut schema: Value) -> Value {
     if let Some(object) = schema.as_object_mut() {
         let properties = object.entry("properties").or_insert_with(|| json!({}));
         if let Some(properties) = properties.as_object_mut() {
-            properties.insert(
-                CALL_DESCRIPTION.into(),
-                json!({
-                    "type": "string",
-                    "description": include_str!("../prompts/call-description.md").trim_end(),
-                }),
-            );
+            properties.insert(CALL_DESCRIPTION.into(), json!({"type": "string"}));
             let required = object.entry("required").or_insert_with(|| json!([]));
             if let Some(names) = required.as_array_mut() {
                 if !names.iter().any(|name| name == CALL_DESCRIPTION) {
@@ -52,14 +51,11 @@ mod tests {
     }
 
     #[test]
-    fn repeated_display_guidance_is_short_and_excludes_sensitive_data() {
-        let model = model_parameters(json!({"type":"object"}));
-        let guidance = model["properties"][CALL_DESCRIPTION]["description"]
-            .as_str()
-            .unwrap();
+    fn shared_guidance_names_the_field_and_excludes_sensitive_data() {
+        let guidance = guidance();
         assert_eq!(guidance.lines().count(), 1);
-        assert!(guidance.len() <= 96, "each tool repeats this guidance");
-        assert!(guidance.starts_with("Start with an -ing verb."));
+        assert!(guidance.contains(CALL_DESCRIPTION));
+        assert!(guidance.contains("Start with an -ing verb."));
         assert!(guidance.contains("action and purpose on one line"));
         assert!(guidance.contains("Omit secrets and raw arguments"));
     }
@@ -69,7 +65,10 @@ mod tests {
         let native = json!({"type":"object", "properties":{"description":{"type":"string"}},
             "required":["description"], "additionalProperties":false});
         let model = model_parameters(native.clone());
-        assert_eq!(model["properties"][CALL_DESCRIPTION]["type"], "string");
+        assert_eq!(
+            model["properties"][CALL_DESCRIPTION],
+            json!({"type":"string"})
+        );
         assert_eq!(model["required"], json!(["description", CALL_DESCRIPTION]));
         let mut restored = model.clone();
         restored["required"].as_array_mut().unwrap().pop();

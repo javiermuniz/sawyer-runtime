@@ -207,10 +207,16 @@ fn offered(provider: &Provider, request: usize) -> (Vec<String>, Option<String>)
     )
 }
 fn full() -> (Vec<String>, Option<String>) {
-    (vec!["read".into(), "write".into()], Some("system".into()))
+    (
+        vec!["read".into(), "write".into()],
+        Some(with_guidance("system")),
+    )
 }
 fn restricted() -> (Vec<String>, Option<String>) {
-    (vec!["read".into()], Some(format!("system\n\n{PLAN_TEXT}")))
+    (
+        vec!["read".into()],
+        Some(with_guidance(&format!("system\n\n{PLAN_TEXT}"))),
+    )
 }
 /// The withheld calls that the events show.
 fn withheld(events: &[AgentEvent]) -> Vec<&str> {

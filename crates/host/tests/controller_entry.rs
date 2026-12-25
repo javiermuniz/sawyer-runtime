@@ -258,6 +258,26 @@ fn poll_wait(run: &mut sawyer_runtime_host::AgentEventStream) -> Vec<AgentEvent>
     }
     events
 }
+fn with_guidance(prompt: &str) -> String {
+    format!(
+        "{prompt}\n\n{}",
+        sawyer_runtime_messages::call_description::guidance()
+    )
+}
+
+#[test]
+fn requests_without_tools_keep_the_original_system_prompt() {
+    let runtime = runtime(Limits::default());
+    admit(&runtime, "input");
+    let mut s = setup(vec![answer(false, StopReason::Stop)]);
+    s.config.tools.lists = lists(vec![]);
+    let events = collect(Controller::new(s.config).unwrap(), &runtime);
+    assert!(errors(&events).is_empty());
+    let requests = s.provider.requests.lock().unwrap();
+    assert!(requests[0].1.tools.is_none());
+    assert_eq!(requests[0].1.system_prompt.as_deref(), Some("system"));
+}
+
 #[test]
 fn public_owned_run_preserves_grant_identity_and_uses_one_catalog() {
     let mut message = answer(true, StopReason::ToolUse);
@@ -526,7 +546,7 @@ fn summary_and_main_share_provider_and_model_but_keep_explicit_options() {
                 .iter()
                 .any(|t| t.name == "open_skill"));
         } else {
-            assert_eq!(requests[1].1.system_prompt.as_deref(), Some("system"));
+            assert_eq!(requests[1].1.system_prompt, Some(with_guidance("system")));
         }
         assert!(requests[0].1.tools.as_ref().is_none_or(|t| t.is_empty()));
         assert_eq!(requests[0].2.base.max_tokens, Some(80));
