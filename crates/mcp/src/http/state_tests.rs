@@ -200,3 +200,51 @@ fn one_group_expiry_releases_all_owners_sends_and_requests() {
     assert!(shutdown.expire(&mut owners, &mut [&mut a, &mut b]));
     assert!(sends.iter().all(|s| !s.active()));
 }
+
+#[test]
+fn non_cancellable_request_skips_cancel_on_abort_drop_and_close() {
+    let mut owner = Connection::new(0);
+    let deadline = Instant::now() + Duration::from_secs(1);
+
+    let mut aborted: Call = owner.register_with_cancel(false).unwrap();
+    assert!(aborted.permit(&owner));
+    let live_aborted = Arc::new(AtomicUsize::new(1));
+    assert!(aborted.start(|| Box::pin(PendingRequest(live_aborted.clone()))));
+    assert!(aborted.abort(&owner, deadline).is_none());
+    assert_eq!(live_aborted.load(Ordering::SeqCst), 0);
+    assert_eq!(aborted.cancel().phase(), SendPhase::None);
+    assert_eq!(aborted.take_terminal(), Some(Outcome::Uncertain));
+
+    let mut dropped: Call = owner.register_with_cancel(false).unwrap();
+    assert!(dropped.permit(&owner));
+    let live_dropped = Arc::new(AtomicUsize::new(1));
+    assert!(dropped.start(|| Box::pin(PendingRequest(live_dropped.clone()))));
+    assert!(dropped.drop_surface(&owner, deadline).is_none());
+    assert_eq!(live_dropped.load(Ordering::SeqCst), 0);
+    assert_eq!(dropped.cancel().phase(), SendPhase::None);
+    assert!(!dropped.live());
+    assert!(!dropped.terminal_enabled());
+
+    let mut closed_init: Call = owner.register_with_cancel(false).unwrap();
+    assert!(closed_init.permit(&owner));
+    let live_init = Arc::new(AtomicUsize::new(1));
+    assert!(closed_init.start(|| Box::pin(PendingRequest(live_init.clone()))));
+    let (mut closed_tool, live_tool) = started(&mut owner);
+    let mut sends = Vec::new();
+    owner.begin_close(
+        deadline,
+        &mut [&mut closed_init, &mut closed_tool],
+        |target, slot| sends.push((target, slot)),
+    );
+    assert_eq!(live_init.load(Ordering::SeqCst), 0);
+    assert_eq!(live_tool.load(Ordering::SeqCst), 0);
+    assert_eq!(closed_init.cancel().phase(), SendPhase::None);
+    assert_eq!(closed_init.take_terminal(), Some(Outcome::Uncertain));
+    assert_eq!(closed_tool.cancel().phase(), SendPhase::Registered);
+    assert!(!sends
+        .iter()
+        .any(|(target, _)| *target == SendTarget::Cancel(closed_init.key())));
+    assert!(sends
+        .iter()
+        .any(|(target, _)| *target == SendTarget::Cancel(closed_tool.key())));
+}
