@@ -12,8 +12,8 @@ keywords = ["agent", "mcp", "http", "tools", "client"]
 categories = ["asynchronous", "network-programming", "development-tools"]
 
 [dependencies]
-sawyer-runtime-messages = { version = "0.5.0", path = "../messages" }
-sawyer-runtime-interfaces = { version = "0.5.0", path = "../interfaces" }
+sawyer-runtime-messages = { version = "0.5.1", path = "../messages" }
+sawyer-runtime-interfaces = { version = "0.5.1", path = "../interfaces" }
 rmcp = { version = "=3.16.0", default-features = false }
 sse-stream = "=0.3.0"
 serde = { version = "1", features = ["derive"] }
