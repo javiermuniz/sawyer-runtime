@@ -332,6 +332,7 @@ impl Owner {
     }
     pub(crate) fn register<T, P, N, H: Managed + 'static>(
         &self,
+        cancellable: bool,
         build: impl FnOnce(crate::http::state::Request<T, P, N>) -> Arc<H>,
     ) -> Result<Arc<H>, Failure> {
         let Some(group) = self.group.upgrade() else {
@@ -342,7 +343,10 @@ impl Owner {
             return Err(Failure::NotSubmitted);
         }
         let mut owner = try_lock(&self.state).map_err(|_| Failure::LockPoisoned)?;
-        let request = owner.connection.register().ok_or(Failure::NotSubmitted)?;
+        let request = owner
+            .connection
+            .register_with_cancel(cancellable)
+            .ok_or(Failure::NotSubmitted)?;
         let key = request.key();
         let handle = build(request);
         let erased: Arc<dyn Managed> = handle.clone();

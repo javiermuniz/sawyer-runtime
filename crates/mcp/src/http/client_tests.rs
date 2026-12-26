@@ -296,3 +296,53 @@ async fn authentication_status_is_typed_at_connect_and_catalog_without_body_text
         }
     }
 }
+
+#[tokio::test]
+async fn group_close_during_initialize_does_not_send_cancel() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}/mcp", listener.local_addr().expect("address"));
+    let (seen, request_seen) = oneshot::channel();
+    let (closed, request_closed) = oneshot::channel();
+    let (unexpected, unexpected_rx) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("initialize");
+        let (_, request) = read(&mut socket).await;
+        assert_eq!(request["method"], "initialize");
+        seen.send(()).expect("seen");
+        let mut byte = [0];
+        assert_eq!(socket.read(&mut byte).await.expect("EOF"), 0);
+        closed.send(()).expect("closed");
+        if let Ok(Ok((mut follow_up, _))) =
+            tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept()).await
+        {
+            let (_, body) = read(&mut follow_up).await;
+            let _ = follow_up
+                .write_all(
+                    b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            let _ = unexpected.send(body);
+        }
+    });
+
+    let client = Client::new(Config::default());
+    let mut connect = Box::pin(client.connect(&url, HeaderMap::new(), "test", "1"));
+    tokio::select! {
+        result = &mut connect => panic!("unexpected connect result: {}", result.is_ok()),
+        seen = request_seen => seen.expect("initialize on wire"),
+    }
+    client.close().await;
+    assert!(matches!(
+        connect.await,
+        Err(Error::Protocol | Error::Closed)
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(5), request_closed)
+        .await
+        .expect("primary socket drop")
+        .expect("closed");
+    assert!(
+        unexpected_rx.await.is_err(),
+        "group close during initialize must not send notifications/cancelled"
+    );
+    server.await.expect("server");
+}

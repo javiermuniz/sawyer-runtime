@@ -73,7 +73,7 @@ impl Managed for Call {
 }
 fn register(owner: &Owner) -> Arc<Call> {
     owner
-        .register(|state| {
+        .register(true, |state| {
             Arc::new(Call {
                 state: Mutex::new(state),
                 live: Arc::new(AtomicUsize::new(0)),
@@ -168,7 +168,7 @@ async fn permission_races_group_close_and_no_request_or_new_owner_survives() {
         assert!(matches!(group.connect(), Err(Failure::NotSubmitted)));
         assert!(!owner.permit(&*call));
         assert!(matches!(
-            owner.register::<(), (), Network, Call>(|_| panic!("closed registration")),
+            owner.register::<(), (), Network, Call>(true, |_| panic!("closed registration")),
             Err(Failure::NotSubmitted)
         ));
         assert_eq!(
@@ -328,7 +328,7 @@ async fn poisoned_group_and_owner_locks_fence_instead_of_recovering() {
     .join();
     assert!(owner.with_connection(|c| c.id()).is_err());
     assert!(matches!(
-        owner.register::<(), (), Network, Call>(|_| panic!("poisoned owner")),
+        owner.register::<(), (), Network, Call>(true, |_| panic!("poisoned owner")),
         Err(Failure::LockPoisoned)
     ));
     owner.wait_sends().await;
