@@ -39,6 +39,14 @@ impl McpMethod {
         }
     }
 
+    pub(crate) fn allows_cancel(self) -> bool {
+        match self {
+            // The MCP cancellation specification forbids cancelling initialize.
+            Self::Initialize => false,
+            Self::ToolsList | Self::ToolsCall => true,
+        }
+    }
+
     pub(crate) fn decode_kind(self) -> DecodeKind {
         match self {
             Self::ToolsList => DecodeKind::Catalog,
@@ -322,7 +330,7 @@ impl<R: DeserializeOwned + Send + 'static> Call<R> {
             Some(limits) => limits.transport()?,
             None => context.transport.clone(),
         };
-        let operation = owner.register(|request| {
+        let operation = owner.register(method.allows_cancel(), |request| {
             let key = request.key();
             Arc::new(Operation {
                 key,

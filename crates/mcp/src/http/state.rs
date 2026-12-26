@@ -134,6 +134,7 @@ pub(crate) struct Key {
 
 pub(crate) struct Request<T, P, N> {
     key: Key,
+    cancellable: bool,
     permitted: bool,
     started: bool,
     network: Option<N>,
@@ -147,9 +148,10 @@ pub(crate) struct Request<T, P, N> {
 }
 
 impl<T, P, N> Request<T, P, N> {
-    fn new(key: Key, open: bool) -> Self {
+    fn new(key: Key, open: bool, cancellable: bool) -> Self {
         let mut request = Self {
             key,
+            cancellable,
             permitted: false,
             started: false,
             network: None,
@@ -282,7 +284,7 @@ impl<T, P, N> Request<T, P, N> {
         Some(result)
     }
     fn stop(&mut self, allow_cancel: bool, deadline: Instant) -> Option<SendSlot> {
-        let cancel = allow_cancel && self.started && self.selected.is_none();
+        let cancel = self.cancellable && allow_cancel && self.started && self.selected.is_none();
         self.select(if self.permitted {
             Outcome::Uncertain
         } else {
@@ -385,12 +387,20 @@ impl Connection {
     pub(crate) fn delete(&self) -> &SendSlot {
         &self.delete
     }
+    #[cfg(test)]
     pub(crate) fn register<T, P, N>(&mut self) -> Option<Request<T, P, N>> {
+        self.register_with_cancel(true)
+    }
+    pub(crate) fn register_with_cancel<T, P, N>(
+        &mut self,
+        cancellable: bool,
+    ) -> Option<Request<T, P, N>> {
         let id = self.next_id;
         self.next_id = id.checked_add(1)?;
         Some(Request::new(
             Key { owner: self.id, id },
             self.phase == Phase::Open,
+            cancellable,
         ))
     }
     pub(crate) fn retire(&mut self) -> bool {

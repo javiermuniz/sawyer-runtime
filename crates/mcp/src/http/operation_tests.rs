@@ -1,12 +1,15 @@
 use crate::http::{
-    operation::{Call, CallToolParams, ContextData, Event, McpMethod},
+    operation::{
+        Call, CallToolParams, ClientInfo, ContextData, EmptyCapabilities, Event, InitializeParams,
+        McpMethod,
+    },
     owners::{try_lock, Group},
-    state::Outcome,
-    transport::{Endpoint, Failure, Session, Transport},
+    state::{Outcome, SendPhase, SendTarget},
+    transport::{Endpoint, Failure, Session, Transport, OFFERED_VERSION},
 };
 use futures::StreamExt;
 use reqwest::header::{HeaderMap, HeaderValue};
-use rmcp::model::CallToolResult;
+use rmcp::model::{CallToolResult, InitializeResult};
 use serde_json::{json, Map, Value};
 use std::{
     sync::{Arc, Mutex, MutexGuard},
@@ -507,4 +510,156 @@ async fn poisoned_operation_lock_fences_call_with_uncertain_and_lock_poisoned_fa
     ));
     assert_eq!(call.failure(), Some(Failure::LockPoisoned));
     assert!(call.next().await.is_none());
+}
+
+fn initialize_params() -> InitializeParams<'static> {
+    InitializeParams {
+        protocol_version: OFFERED_VERSION,
+        capabilities: EmptyCapabilities {},
+        client_info: ClientInfo {
+            name: "test",
+            version: "1",
+        },
+    }
+}
+
+#[tokio::test]
+async fn dropping_in_flight_initialize_does_not_register_or_send_cancel() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let endpoint = Endpoint::new(
+        &format!("http://{}/mcp", listener.local_addr().expect("address")),
+        HeaderMap::new(),
+    )
+    .expect("endpoint");
+    let context = Arc::new(ContextData {
+        transport: Arc::new(Transport::new().expect("client")),
+        endpoint: Arc::new(endpoint),
+        session: None,
+        send_timeout: Duration::from_secs(1),
+    });
+    let (seen, request_seen) = oneshot::channel();
+    let (closed, request_closed) = oneshot::channel();
+    let (unexpected, unexpected_rx) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("initialize accept");
+        let request = read(&mut socket).await;
+        assert_eq!(request["method"], "initialize");
+        seen.send(()).expect("seen");
+        let mut byte = [0];
+        assert_eq!(socket.read(&mut byte).await.expect("EOF"), 0);
+        closed.send(()).expect("closed");
+        if let Ok(Ok((mut follow_up, _))) =
+            tokio::time::timeout(Duration::from_millis(100), listener.accept()).await
+        {
+            let body = read(&mut follow_up).await;
+            let _ = follow_up
+                .write_all(
+                    b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            let _ = unexpected.send(body);
+        }
+    });
+
+    let group = Arc::new(Group::default());
+    let owner = group.connect().expect("owner");
+    let params = initialize_params();
+    let call = Call::<InitializeResult>::new(&owner, context, McpMethod::Initialize, &params)
+        .expect("initialize call");
+    let operation = call.operation.clone();
+    request_seen.await.expect("initialize on wire");
+
+    // Drop the call while the connection owner stays alive.
+    drop(call);
+
+    assert_eq!(
+        test_lock(&operation.inner).request.cancel().phase(),
+        SendPhase::None
+    );
+    assert!(!test_lock(&operation.inner).request.cancel().active());
+    tokio::time::timeout(Duration::from_secs(5), request_closed)
+        .await
+        .expect("primary socket drop")
+        .expect("closed");
+    owner.wait_sends().await;
+    assert!(
+        unexpected_rx.await.is_err(),
+        "initialize drop must not send notifications/cancelled"
+    );
+    drop(owner);
+    server.await.expect("server");
+}
+
+#[tokio::test]
+async fn close_cleanup_for_in_flight_initialize_does_not_register_or_send_cancel() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let endpoint = Endpoint::new(
+        &format!("http://{}/mcp", listener.local_addr().expect("address")),
+        HeaderMap::new(),
+    )
+    .expect("endpoint");
+    let context = Arc::new(ContextData {
+        transport: Arc::new(Transport::new().expect("client")),
+        endpoint: Arc::new(endpoint),
+        session: None,
+        send_timeout: Duration::from_secs(1),
+    });
+    let (seen, request_seen) = oneshot::channel();
+    let (closed, request_closed) = oneshot::channel();
+    let (unexpected, unexpected_rx) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("initialize accept");
+        let request = read(&mut socket).await;
+        assert_eq!(request["method"], "initialize");
+        seen.send(()).expect("seen");
+        let mut byte = [0];
+        assert_eq!(socket.read(&mut byte).await.expect("EOF"), 0);
+        closed.send(()).expect("closed");
+        if let Ok(Ok((mut follow_up, _))) =
+            tokio::time::timeout(Duration::from_millis(100), listener.accept()).await
+        {
+            let body = read(&mut follow_up).await;
+            let _ = follow_up
+                .write_all(
+                    b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            let _ = unexpected.send(body);
+        }
+    });
+
+    let group = Arc::new(Group::default());
+    let owner = group.connect().expect("owner");
+    let params = initialize_params();
+    let call =
+        Call::<InitializeResult>::new(&owner, context.clone(), McpMethod::Initialize, &params)
+            .expect("initialize call");
+    let operation = call.operation.clone();
+    request_seen.await.expect("initialize on wire");
+
+    let sends = owner.begin_close(tokio::time::Instant::now() + Duration::from_secs(1));
+    assert!(
+        !sends
+            .iter()
+            .any(|(target, _)| matches!(target, SendTarget::Cancel(_))),
+        "initialize close must not register a cancel send target"
+    );
+    assert_eq!(
+        test_lock(&operation.inner).request.cancel().phase(),
+        SendPhase::None
+    );
+    assert!(!test_lock(&operation.inner).request.cancel().active());
+    context.close_sends(&owner, sends);
+    tokio::time::timeout(Duration::from_secs(5), request_closed)
+        .await
+        .expect("primary socket drop")
+        .expect("closed");
+    owner.wait_sends().await;
+    assert!(
+        unexpected_rx.await.is_err(),
+        "initialize close must not send notifications/cancelled"
+    );
+    drop(call);
+    drop(owner);
+    server.await.expect("server");
 }
