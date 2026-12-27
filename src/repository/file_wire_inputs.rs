@@ -61,18 +61,31 @@ pub(super) fn receipt(c: &ControlRecord) -> impl Serialize + '_ {
         kind: ControlKind,
         applied: bool,
     }
+    let ControlRecord {
+        barrier_epoch,
+        run_bound,
+        id,
+        admission_run,
+        closed,
+        run,
+        sequence,
+        principal,
+        scope,
+        kind,
+        applied,
+    } = c;
     Receipt {
-        barrier_epoch: c.barrier_epoch,
-        run_bound: c.run_bound,
-        id: &c.id,
-        admission_run: c.admission_run,
-        closed: c.closed,
-        run: c.run,
-        sequence: c.sequence,
-        principal: &c.principal,
-        scope: &c.scope,
-        kind: ControlKind::Erased(c.kind.class()),
-        applied: c.applied,
+        barrier_epoch: *barrier_epoch,
+        run_bound: *run_bound,
+        id,
+        admission_run: *admission_run,
+        closed: *closed,
+        run: *run,
+        sequence: *sequence,
+        principal,
+        scope,
+        kind: ControlKind::Erased(kind.class()),
+        applied: *applied,
     }
 }
 

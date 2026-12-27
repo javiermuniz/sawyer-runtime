@@ -487,10 +487,54 @@ fn join(
 pub(super) struct Skeleton<'a, T>(pub &'a T);
 const EMPTY: [(); 0] = [];
 
-// The two heads share this field order. A delta emits only changed fields.
-macro_rules! scalar_fields {
-    ($fields:ident) => {
-        $fields!(
+// Keep these patterns exhaustive. A new field needs an explicit placement
+// in the head, a section or the host payload.
+impl Serialize for Skeleton<'_, Checkpoint> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Checkpoint {
+            version,
+            lane,
+            scope,
+            run,
+            owner_generation,
+            owner_active,
+            next_operation,
+            next_control,
+            next_event,
+            policy_revision,
+            epoch,
+            phase,
+            limits,
+            execution_policy,
+            rounds,
+            dispatched,
+            retry_context,
+            paused,
+            cancel_requested,
+            budget_blocked,
+            budget_reason,
+            model_budget,
+            messages: _,
+            input_turns: _,
+            context,
+            controls: _,
+            tools: _,
+            nested: _,
+            unknown_archive: _,
+            erased_unknown: _,
+            interrupted: _,
+            pending_interruption,
+            events: _,
+            host: _,
+        } = self.0;
+        let mut map = serializer.serialize_map(None)?;
+        macro_rules! fields {
+            ($($name:ident),*) => { $(map.serialize_entry(stringify!($name), $name)?;)* };
+        }
+        fields!(
+            version,
+            lane,
+            scope,
             run,
             owner_generation,
             owner_active,
@@ -511,21 +555,9 @@ macro_rules! scalar_fields {
             budget_reason,
             model_budget
         );
-    };
-}
-
-impl Serialize for Skeleton<'_, Checkpoint> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let cp = self.0;
-        let mut map = serializer.serialize_map(None)?;
-        macro_rules! fields {
-            ($($name:ident),*) => { $(map.serialize_entry(stringify!($name), &cp.$name)?;)* };
-        }
-        fields!(version, lane, scope);
-        scalar_fields!(fields);
         map.serialize_entry("messages", &EMPTY)?;
         map.serialize_entry("input_turns", &EMPTY)?;
-        map.serialize_entry("context", &cp.context.as_ref().map(Skeleton))?;
+        map.serialize_entry("context", &context.as_ref().map(Skeleton))?;
         for name in [
             "controls",
             "tools",
@@ -544,27 +576,83 @@ impl Serialize for Skeleton<'_, Checkpoint> {
 
 impl Serialize for Skeleton<'_, CheckpointDelta> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let d = self.0;
+        let CheckpointDelta {
+            schema,
+            version,
+            lane,
+            scope,
+            run,
+            owner_generation,
+            owner_active,
+            next_operation,
+            next_control,
+            next_event,
+            policy_revision,
+            epoch,
+            phase,
+            limits,
+            execution_policy,
+            rounds,
+            dispatched,
+            retry_context,
+            paused,
+            cancel_requested,
+            budget_blocked,
+            budget_reason,
+            model_budget,
+            input_turns,
+            erased_unknown,
+            pending_interruption,
+            messages,
+            controls,
+            tools,
+            nested,
+            unknown_archive,
+            interrupted,
+            events,
+            context,
+            host: _,
+        } = self.0;
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("schema", &d.schema)?;
-        map.serialize_entry("version", &d.version)?;
-        map.serialize_entry("lane", &d.lane)?;
-        map.serialize_entry("scope", &d.scope)?;
+        map.serialize_entry("schema", schema)?;
+        map.serialize_entry("version", version)?;
+        map.serialize_entry("lane", lane)?;
+        map.serialize_entry("scope", scope)?;
         macro_rules! changed {
-            ($($name:ident),*) => { $(if let Some(value) = &d.$name {
+            ($($name:ident),*) => { $(if let Some(value) = $name {
                 map.serialize_entry(stringify!($name), value)?;
             })* };
         }
-        scalar_fields!(changed);
-        if d.input_turns.is_some() {
+        changed!(
+            run,
+            owner_generation,
+            owner_active,
+            next_operation,
+            next_control,
+            next_event,
+            policy_revision,
+            epoch,
+            phase,
+            limits,
+            execution_policy,
+            rounds,
+            dispatched,
+            retry_context,
+            paused,
+            cancel_requested,
+            budget_blocked,
+            budget_reason,
+            model_budget
+        );
+        if input_turns.is_some() {
             map.serialize_entry("input_turns", &Changed { value: EMPTY })?;
         }
-        if d.erased_unknown.is_some() {
+        if erased_unknown.is_some() {
             map.serialize_entry("erased_unknown", &Changed { value: EMPTY })?;
         }
         changed!(pending_interruption);
         macro_rules! patches {
-            ($($name:ident),*) => { $(if let Some(patch) = &d.$name {
+            ($($name:ident),*) => { $(if let Some(patch) = $name {
                 map.serialize_entry(stringify!($name), &PatchHead::from(patch))?;
             })* };
         }
@@ -577,7 +665,7 @@ impl Serialize for Skeleton<'_, CheckpointDelta> {
             interrupted,
             events
         );
-        if let Some(context) = &d.context {
+        if let Some(context) = context {
             map.serialize_entry("context", &ContextChange::from(context))?;
         }
         map.end()
@@ -639,18 +727,30 @@ impl Serialize for Skeleton<'_, ContextState> {
                 stamp: v.stamp,
             }
         }
-        let c = self.0;
+        let ContextState {
+            pinned: _,
+            frontier,
+            view: current,
+            durable,
+            active,
+            prepared,
+            preparations_started,
+            overflow_retries,
+            overflow_used,
+            needs_overflow,
+            model_request: _,
+        } = self.0;
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("pinned", &EMPTY)?;
-        map.serialize_entry("frontier", &c.frontier)?;
-        map.serialize_entry("view", &view(&c.view))?;
-        map.serialize_entry("durable", &view(&c.durable))?;
-        map.serialize_entry("active", &c.active.as_ref().map(RequestRef::from))?;
-        map.serialize_entry("prepared", &c.prepared)?;
-        map.serialize_entry("preparations_started", &c.preparations_started)?;
-        map.serialize_entry("overflow_retries", &c.overflow_retries)?;
-        map.serialize_entry("overflow_used", &c.overflow_used)?;
-        map.serialize_entry("needs_overflow", &c.needs_overflow)?;
+        map.serialize_entry("frontier", frontier)?;
+        map.serialize_entry("view", &view(current))?;
+        map.serialize_entry("durable", &view(durable))?;
+        map.serialize_entry("active", &active.as_ref().map(RequestRef::from))?;
+        map.serialize_entry("prepared", prepared)?;
+        map.serialize_entry("preparations_started", preparations_started)?;
+        map.serialize_entry("overflow_retries", overflow_retries)?;
+        map.serialize_entry("overflow_used", overflow_used)?;
+        map.serialize_entry("needs_overflow", needs_overflow)?;
         map.serialize_entry("model_request", &EMPTY)?;
         map.end()
     }
