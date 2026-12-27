@@ -79,6 +79,43 @@ fn immutable_definitions_keep_order_exact_names_and_one_capture() {
     assert_eq!(error, CatalogError::DuplicateName("same".into()));
 }
 
+#[test]
+fn model_tools_are_reused_only_for_the_same_catalog() {
+    let mut cat = catalog();
+    cat.with_model_context(None, vec![], |outer| {
+        let tools = outer.tools.as_ref().unwrap();
+        assert_eq!(
+            tools[0].parameters["required"],
+            json!(["_call_description"])
+        );
+        assert_eq!(
+            cat.entries()[0].definition.parameters,
+            json!({"type":"object"})
+        );
+        cat.with_model_context(None, vec![], |inner| assert_eq!(inner.tools, outer.tools));
+    });
+    let (_, calls) = crate::test_allocations::count(|| {
+        for _ in 0..16 {
+            cat.with_model_context(None, vec![], |ctx| {
+                assert_eq!(ctx.tools.as_ref().unwrap().len(), 2)
+            });
+        }
+    });
+    assert_eq!(calls, 0);
+    let original = cat.clone();
+    cat.insert(tool("extra", &Arc::default()), ToolExecutionMode::Parallel)
+        .unwrap();
+    cat.with_model_context(None, vec![], |ctx| {
+        assert_eq!(ctx.tools.as_ref().unwrap()[2].name, "extra")
+    });
+    original.with_model_context(None, vec![], |ctx| {
+        assert_eq!(ctx.tools.as_ref().unwrap().len(), 2)
+    });
+    ToolCatalog::new([])
+        .unwrap()
+        .with_model_context(None, vec![], |ctx| assert!(ctx.tools.is_none()));
+}
+
 /// Run the real kernel scheduler with held executions. Only completions unblock
 /// a sequential successor; a parallel baseline must actually overlap, so this
 /// does not pass with a fixture that always serializes its work.

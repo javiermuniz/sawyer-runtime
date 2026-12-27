@@ -15,7 +15,7 @@ use crate::event::AssistantMessageEvent as E;
 use crate::json_partial::{parse_json_with_repair, parse_streaming_json};
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::sse::{
-    parse_sse_data, stream_http, transform_messages, HttpRequest, SseContext, SseFramer,
+    parse_sse_data, stream_http, transform_messages, HttpRequest, RequestMetadata, SseFramer,
 };
 use crate::stream::AssistantMessageEventStream;
 use crate::types::{
@@ -75,15 +75,16 @@ impl OpenAiCompletionsProvider {
         stream_http(
             HttpRequest {
                 client: self.client.clone(),
-                url,
+                metadata: RequestMetadata::new(
+                    url,
+                    self.options
+                        .transport_error_api
+                        .as_deref()
+                        .unwrap_or_else(|| self.api()),
+                    &model.provider,
+                    &model.id,
+                ),
                 body,
-                provider: model.provider.clone(),
-                requested: model.id.clone(),
-                api: self
-                    .options
-                    .transport_error_api
-                    .clone()
-                    .unwrap_or_else(|| self.api().into()),
                 signal: options.signal,
                 timeout_ms: options.timeout_ms,
                 headers: options.headers,
@@ -435,12 +436,12 @@ struct OpenAiSseDecoder {
 }
 
 impl OpenAiSseDecoder {
-    fn new(ctx: &SseContext) -> Self {
+    fn new(ctx: &RequestMetadata) -> Self {
         Self {
             partial: AssistantMessage {
                 api: crate::types::api::OPENAI_COMPLETIONS.to_string(),
                 provider: ctx.provider.clone(),
-                model: ctx.requested_model.clone(),
+                model: ctx.model.clone(),
                 stop_reason: StopReason::Stop,
                 ..Default::default()
             },
@@ -881,7 +882,7 @@ fn map_stop_reason(reason: &str) -> (StopReason, Option<String>) {
 /// driven by `reqwest` in production and by an in-memory stream in tests.
 fn map_openai_sse<S, B, Err>(
     byte_stream: S,
-    ctx: SseContext,
+    ctx: std::sync::Arc<RequestMetadata>,
 ) -> impl Stream<Item = AssistantMessageEvent> + Send
 where
     S: Stream<Item = Result<B, Err>> + Send + 'static,
@@ -987,11 +988,7 @@ mod tests {
     fn drive(sse: &str) -> Vec<AssistantMessageEvent> {
         let bytes: Vec<Result<Vec<u8>, std::io::Error>> = vec![Ok(sse.as_bytes().to_vec())];
         let stream = futures::stream::iter(bytes);
-        let ctx = SseContext {
-            api: "fixture-api".into(),
-            provider: "openai".to_string(),
-            requested_model: "gpt-5.5".to_string(),
-        };
+        let ctx = RequestMetadata::new("endpoint", "fixture-api", "openai", "gpt-5.5");
         block_on(map_openai_sse(stream, ctx).collect())
     }
 
@@ -1196,11 +1193,7 @@ mod tests {
         // Split into small chunks to exercise cross-chunk buffering.
         let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
             sse.as_bytes().chunks(5).map(|c| Ok(c.to_vec())).collect();
-        let ctx = SseContext {
-            api: "fixture-api".into(),
-            provider: "openai".to_string(),
-            requested_model: "gpt-5.5".to_string(),
-        };
+        let ctx = RequestMetadata::new("endpoint", "fixture-api", "openai", "gpt-5.5");
         let events =
             block_on(map_openai_sse(futures::stream::iter(chunks), ctx).collect::<Vec<_>>());
         match events.last().expect("done") {
@@ -1234,11 +1227,7 @@ mod tests {
                 .chunks(size)
                 .map(|c| Ok(c.to_vec()))
                 .collect();
-            let ctx = SseContext {
-                api: "fixture-api".into(),
-                provider: "openai".to_string(),
-                requested_model: "gpt-5.5".to_string(),
-            };
+            let ctx = RequestMetadata::new("endpoint", "fixture-api", "openai", "gpt-5.5");
             let events =
                 block_on(map_openai_sse(futures::stream::iter(chunks), ctx).collect::<Vec<_>>());
             match events.last().expect("done") {

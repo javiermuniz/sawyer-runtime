@@ -14,7 +14,7 @@ use crate::event::AssistantMessageEvent as E;
 use crate::json_partial::{parse_json_with_repair, parse_streaming_json};
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::sse::{
-    parse_sse_data, stream_http, transform_messages, HttpRequest, SseContext, SseFramer,
+    parse_sse_data, stream_http, transform_messages, HttpRequest, RequestMetadata, SseFramer,
 };
 use crate::stream::AssistantMessageEventStream;
 use crate::types::{
@@ -68,11 +68,8 @@ impl AnthropicProvider {
         stream_http(
             HttpRequest {
                 client: self.client.clone(),
-                url,
+                metadata: RequestMetadata::new(url, self.api(), &model.provider, &model.id),
                 body,
-                provider: model.provider.clone(),
-                requested: model.id.clone(),
-                api: self.api().to_owned(),
                 signal: options.signal,
                 timeout_ms: options.timeout_ms,
                 headers: options.headers,
@@ -406,12 +403,12 @@ struct SseDecoder {
 }
 
 impl SseDecoder {
-    fn new(ctx: &SseContext) -> Self {
+    fn new(ctx: &RequestMetadata) -> Self {
         Self {
             partial: AssistantMessage {
                 api: ctx.api.clone(),
                 provider: ctx.provider.clone(),
-                model: ctx.requested_model.clone(),
+                model: ctx.model.clone(),
                 stop_reason: StopReason::Stop,
                 ..Default::default()
             },
@@ -738,7 +735,7 @@ fn map_stop(reason: &str, stop_details: Option<&Value>) -> (StopReason, Option<S
 /// production and by an in-memory stream in tests.
 pub(super) fn map_anthropic_sse<S, B, Err>(
     byte_stream: S,
-    ctx: SseContext,
+    ctx: std::sync::Arc<RequestMetadata>,
 ) -> impl Stream<Item = AssistantMessageEvent> + Send
 where
     S: Stream<Item = Result<B, Err>> + Send + 'static,

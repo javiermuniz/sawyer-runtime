@@ -323,6 +323,61 @@ fn bounded_input_truncates_an_oversized_item_and_counts_it() {
 }
 
 #[test]
+fn bounded_input_counts_a_cut_even_when_the_marker_has_the_same_length() {
+    let messages = [user(&"x".repeat(8036)), user(&"y".repeat(10_000))];
+    let (text, omission) = serialize_bounded(&messages, 16_200, PROMPTS.omitted).unwrap();
+    assert!(text.contains("\n\n[... 36 more characters truncated]"));
+    assert_eq!(omission.truncated_items, 2);
+    assert_eq!(omission.omitted_messages, 0);
+}
+
+#[test]
+fn bounded_input_only_materializes_the_selected_text() {
+    let messages = [user(&"🦀".repeat(250_000)), assistant_with_usage("ok", 0)];
+    let (result, memory) =
+        crate::test_allocations::memory(|| serialize_bounded(&messages, 40_000, PROMPTS.omitted));
+    let (text, omission) = result.unwrap();
+    assert_eq!(omission.truncated_items, 1);
+    assert_eq!(
+        text,
+        format!(
+            "[User]: {}\n\n[... 242000 more characters truncated]\n\n[Assistant]: ok",
+            "🦀".repeat(8000)
+        )
+    );
+    assert!(memory.peak < 200_000, "{memory:?}");
+}
+
+#[test]
+fn bounded_input_preserves_groups_and_cuts_only_over_budget() {
+    let Message::Assistant(mut assistant) = tool_call("id") else {
+        panic!("assistant")
+    };
+    for text in ["é".repeat(8001), "second".into()] {
+        assistant.content.push(AssistantContent::Text(TextContent {
+            text,
+            ..Default::default()
+        }));
+    }
+    assistant.content.push(AssistantContent::Thinking(
+        sawyer_runtime_messages::ThinkingContent {
+            thinking: "plan".into(),
+            ..Default::default()
+        },
+    ));
+    let messages = [
+        user(""),
+        Message::Assistant(assistant),
+        tool_result("id", &"a".repeat(2001)),
+    ];
+    let expected = format!("[Assistant thinking]: plan\n\n[Assistant]: {}\nsecond\n\n[Assistant tool calls]: echo({{}})\n\n[Tool result]: {}\n\n[... 1 more characters truncated]", "é".repeat(8001), "a".repeat(2000));
+    assert_eq!(
+        serialize_bounded(&messages, expected.len(), PROMPTS.omitted),
+        Some((expected, InputOmission::default()))
+    );
+}
+
+#[test]
 fn bounded_input_is_none_when_nothing_fits() {
     let messages = vec![user(&"q".repeat(100_000))];
     assert!(serialize_bounded(&messages, 100, PROMPTS.omitted).is_none());

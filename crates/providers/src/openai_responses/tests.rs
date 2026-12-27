@@ -1,7 +1,7 @@
 use super::{request, wire};
 use crate::event::AssistantMessageEvent as E;
 use crate::options::StreamOptions;
-use crate::sse::SseContext;
+use crate::sse::RequestMetadata;
 use crate::types::*;
 use futures::StreamExt;
 use serde_json::{json, Value};
@@ -33,12 +33,12 @@ async fn run(events: Vec<Value>, split: usize) -> Vec<crate::event::AssistantMes
         .collect::<Vec<_>>();
     wire::map(
         futures::stream::iter(chunks),
-        SseContext {
-            api: "fixture-api".into(),
-            provider: "test".into(),
-            requested_model: "gpt-test".into(),
-        },
-        "http://localhost/v1/responses".into(),
+        RequestMetadata::new(
+            "http://localhost/v1/responses",
+            api::OPENAI_RESPONSES,
+            "test",
+            "gpt-test",
+        ),
     )
     .collect()
     .await
@@ -221,12 +221,7 @@ async fn active_visible_item_streams_before_item_done() {
         let (sender, receiver) = futures::channel::mpsc::unbounded();
         let stream = wire::map(
             receiver,
-            SseContext {
-                api: "fixture-api".into(),
-                provider: "test".into(),
-                requested_model: "gpt-test".into(),
-            },
-            "endpoint".into(),
+            RequestMetadata::new("endpoint", api::OPENAI_RESPONSES, "test", "gpt-test"),
         );
         futures::pin_mut!(stream);
         for event in [
@@ -343,12 +338,7 @@ async fn multiline_data_is_supported() {
     let data=b"data: {\"type\":\"response.completed\",\n data: ignored\ndata: \"response\":{\"output\":[]}}\n\n";
     let events: Vec<_> = wire::map(
         futures::stream::iter(data.iter().map(|b| Ok(vec![*b])).collect::<Vec<_>>()),
-        SseContext {
-            api: "fixture-api".into(),
-            provider: "test".into(),
-            requested_model: "test".into(),
-        },
-        "endpoint".into(),
+        RequestMetadata::new("endpoint", api::OPENAI_RESPONSES, "test", "test"),
     )
     .collect()
     .await;
@@ -558,12 +548,7 @@ async fn eof_flushes_final_json_and_rejects_malformed_json() {
     ] {
         let events: Vec<_> = wire::map(
             futures::stream::iter(vec![Ok(data.as_bytes().to_vec())]),
-            SseContext {
-                api: "fixture-api".into(),
-                provider: "test".into(),
-                requested_model: "test".into(),
-            },
-            "endpoint".into(),
+            RequestMetadata::new("endpoint", api::OPENAI_RESPONSES, "test", "test"),
         )
         .collect()
         .await;

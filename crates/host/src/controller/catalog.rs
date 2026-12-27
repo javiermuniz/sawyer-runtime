@@ -3,7 +3,10 @@
 //! `lists.rs` has the lists of a session, and the list of each policy revision.
 use sawyer_runtime::checkpoint::Checkpoint;
 use sawyer_runtime_interfaces::{Tool, ToolDefinition, ToolExecutionMode};
-use std::sync::Arc;
+use sawyer_runtime_messages::{
+    call_description, Context, Message as ModelMessage, Tool as ModelTool,
+};
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CatalogError {
@@ -22,12 +25,23 @@ pub(crate) struct CatalogEntry {
     pub(super) mode: ToolExecutionMode,
 }
 
-#[derive(Clone)]
 pub(crate) struct ToolCatalog {
     entries: Vec<CatalogEntry>,
     // Indices only: keep provider order and a single owned definition per tool.
     by_name: Vec<usize>,
+    model_tools: Mutex<Option<Vec<ModelTool>>>,
 }
+
+impl Clone for ToolCatalog {
+    fn clone(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            by_name: self.by_name.clone(),
+            model_tools: Mutex::default(),
+        }
+    }
+}
+
 impl ToolCatalog {
     // The production caller constructs the catalog only at U5 adoption.
     pub(crate) fn new(tools: impl IntoIterator<Item = ModedTool>) -> Result<Self, CatalogError> {
@@ -49,11 +63,56 @@ impl ToolCatalog {
                 ));
             }
         }
-        Ok(Self { entries, by_name })
+        Ok(Self {
+            entries,
+            by_name,
+            model_tools: Mutex::default(),
+        })
     }
 
     pub(crate) fn entries(&self) -> &[CatalogEntry] {
         &self.entries
+    }
+
+    /// `Context` owns its tools. Lend it the cached vector only while the provider
+    /// builds its stream. Concurrent callers can project a separate vector.
+    pub(super) fn with_model_context<T>(
+        &self,
+        system_prompt: Option<String>,
+        messages: Vec<ModelMessage>,
+        build: impl FnOnce(&Context) -> T,
+    ) -> T {
+        let cache = || {
+            self.model_tools
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let tools = (!self.entries.is_empty()).then(|| {
+            let cached = cache().take();
+            cached.unwrap_or_else(|| {
+                self.entries
+                    .iter()
+                    .map(|entry| ModelTool {
+                        name: entry.definition.name.clone(),
+                        description: entry.definition.description.clone(),
+                        parameters: call_description::model_parameters(
+                            entry.definition.parameters.clone(),
+                        ),
+                    })
+                    .collect()
+            })
+        });
+        let context = Context {
+            system_prompt,
+            messages,
+            tools,
+        };
+        // Never hold the lock across provider code.
+        let result = build(&context);
+        if let Some(tools) = context.tools {
+            *cache() = Some(tools);
+        }
+        result
     }
 
     /// Append an owned entry without asking existing tools for their definitions
@@ -71,6 +130,7 @@ impl ToolCatalog {
             Ok(_) => return Err(CatalogError::DuplicateName(definition.name)),
             Err(at) => at,
         };
+        self.model_tools = Mutex::default();
         self.by_name.insert(at, self.entries.len());
         self.entries.push(CatalogEntry {
             tool,
