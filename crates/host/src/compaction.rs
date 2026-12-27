@@ -476,7 +476,10 @@ fn summary_items(messages: &[Message]) -> Vec<Items<'_>> {
             Message::ToolResult(tr) => {
                 let text = block_text(&tr.content);
                 if !text.is_empty() {
-                    items.push(("[Tool result]: ", truncate(text, TOOL_RESULT_MAX_CHARS)));
+                    let text = truncate(&text, TOOL_RESULT_MAX_CHARS)
+                        .map(Cow::Owned)
+                        .unwrap_or(text);
+                    items.push(("[Tool result]: ", text));
                 }
             }
         }
@@ -529,21 +532,20 @@ pub fn serialize_bounded(
     }
 
     for items in &mut messages {
-        for (_, text) in &mut *items {
-            let len = text.len();
-            *text = truncate(std::mem::take(text), ITEM_MAX_CHARS);
-            omission.truncated_items += usize::from(text.len() != len);
+        for (_, text) in items.iter_mut() {
+            if let Some(cut) = truncate(text, ITEM_MAX_CHARS) {
+                *text = Cow::Owned(cut);
+                omission.truncated_items += 1;
+            }
         }
         // A message with many tool calls is still bounded as a whole.
-        let len = message_len(items);
-        if len > 2 * ITEM_MAX_CHARS {
-            let text = truncate(
-                Cow::Owned(render(std::slice::from_ref(items))),
-                2 * ITEM_MAX_CHARS,
-            );
-            omission.truncated_items += usize::from(text.len() != len);
-            items.clear();
-            items.push(("", text));
+        if message_len(items) > 2 * ITEM_MAX_CHARS {
+            let message = render(std::slice::from_ref(items));
+            if let Some(cut) = truncate(&message, 2 * ITEM_MAX_CHARS) {
+                items.clear();
+                items.push(("", Cow::Owned(cut)));
+                omission.truncated_items += 1;
+            }
         }
     }
     if rendered_len(&messages) <= max_len {
@@ -579,16 +581,14 @@ pub fn serialize_bounded(
     Some((render(&messages), omission))
 }
 
-fn truncate(text: Cow<'_, str>, max_chars: usize) -> Cow<'_, str> {
+fn truncate(text: &str, max_chars: usize) -> Option<String> {
     if text.len() <= max_chars {
-        return text;
+        return None;
     }
-    let Some((end, _)) = text.char_indices().nth(max_chars) else {
-        return text;
-    };
+    let (end, _) = text.char_indices().nth(max_chars)?;
     let dropped = text[end..].chars().count();
     let kept = &text[..end];
-    Cow::Owned(format!(
+    Some(format!(
         "{kept}\n\n[... {dropped} more characters truncated]"
     ))
 }

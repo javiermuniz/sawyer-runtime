@@ -273,8 +273,11 @@ impl<'a> Mapper<'a> {
             Some(Value::String(text)) => text,
             _ => String::new(),
         };
-        let visible =
-            index < self.visible && (item["type"] == "reasoning") == matches!(kind, Part::Summary);
+        let visible = index < self.visible
+            && match kind {
+                Part::Summary => item["type"] == "reasoning",
+                Part::Text | Part::Refusal => item["type"] == "message",
+            };
         if !item[field].is_array() && (item.is_object() || item.is_null()) {
             item[field] = Value::Array(Vec::new());
         }

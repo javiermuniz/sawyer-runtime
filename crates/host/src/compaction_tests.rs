@@ -323,6 +323,15 @@ fn bounded_input_truncates_an_oversized_item_and_counts_it() {
 }
 
 #[test]
+fn bounded_input_counts_a_cut_even_when_the_marker_has_the_same_length() {
+    let messages = [user(&"x".repeat(8036)), user(&"y".repeat(10_000))];
+    let (text, omission) = serialize_bounded(&messages, 16_200, PROMPTS.omitted).unwrap();
+    assert!(text.contains("\n\n[... 36 more characters truncated]"));
+    assert_eq!(omission.truncated_items, 2);
+    assert_eq!(omission.omitted_messages, 0);
+}
+
+#[test]
 fn bounded_input_only_materializes_the_selected_text() {
     let messages = [user(&"🦀".repeat(250_000)), assistant_with_usage("ok", 0)];
     let (result, memory) =
