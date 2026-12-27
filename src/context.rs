@@ -67,6 +67,17 @@ pub struct ContextState {
 }
 
 impl ContextState {
+    fn cut_allowed(&self, messages: &Records<Message>, cut: usize) -> bool {
+        cut >= self.view.cut
+            && cut <= self.frontier
+            && cut <= messages.len()
+            && group_boundary(messages, cut)
+    }
+
+    fn accepts(&self, request: &ContextRequest, length: usize) -> bool {
+        request.length == length && self.active.as_ref() == Some(request)
+    }
+
     pub(crate) fn validate(&self, messages: &Records<Message>) -> Result<(), Error> {
         if self.frontier > messages.len()
             || self.durable.cut > self.view.cut
@@ -162,6 +173,12 @@ fn group_boundary(messages: &Records<Message>, cut: usize) -> bool {
     pending.is_empty()
 }
 
+impl Limits {
+    fn attempt_allowance(&self, overflow_retries: u32) -> u64 {
+        1 + u64::from(self.model_retries) + u64::from(overflow_retries)
+    }
+}
+
 impl Checkpoint {
     /// Configure a new lane before opening it; this cannot change an active
     /// lane's budgets or pinned authority. Hosts retain their own system rules.
@@ -181,12 +198,9 @@ impl Checkpoint {
 
     /// Read-only host cut validation; context_result remains the commit authority.
     pub fn context_cut_allowed(&self, cut: usize) -> bool {
-        self.context.as_ref().is_some_and(|context| {
-            cut >= context.view.cut
-                && cut <= context.frontier
-                && cut <= self.messages.len()
-                && group_boundary(&self.messages, cut)
-        })
+        self.context
+            .as_ref()
+            .is_some_and(|context| context.cut_allowed(&self.messages, cut))
     }
 
     pub fn model_context(&self) -> &Records<Message> {
@@ -196,11 +210,8 @@ impl Checkpoint {
     }
 
     pub(crate) fn total_attempt_allowance(&self) -> u64 {
-        1 + u64::from(self.limits.model_retries)
-            + self
-                .context
-                .as_ref()
-                .map_or(0, |c| u64::from(c.overflow_retries))
+        self.limits
+            .attempt_allowance(self.context.as_ref().map_or(0, |c| c.overflow_retries))
     }
 
     pub fn prepare_context(&mut self, owner: &OwnerToken) -> Result<Effect, Error> {
@@ -215,25 +226,20 @@ impl Checkpoint {
         if !matches!(self.phase, Phase::Ready | Phase::Finishing) {
             return Ok(NextAction::Wait);
         }
-        let Some(context) = &self.context else {
+        let Some(context) = &mut self.context else {
             return Err(Error::Operation("context not configured".into()));
         };
         if context.active.is_some() || context.prepared || self.paused || self.cancel_requested {
             return Ok(NextAction::Wait);
         }
-        if context.preparations_started >= self.total_attempt_allowance() {
+        if context.preparations_started >= self.limits.attempt_allowance(context.overflow_retries) {
             return Ok(self.budget_exhausted(BudgetReason::ContextPreparations));
         }
         if context.needs_overflow && context.overflow_used >= context.overflow_retries {
             return Ok(self.budget_exhausted(BudgetReason::ContextOverflow));
         }
-        let operation = self.fresh_operation()?;
-        let context = self
-            .context
-            .as_mut()
-            .ok_or_else(|| Error::Operation("context not configured".into()))?;
         let request = ContextRequest {
-            operation,
+            operation: owner.allocate(&mut self.next_operation)?,
             length: self.messages.len(),
             frontier: context.frontier,
             overflow: context.needs_overflow,
@@ -246,21 +252,14 @@ impl Checkpoint {
             context.overflow_used += 1;
         }
         context.active = Some(request.clone());
-        self.event(EventKind::ContextIntent {
-            request: request.clone(),
-        });
+        self.events
+            .log(&mut self.next_event, self.run, self.epoch)
+            .push(EventKind::ContextIntent {
+                request: request.clone(),
+            });
         Ok(NextAction::Perform(OperationEffect::PrepareContext(
             request,
         )))
-    }
-
-    fn current_context_request(&self, request: &ContextRequest) -> bool {
-        self.current_operation(&request.operation)
-            && request.length == self.messages.len()
-            && self
-                .context
-                .as_ref()
-                .is_some_and(|c| c.active.as_ref() == Some(request))
     }
 
     /// False means stale or invalid; it changes no checkpoint field. The runner
@@ -271,17 +270,21 @@ impl Checkpoint {
         request: &ContextRequest,
         answer: ContextAnswer,
     ) -> Result<bool, Error> {
-        if !self.current_context_request(request) {
+        if !self.current_operation(&request.operation) {
             return Ok(false);
         }
-        let Some(context) = &self.context else {
+        let Some(context) = self
+            .context
+            .as_mut()
+            .filter(|c| c.accepts(request, self.messages.len()))
+        else {
             return Ok(false);
         };
         let cut = match &answer {
             ContextAnswer::Unchanged => context.view.cut,
             ContextAnswer::Compacted { cut, .. } | ContextAnswer::RequestOnly { cut } => *cut,
         };
-        if !self.context_cut_allowed(cut) {
+        if !context.cut_allowed(&self.messages, cut) {
             return Ok(false);
         }
         if let ContextAnswer::Compacted { start, summary, .. } = &answer {
@@ -296,11 +299,7 @@ impl Checkpoint {
                 return Ok(false);
             }
         }
-        let context = self
-            .context
-            .as_mut()
-            .ok_or_else(|| Error::Operation("context not configured".into()))?;
-        let mut view = context.view.clone();
+        let view = &mut context.view;
         view.stamp = self.messages.len();
         match &answer {
             ContextAnswer::Unchanged => {}
@@ -316,14 +315,15 @@ impl Checkpoint {
                 view.kind = ViewKind::RequestOnly;
             }
         }
-        context.view = view;
         context.active = None;
         context.prepared = true;
         context.needs_overflow = false;
-        self.event(EventKind::ContextResult {
-            request: request.clone(),
-            answer,
-        });
+        self.events
+            .log(&mut self.next_event, self.run, self.epoch)
+            .push(EventKind::ContextResult {
+                request: request.clone(),
+                answer,
+            });
         Ok(true)
     }
 
@@ -333,22 +333,27 @@ impl Checkpoint {
         reason: String,
         continue_on_failure: bool,
     ) -> Result<bool, Error> {
-        if !self.current_context_request(request) {
+        if !self.current_operation(&request.operation) {
             return Ok(false);
         }
-        let context = self
+        let Some(context) = self
             .context
             .as_mut()
-            .ok_or_else(|| Error::Operation("context not configured".into()))?;
+            .filter(|c| c.accepts(request, self.messages.len()))
+        else {
+            return Ok(false);
+        };
         context.active = None;
         context.view = context.durable.clone();
         context.prepared = continue_on_failure && !self.cancel_requested;
         context.needs_overflow = false;
-        self.event(EventKind::ContextFailed {
-            request: request.clone(),
-            reason: reason.clone(),
-            continue_on_failure,
-        });
+        self.events
+            .log(&mut self.next_event, self.run, self.epoch)
+            .push(EventKind::ContextFailed {
+                request: request.clone(),
+                reason: reason.clone(),
+                continue_on_failure,
+            });
         if !continue_on_failure && !self.cancel_requested {
             self.terminal(Terminal::Failed(reason));
         }
@@ -386,11 +391,13 @@ impl Checkpoint {
         context.prepared = false;
         context.view = context.durable.clone();
         context.model_request.clear();
-        self.event(EventKind::ModelOverflow {
-            operation: operation.clone(),
-            round: self.rounds,
-            message: failure.message.clone(),
-        });
+        self.events
+            .log(&mut self.next_event, self.run, self.epoch)
+            .push(EventKind::ModelOverflow {
+                operation: operation.clone(),
+                round: self.rounds,
+                message: failure.message.clone(),
+            });
         self.model_failure_action(operation, failure)
     }
 }

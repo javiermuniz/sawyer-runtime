@@ -89,12 +89,15 @@ impl Host for Script {
                             lane: Id("lane".into()),
                             principal: "operator".into(),
                             scope: scope.clone(),
-                            kind: ControlKind::Steer(Message {
-                                id: Id("s".into()),
-                                role: Role::User,
-                                content: vec![Content::Text("change".into())],
-                                metadata: Default::default(),
-                            }),
+                            kind: ControlKind::Steer(
+                                Message {
+                                    id: Id("s".into()),
+                                    role: Role::User,
+                                    content: vec![Content::Text("change".into())],
+                                    metadata: Default::default(),
+                                }
+                                .into(),
+                            ),
                         })
                         .unwrap();
                 }
@@ -332,12 +335,15 @@ impl Host for PartialScript {
                         lane: snapshot.lane.clone(),
                         scope: snapshot.scope.clone(),
                         principal: "operator".into(),
-                        kind: ControlKind::Steer(Message {
-                            id: Id("redirect".into()),
-                            role: Role::User,
-                            content: vec![Content::Text("redirect".into())],
-                            metadata: Default::default(),
-                        }),
+                        kind: ControlKind::Steer(
+                            Message {
+                                id: Id("redirect".into()),
+                                role: Role::User,
+                                content: vec![Content::Text("redirect".into())],
+                                metadata: Default::default(),
+                            }
+                            .into(),
+                        ),
                     })
                     .unwrap();
                 Completion::Model(Err(ModelFailure {
@@ -442,12 +448,15 @@ fn preparation_finishes_on_cancel_but_keeps_steering_pending() {
     for (id, kind) in [
         (
             "steer",
-            ControlKind::Steer(Message {
-                id: Id("steer".into()),
-                role: Role::User,
-                content: vec![Content::Text("redirect".into())],
-                metadata: Default::default(),
-            }),
+            ControlKind::Steer(
+                Message {
+                    id: Id("steer".into()),
+                    role: Role::User,
+                    content: vec![Content::Text("redirect".into())],
+                    metadata: Default::default(),
+                }
+                .into(),
+            ),
         ),
         ("pause", ControlKind::Pause),
     ] {
@@ -856,12 +865,15 @@ fn steer_and_pause_do_not_abort_a_pending_model() {
                 kind: if pause {
                     ControlKind::Pause
                 } else {
-                    ControlKind::Steer(Message {
-                        id: Id("steer".into()),
-                        role: Role::User,
-                        content: vec![],
-                        metadata: Default::default(),
-                    })
+                    ControlKind::Steer(
+                        Message {
+                            id: Id("steer".into()),
+                            role: Role::User,
+                            content: vec![],
+                            metadata: Default::default(),
+                        }
+                        .into(),
+                    )
                 },
             })
             .unwrap();
@@ -977,12 +989,15 @@ fn a_late_accepted_message_starts_one_serialized_successor() {
             lane: Id("lane".into()),
             principal: "operator".into(),
             scope: "scope".into(),
-            kind: ControlKind::Steer(Message {
-                id: Id("instruction".into()),
-                role: Role::User,
-                content: vec![Content::Text("continue".into())],
-                metadata: Default::default(),
-            }),
+            kind: ControlKind::Steer(
+                Message {
+                    id: Id("instruction".into()),
+                    role: Role::User,
+                    content: vec![Content::Text("continue".into())],
+                    metadata: Default::default(),
+                }
+                .into(),
+            ),
         })
         .unwrap();
     let host = Arc::new(Script {
@@ -1190,12 +1205,15 @@ fn late_control(id: &str) -> AdmittedControl {
         lane: Id("lane".into()),
         principal: "operator".into(),
         scope: "scope".into(),
-        kind: ControlKind::Steer(Message {
-            id: Id(id.into()),
-            role: Role::User,
-            content: vec![Content::Text(id.into())],
-            metadata: Default::default(),
-        }),
+        kind: ControlKind::Steer(
+            Message {
+                id: Id(id.into()),
+                role: Role::User,
+                content: vec![Content::Text(id.into())],
+                metadata: Default::default(),
+            }
+            .into(),
+        ),
     }
 }
 fn script(runtime: &Runtime) -> Arc<Script> {

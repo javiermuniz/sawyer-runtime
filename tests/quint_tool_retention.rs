@@ -587,7 +587,7 @@ impl RetentionDriver {
             .admit(control(
                 &self.memory,
                 id.clone(),
-                ControlKind::Steer(text(id)),
+                ControlKind::Steer(text(id).into()),
             ))
             .unwrap();
         assert!(self.owner.as_mut().unwrap().start_successor().unwrap());
@@ -836,7 +836,7 @@ fn platform_released_records_persist_and_crash_prefix_collects_at_open() {
         .admit(control(
             &after,
             "next".into(),
-            ControlKind::Steer(text("next".into())),
+            ControlKind::Steer(text("next".into()).into()),
         ))
         .unwrap();
     let mut owner = reopened.claim().unwrap();

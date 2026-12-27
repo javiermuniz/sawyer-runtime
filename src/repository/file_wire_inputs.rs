@@ -23,20 +23,22 @@ pub(super) fn compact<'a>(
     messages: impl Iterator<Item = (usize, &'a Record<Message>)>,
     controls: impl Iterator<Item = &'a Record<ControlRecord>>,
 ) -> Links {
-    let mut positions: BTreeMap<_, _> = messages
-        .filter_map(|(i, m)| m.input_owner().map(|owner| (owner.sequence, (i, owner))))
-        .collect();
+    // A host can reuse one record for several controls. Each link needs a distinct row.
+    let mut positions = BTreeSet::from_iter(messages.map(|(i, m)| (std::ptr::from_ref(&**m), i)));
     let mut links = Vec::new();
     for (row, c) in controls.enumerate() {
         if !c.applied || c.closed {
             continue;
         }
-        let Some((position, owner)) = positions.remove(&c.sequence) else {
+        let Some(message) = c.kind.message() else {
             continue;
         };
-        if !std::ptr::eq(owner, &**c) {
+        let body = std::ptr::from_ref(&**message);
+        let Some(&key) = positions.range((body, 0)..=(body, usize::MAX)).next() else {
             continue;
-        }
+        };
+        positions.remove(&key);
+        let (_, position) = key;
         links.push((row, position));
     }
     links
@@ -120,7 +122,7 @@ pub(super) fn links(
     Ok(links)
 }
 
-fn attach(c: &mut ControlRecord, message: Message) -> Result<(), CodecError> {
+fn attach(c: &mut ControlRecord, message: Record<Message>) -> Result<(), CodecError> {
     if !c.applied || c.closed || message.role != Role::User {
         return Err(invalid());
     }
@@ -139,7 +141,7 @@ fn attach(c: &mut ControlRecord, message: Message) -> Result<(), CodecError> {
 pub(super) struct ProjectedInputs {
     controls: Option<VisitAction>,
     needed: BTreeMap<usize, usize>,
-    bodies: BTreeMap<usize, Message>,
+    bodies: BTreeMap<usize, Record<Message>>,
     patch: bool,
 }
 impl ProjectedInputs {
@@ -193,7 +195,7 @@ impl ProjectedInputs {
         if slot == Slot::Messages {
             if let Some(control) = self.needed.remove(&row) {
                 let body = if self.patch {
-                    serde_json::from_slice::<(usize, Message)>(raw)?.1
+                    serde_json::from_slice::<(usize, Record<Message>)>(raw)?.1
                 } else {
                     serde_json::from_slice(raw)?
                 };
@@ -228,14 +230,7 @@ pub(super) fn restore<M, C>(
     for &(row, position) in links {
         let c = control(controls.get_mut(row).ok_or_else(invalid)?);
         let m = message(messages.get_mut(position).ok_or_else(invalid)?);
-        let body = Message {
-            id: Id(std::mem::take(&mut m.id.0)),
-            role: m.role,
-            content: std::mem::take(&mut m.content),
-            metadata: std::mem::take(&mut m.metadata),
-        };
-        attach(c, body)?;
-        *m = c.applied_input().ok_or_else(invalid)?;
+        attach(c, m.clone())?;
     }
     Ok(())
 }

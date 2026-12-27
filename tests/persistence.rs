@@ -51,7 +51,7 @@ fn platform_restart_after_acknowledgment_applies_instruction_once() {
         lane: initial.lane.clone(),
         principal: "operator".into(),
         scope: initial.scope.clone(),
-        kind: ControlKind::Steer(m.clone()),
+        kind: ControlKind::Steer(m.clone().into()),
     };
     let r = canonical::open(dir.path(), initial.clone()).unwrap();
     let receipt = r.admit(c.clone()).unwrap();

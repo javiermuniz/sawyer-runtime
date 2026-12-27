@@ -507,6 +507,59 @@ fn nested_image() -> (Envelope, crate::protocol::Dispatch) {
 }
 
 #[test]
+fn repeated_input_allocation_links_each_control_to_a_distinct_row() {
+    use crate::protocol::*;
+    let mut image = image(json!({}));
+    let Body::Live(live) = &mut image.body else {
+        panic!()
+    };
+    let message = Message {
+        id: Id("same".into()),
+        role: Role::User,
+        content: vec![Content::Text("shared".into())],
+        metadata: Default::default(),
+    };
+    let mut cp = Checkpoint::new(
+        Id("lane".into()),
+        "scope".into(),
+        vec![message.clone()],
+        Limits::default(),
+    );
+    let kind = ControlKind::Steer(message.into());
+    for id in ["first", "second"] {
+        cp.admit(
+            AdmittedControl {
+                id: Id(id.into()),
+                lane: cp.lane.clone(),
+                scope: cp.scope.clone(),
+                principal: "person".into(),
+                kind: kind.clone(),
+            },
+            Durability::RestartSafe,
+        )
+        .unwrap();
+    }
+    let owner = cp.claim_owner().unwrap();
+    cp.advance(&owner).unwrap();
+    live.checkpoint = cp.into();
+    let bytes = snapshot(image.clone()).unwrap();
+    assert_eq!(
+        documents(&bytes)[0]["sections"][2]["inputs"],
+        json!([[0, 1], [1, 2]])
+    );
+    let restored = read_snapshot(bytes.as_slice(), bytes.len()).unwrap();
+    assert_eq!(restored, image);
+    assert_eq!(snapshot(restored.clone()).unwrap(), bytes);
+    let Body::Live(live) = restored.body else {
+        panic!()
+    };
+    let cp = &live.checkpoint;
+    for (control, message) in cp.controls.iter().zip(&cp.messages.records()[1..]) {
+        assert!(control.kind.message().unwrap().ptr_eq(message));
+    }
+}
+
+#[test]
 fn linked_inputs_restore_the_original_control_rows_and_refuse_bad_links() {
     use crate::protocol::*;
     let mut image = image(json!({}));
@@ -519,12 +572,15 @@ fn linked_inputs_restore_the_original_control_rows_and_refuse_bad_links() {
         lane: cp.lane.clone(),
         scope: cp.scope.clone(),
         principal: "person".into(),
-        kind: ControlKind::Steer(Message {
-            id: Id("message".into()),
-            role: Role::User,
-            content: vec![Content::Text("private body".into())],
-            metadata: Default::default(),
-        }),
+        kind: ControlKind::Steer(
+            Message {
+                id: Id("message".into()),
+                role: Role::User,
+                content: vec![Content::Text("private body".into())],
+                metadata: Default::default(),
+            }
+            .into(),
+        ),
     };
     cp.admit(admission.clone(), Durability::RestartSafe)
         .unwrap();

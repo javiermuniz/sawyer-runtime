@@ -25,12 +25,15 @@ fn admit(state: &mut OwnedCheckpoint, id: &str, kind: ControlKind) {
         .unwrap();
 }
 fn steer() -> ControlKind {
-    ControlKind::Steer(Message {
-        id: Id("steer".into()),
-        role: Role::User,
-        content: vec![Content::Text("stop that".into())],
-        metadata: Default::default(),
-    })
+    ControlKind::Steer(
+        Message {
+            id: Id("steer".into()),
+            role: Role::User,
+            content: vec![Content::Text("stop that".into())],
+            metadata: Default::default(),
+        }
+        .into(),
+    )
 }
 /// The model makes one call for each name.
 fn calls(state: &mut OwnedCheckpoint, names: &[&str]) {
@@ -750,12 +753,15 @@ fn a_successor_archives_a_nested_call_with_an_unknown_result() {
     admit(
         &mut s,
         "next",
-        ControlKind::FollowUp(Message {
-            id: Id("next".into()),
-            role: Role::User,
-            content: vec![Content::Text("continue".into())],
-            metadata: Default::default(),
-        }),
+        ControlKind::FollowUp(
+            Message {
+                id: Id("next".into()),
+                role: Role::User,
+                content: vec![Content::Text("continue".into())],
+                metadata: Default::default(),
+            }
+            .into(),
+        ),
     );
     assert!(common::successor(&mut s).unwrap());
     // The records of the old run are gone. The archive keeps the identity of

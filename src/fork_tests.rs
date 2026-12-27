@@ -49,7 +49,7 @@ fn source(kind: u8) -> (Checkpoint, OwnerToken) {
     admit(
         &mut cp,
         "first",
-        ControlKind::Steer(text("first", Role::User, "history")),
+        ControlKind::Steer(text("first", Role::User, "history").into()),
     );
     let Effect::Model { operation, .. } = cp.advance(&owner).unwrap() else {
         panic!("model")
@@ -221,7 +221,7 @@ fn assert_new_turn(mut fork: Checkpoint) {
     admit(
         &mut fork,
         "fresh-fork-input",
-        ControlKind::Steer(text("fresh-fork-input", Role::User, "new work")),
+        ControlKind::Steer(text("fresh-fork-input", Role::User, "new work").into()),
     );
     let mut owner = fork.claim_owner().unwrap();
     assert!(fork.start_successor(&mut owner).unwrap());
@@ -256,9 +256,9 @@ proptest! {
         for (i,(kind,body)) in inputs.iter().enumerate() {
             let id=format!("queued-{i}");let marked=format!("UNSENT_ONLY_{i}_{body}");
             let control=match kind {
-                0=>ControlKind::Steer(text(&id,Role::User,&marked)),
-                1=>ControlKind::FollowUp(text(&id,Role::User,&marked)),
-                _=>ControlKind::Observation(crate::input::external(Id(id.clone()),"sender".into(),marked)),
+                0=>ControlKind::Steer(text(&id,Role::User,&marked).into()),
+                1=>ControlKind::FollowUp(text(&id,Role::User,&marked).into()),
+                _=>ControlKind::Observation(crate::input::external(Id(id.clone()),"sender".into(),marked).into()),
             };
             admit(&mut cp,&id,control);
         }
@@ -351,7 +351,7 @@ fn fork_parallel_batch_keeps_done_and_rebinds_running_result() {
     admit(
         &mut cp,
         "first",
-        ControlKind::Steer(text("first", Role::User, "history")),
+        ControlKind::Steer(text("first", Role::User, "history").into()),
     );
     assert!(matches!(cp.advance(&owner).unwrap(), Effect::Model { .. }));
     let Phase::Model { operation, .. } = cp.phase.clone() else {
@@ -507,7 +507,7 @@ fn fork_keeps_archived_unknown_result_join_through_retract() {
     admit(
         &mut cp,
         "next",
-        ControlKind::Steer(text("next", Role::User, "continue")),
+        ControlKind::Steer(text("next", Role::User, "continue").into()),
     );
     let mut owner = cp.claim_owner().unwrap();
     assert!(cp.start_successor(&mut owner).unwrap());

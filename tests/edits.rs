@@ -119,11 +119,9 @@ fn retract_keeps_the_archive(cp: &mut Checkpoint) {
     assert_eq!(cp.unknown_archive, archive);
 }
 fn observation(id: &str) -> ControlKind {
-    ControlKind::Observation(sawyer_runtime::input::external(
-        Id(id.into()),
-        "agent".into(),
-        "mail-body".into(),
-    ))
+    ControlKind::Observation(
+        sawyer_runtime::input::external(Id(id.into()), "agent".into(), "mail-body".into()).into(),
+    )
 }
 fn unknown() -> (Checkpoint, Dispatch) {
     unknown_with_mail(false)
@@ -138,7 +136,7 @@ fn one_call(call: Call, answer: &str, parallel: bool) -> (Checkpoint, OwnerToken
     admit(
         &mut cp,
         "new-user",
-        ControlKind::FollowUp(message("new-user", Role::User)),
+        ControlKind::FollowUp(message("new-user", Role::User).into()),
     );
     let mut owner = cp.claim_owner().unwrap();
     assert!(cp.start_successor(&mut owner).unwrap());
@@ -174,7 +172,7 @@ fn unknown_with_pending(preclose_mail: bool, preclose_user: bool) -> (Checkpoint
         admit(
             &mut cp,
             "old-pending-user",
-            ControlKind::FollowUp(message("old-pending-user", Role::User)),
+            ControlKind::FollowUp(message("old-pending-user", Role::User).into()),
         );
     }
     cancel(&mut cp, &owner);
@@ -197,7 +195,7 @@ fn trusted_input_offsets_preserve_control_body_and_ignore_other_provider_user_ro
     admit(
         &mut cp,
         "user",
-        ControlKind::FollowUp(message("new", Role::User)),
+        ControlKind::FollowUp(message("new", Role::User).into()),
     );
     answer_run(&mut cp);
     let body = cp
@@ -271,7 +269,7 @@ fn edit_authentication_and_open_ownerless_lane_refuse_without_changes() {
         admit(
             &mut cp,
             "user",
-            ControlKind::FollowUp(message("user", Role::User)),
+            ControlKind::FollowUp(message("user", Role::User).into()),
         );
         let mut owner = cp.claim_owner().unwrap();
         assert!(cp.start_successor(&mut owner).unwrap());
@@ -303,7 +301,7 @@ fn old_pending_user_cannot_regenerate_an_unknown_tail() {
     admit(
         &mut cp,
         "new",
-        ControlKind::FollowUp(message("new", Role::User)),
+        ControlKind::FollowUp(message("new", Role::User).into()),
     );
     let before = cp.clone();
     assert!(!edit(&mut cp, retry()).changed);
@@ -323,7 +321,10 @@ fn retry_with_applied_mail_can_be_regenerated_again() {
     let ControlKind::Observation(mail) = observation("mail") else {
         unreachable!()
     };
-    assert_eq!(cp.messages, vec![message("old-user", Role::User), mail]);
+    assert_eq!(
+        cp.messages,
+        vec![message("old-user", Role::User), mail.into_inner()]
+    );
     assert!(matches!(
         cp.controls.iter().find(|c| c.id.0 == "mail").unwrap().kind,
         ControlKind::Observation(_)
@@ -335,7 +336,7 @@ fn interrupted_reply(cancel: bool) -> Checkpoint {
     admit(
         &mut cp,
         "user",
-        ControlKind::FollowUp(message("user", Role::User)),
+        ControlKind::FollowUp(message("user", Role::User).into()),
     );
     let mut owner = cp.claim_owner().unwrap();
     assert!(cp.start_successor(&mut owner).unwrap());
@@ -412,7 +413,7 @@ fn clear_erases_older_unknown_archive_payload_and_keeps_unknown_identity() {
     admit(
         &mut cp,
         "continue",
-        ControlKind::FollowUp(message("continue", Role::User)),
+        ControlKind::FollowUp(message("continue", Role::User).into()),
     );
     answer_run(&mut cp);
     assert_eq!(cp.unknown_archive.len(), 1);
@@ -508,7 +509,7 @@ fn clear_of_strict_budget_stop_keeps_the_renewal_exit() {
     admit(
         &mut cp,
         "next",
-        ControlKind::FollowUp(message("next", Role::User)),
+        ControlKind::FollowUp(message("next", Role::User).into()),
     );
     let mut owner = cp.claim_owner().unwrap();
     assert!(cp.start_successor(&mut owner).unwrap());
@@ -609,7 +610,7 @@ fn pending_user_retract_is_unchanged_and_clear_closes_it_without_applying() {
     admit(
         &mut cp,
         "pending",
-        ControlKind::FollowUp(message("pending", Role::User)),
+        ControlKind::FollowUp(message("pending", Role::User).into()),
     );
     let before = cp.clone();
     assert!(!edit(&mut cp, retry()).changed);
@@ -618,13 +619,13 @@ fn pending_user_retract_is_unchanged_and_clear_closes_it_without_applying() {
     let receipt = admit(
         &mut cp,
         "pending",
-        ControlKind::FollowUp(message("changed-body", Role::User)),
+        ControlKind::FollowUp(message("changed-body", Role::User).into()),
     );
     assert!(receipt.closed && !receipt.applied);
     assert!(!cp.has_runnable_continuation());
     let mut foreign = control(
         "pending",
-        ControlKind::FollowUp(message("foreign", Role::User)),
+        ControlKind::FollowUp(message("foreign", Role::User).into()),
     );
     foreign.principal = "other".into();
     assert!(matches!(
@@ -635,7 +636,7 @@ fn pending_user_retract_is_unchanged_and_clear_closes_it_without_applying() {
         cp.admit(
             control(
                 "pending",
-                ControlKind::Steer(message("changed-kind", Role::User))
+                ControlKind::Steer(message("changed-kind", Role::User).into())
             ),
             Durability::RestartSafe
         ),
@@ -650,7 +651,7 @@ fn stale_target_and_owner_claim_refuse_without_changes() {
         admit(
             &mut cp,
             "pending",
-            ControlKind::FollowUp(message("pending", Role::User)),
+            ControlKind::FollowUp(message("pending", Role::User).into()),
         );
         let before = cp.clone();
         assert!(matches!(
@@ -700,7 +701,7 @@ fn retry_and_user_admission_fund_one_run_and_preserve_input_order() {
     admit(
         &mut cp,
         "user",
-        ControlKind::FollowUp(message("user", Role::User)),
+        ControlKind::FollowUp(message("user", Role::User).into()),
     );
     let mut owner = cp.claim_owner().unwrap();
     assert!(cp.start_successor(&mut owner).unwrap());
@@ -738,7 +739,7 @@ fn retract_works_after_a_successor_archived_a_nested_call_with_an_unknown_result
     admit(
         &mut cp,
         "continue",
-        ControlKind::FollowUp(message("continue", Role::User)),
+        ControlKind::FollowUp(message("continue", Role::User).into()),
     );
     answer_run(&mut cp);
     // The archive has the call of the model, and then its nested call. The
@@ -801,7 +802,7 @@ fn unknown_tail_refuses_retract_but_new_answer_retains_the_older_unknown_payload
     admit(
         &mut cp,
         "continue",
-        ControlKind::FollowUp(message("continue", Role::User)),
+        ControlKind::FollowUp(message("continue", Role::User).into()),
     );
     let pending = cp.clone();
     assert!(!edit(&mut cp, retry()).changed);
@@ -877,7 +878,7 @@ fn mail_only_tail_retracts_and_clear_does_not_renew_a_strict_budget() {
     admit(
         &mut cp,
         "user",
-        ControlKind::FollowUp(message("user", Role::User)),
+        ControlKind::FollowUp(message("user", Role::User).into()),
     );
     let mut owner = cp.claim_owner().unwrap();
     assert!(!cp.start_successor(&mut owner).unwrap());
@@ -904,7 +905,7 @@ fn platform_close_before_release_reopens_and_edits_without_an_owner() {
         runtime
             .admit(control(
                 "fresh",
-                ControlKind::FollowUp(message("fresh", Role::User)),
+                ControlKind::FollowUp(message("fresh", Role::User).into()),
             ))
             .unwrap();
         let mut owner = runtime.claim().unwrap();
@@ -1046,7 +1047,7 @@ fn clearing_renewal_and_dismissal_reasons_keeps_their_dedup_dispositions() {
     admit(
         &mut cp,
         "pending",
-        ControlKind::FollowUp(message("pending", Role::User)),
+        ControlKind::FollowUp(message("pending", Role::User).into()),
     );
     let dismissal = AdmittedDismissal {
         id: Id("dismissal".into()),
@@ -1106,8 +1107,8 @@ fn old_mail_cannot_unlock_an_unknown_tail_until_clear_or_fresh_input() {
 #[test]
 fn every_erased_control_class_returns_its_disposition_without_renewing_authority() {
     let kinds = vec![
-        ControlKind::Steer(message("secret-steer", Role::User)),
-        ControlKind::FollowUp(message("secret-follow", Role::User)),
+        ControlKind::Steer(message("secret-steer", Role::User).into()),
+        ControlKind::FollowUp(message("secret-follow", Role::User).into()),
         observation("mail"),
         ControlKind::Pause,
         ControlKind::Resume,
@@ -1149,8 +1150,10 @@ fn every_erased_control_class_returns_its_disposition_without_renewing_authority
         assert!(matches!(expected.kind, ControlKind::Erased(_)));
         let expected = (expected.sequence, expected.applied, expected.closed);
         let changed = match kind {
-            ControlKind::Steer(_) => ControlKind::Steer(message("changed", Role::User)),
-            ControlKind::FollowUp(_) => ControlKind::FollowUp(message("changed", Role::User)),
+            ControlKind::Steer(_) => ControlKind::Steer(message("changed", Role::User).into()),
+            ControlKind::FollowUp(_) => {
+                ControlKind::FollowUp(message("changed", Role::User).into())
+            }
             ControlKind::Observation(_) => observation("changed-mail"),
             ControlKind::Retry(_) => ControlKind::Retry(json!({"changed":true})),
             other => other,
@@ -1226,7 +1229,7 @@ proptest! {
         for (index,text) in [first,second].into_iter().enumerate() {
             let id=format!("mail-{index}");
             let input=sawyer_runtime::input::external(Id(id.clone()),format!("agent-{index}"),format!("framed: {text}"));
-            admit(&mut cp,&id,ControlKind::Observation(input.clone()));
+            admit(&mut cp,&id,ControlKind::Observation(input.clone().into()));
             expected.push(input);
             let mut owner=cp.claim_owner().unwrap();
             prop_assert!(cp.start_successor(&mut owner).unwrap());

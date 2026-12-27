@@ -53,7 +53,9 @@ fn steer() -> AdmittedControl {
         lane: Id("lane".into()),
         scope: "scope".into(),
         principal: "operator".into(),
-        kind: ControlKind::Steer(message(Role::User, vec![Content::Text("redirect".into())])),
+        kind: ControlKind::Steer(
+            message(Role::User, vec![Content::Text("redirect".into())]).into(),
+        ),
     }
 }
 fn start(s: &mut OwnedCheckpoint) -> OperationId {
@@ -471,7 +473,7 @@ fn failed_run_keeps_partial_for_serialized_followup_successor() {
     let mut follow = steer();
     follow.id = Id("follow".into());
     follow.kind =
-        ControlKind::FollowUp(message(Role::User, vec![Content::Text("continue".into())]));
+        ControlKind::FollowUp(message(Role::User, vec![Content::Text("continue".into())]).into());
     s.admit(follow, Durability::Volatile).unwrap();
     assert!(common::successor(&mut s).unwrap());
     let Effect::PrepareContext(r) = step(&mut s).unwrap() else {

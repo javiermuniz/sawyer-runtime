@@ -1,4 +1,4 @@
-use crate::records::Records;
+use crate::records::{Record, Records};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -290,10 +290,10 @@ mod argument_tests;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ControlKind {
-    Steer(Message),
-    FollowUp(Message),
+    Steer(Record<Message>),
+    FollowUp(Record<Message>),
     /// Host-supplied untrusted data, without user-message or steering authority.
-    Observation(Message),
+    Observation(Record<Message>),
     /// Message-free continuation issued only by a committed history edit.
     Retry(Value),
     /// Payload-free receipt; cannot be submitted as a new control.
@@ -314,6 +314,14 @@ pub enum ControlClass {
     Cancel,
 }
 impl ControlKind {
+    /// After application, the transcript shares this record with the control.
+    pub(crate) fn message(&self) -> Option<&Record<Message>> {
+        match self {
+            Self::Steer(m) | Self::FollowUp(m) | Self::Observation(m) => Some(m),
+            _ => None,
+        }
+    }
+
     pub fn class(&self) -> ControlClass {
         match self {
             Self::Steer(_) => ControlClass::Steer,

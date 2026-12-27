@@ -309,7 +309,7 @@ impl ContextDriver {
             kind: if cancel {
                 ControlKind::Cancel
             } else {
-                ControlKind::Steer(msg(5))
+                ControlKind::Steer(msg(5).into())
             },
         })?;
         Ok(())

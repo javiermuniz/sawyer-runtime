@@ -277,7 +277,11 @@ fn combined_pair_and_steer_projection_matches_native_wire_through_next_user() {
             lane: cp.lane.clone(),
             scope: cp.scope.clone(),
             principal: "fixture".into(),
-            kind: ControlKind::Steer(crate::codec::encode(Id("steer".into()), &steer).unwrap()),
+            kind: ControlKind::Steer(
+                crate::codec::encode(Id("steer".into()), &steer)
+                    .unwrap()
+                    .into(),
+            ),
         })
         .unwrap();
     for (index, dispatch) in dispatches.iter().enumerate() {
@@ -400,7 +404,8 @@ fn released_empty_tools_bind_no_work_and_a_fresh_successor() {
                         timestamp: 0,
                     }),
                 )
-                .unwrap(),
+                .unwrap()
+                .into(),
             ),
         })
         .unwrap();

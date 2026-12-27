@@ -233,7 +233,8 @@ fn transferred_control_is_skipped_without_presenting_held_input() {
                             timestamp: 123,
                         }),
                     )
-                    .unwrap(),
+                    .unwrap()
+                    .into(),
                 ),
             );
         }

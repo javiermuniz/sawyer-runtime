@@ -24,12 +24,15 @@ fn input(cp: &Checkpoint) -> AdmittedControl {
         lane: cp.lane.clone(),
         scope: cp.scope.clone(),
         principal: "user".into(),
-        kind: ControlKind::Steer(Message {
-            id: Id(format!("message-{}", cp.run)),
-            role: Role::User,
-            content: vec![Content::Text("next".into())],
-            metadata: Default::default(),
-        }),
+        kind: ControlKind::Steer(
+            Message {
+                id: Id(format!("message-{}", cp.run)),
+                role: Role::User,
+                content: vec![Content::Text("next".into())],
+                metadata: Default::default(),
+            }
+            .into(),
+        ),
     }
 }
 fn answer(operation: &OperationId) -> ModelResult {
@@ -218,11 +221,14 @@ fn only_a_fresh_child_receipt_funds_one_successor_budget() {
                     lane: state.lane.clone(),
                     scope: state.scope.clone(),
                     principal: "manager".into(),
-                    kind: ControlKind::Observation(sawyer_runtime::input::external(
-                        Id("child-report".into()),
-                        "subagent".into(),
-                        "done".into(),
-                    )),
+                    kind: ControlKind::Observation(
+                        sawyer_runtime::input::external(
+                            Id("child-report".into()),
+                            "subagent".into(),
+                            "done".into(),
+                        )
+                        .into(),
+                    ),
                 }))
             })
             .unwrap();

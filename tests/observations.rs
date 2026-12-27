@@ -38,7 +38,7 @@ fn control(id: &str, kind: ControlKind) -> AdmittedControl {
     }
 }
 fn observe(id: &str) -> AdmittedControl {
-    control(id, ControlKind::Observation(external(id)))
+    control(id, ControlKind::Observation(external(id).into()))
 }
 fn initial() -> Checkpoint {
     let mut s = Checkpoint::new(
@@ -113,7 +113,7 @@ fn observation_before_steer_does_not_move_kept_partial_position() {
         let old_len = s.messages.len();
         let frontier = s.context.as_ref().unwrap().frontier;
         let mail = observe("mail");
-        let steer = control("steer", ControlKind::Steer(user("redirect")));
+        let steer = control("steer", ControlKind::Steer(user("redirect").into()));
         for c in if observation_first {
             [mail, steer]
         } else {
@@ -163,7 +163,7 @@ fn observation_cannot_project_kept_partial_by_itself() {
     // A real answer clears the slot. The following needed request consumes mail.
     answer(&mut s, &op, real_call());
     s.admit(
-        control("steer", ControlKind::Steer(user("new"))),
+        control("steer", ControlKind::Steer(user("new").into())),
         Durability::Volatile,
     )
     .unwrap();
@@ -185,7 +185,7 @@ fn observation_transfers_after_failed_partial_and_applies_with_successor_message
     assert!(s.tools.iter().all(|t| t.paired));
     assert!(!successor(&mut s).unwrap());
     s.admit(
-        control("new", ControlKind::Steer(user("new"))),
+        control("new", ControlKind::Steer(user("new").into())),
         Durability::Volatile,
     )
     .unwrap();
@@ -286,7 +286,7 @@ proptest! {
         let mut input=external("mail");
         input.content=vec![Content::Text(format!("untrusted: {text}"))];
         let mut s=OwnedCheckpoint::from(initial());
-        s.admit(control("mail",ControlKind::Observation(input.clone())),Durability::Volatile).unwrap();
+        s.admit(control("mail",ControlKind::Observation(input.clone().into())),Durability::Volatile).unwrap();
         model(&mut s);
         prop_assert_eq!(&s.messages[1],&input);
         prop_assert_eq!(s.input_turns(),&[1]);
@@ -310,7 +310,7 @@ fn invalid_observation_from_serialization_is_refused_without_receipt() {
     let before = s.clone();
     assert!(s
         .admit(
-            control("mail", ControlKind::Observation(invalid)),
+            control("mail", ControlKind::Observation(invalid.into())),
             Durability::Volatile
         )
         .is_err());
@@ -408,15 +408,15 @@ fn observations_reject_invalid_or_privileged_messages() {
         let before = s.clone();
         assert!(s
             .admit(
-                control("mail", ControlKind::Observation(message)),
+                control("mail", ControlKind::Observation(message.into())),
                 Durability::RestartSafe
             )
             .is_err());
         assert_eq!(s, before);
     }
     for kind in [
-        ControlKind::Steer(good.clone()),
-        ControlKind::FollowUp(good),
+        ControlKind::Steer(good.clone().into()),
+        ControlKind::FollowUp(good.into()),
     ] {
         let mut s = initial();
         let before = s.clone();
@@ -529,7 +529,7 @@ fn kept_partial_after_tool_round_cannot_leave_unpaired_results_for_successor() {
     let before = s.messages.len();
     s.admit(observe("mail"), Durability::Volatile).unwrap();
     s.admit(
-        control("new", ControlKind::Steer(user("new"))),
+        control("new", ControlKind::Steer(user("new").into())),
         Durability::Volatile,
     )
     .unwrap();
@@ -561,9 +561,9 @@ fn reserved_interruption_metadata_is_rejected_before_any_control_receipt() {
                 json!({"x":1}),
             );
             if kind == 1 {
-                ControlKind::Steer(input)
+                ControlKind::Steer(input.into())
             } else {
-                ControlKind::FollowUp(input)
+                ControlKind::FollowUp(input.into())
             }
         };
         let before = cp.clone();
@@ -582,7 +582,7 @@ fn observation_collisions_are_refused_before_acknowledgment() {
         s.admit(
             control(
                 "pending-control",
-                ControlKind::FollowUp(user("pending-message")),
+                ControlKind::FollowUp(user("pending-message").into()),
             ),
             Durability::Volatile,
         )
@@ -590,7 +590,7 @@ fn observation_collisions_are_refused_before_acknowledgment() {
         let before = s.clone();
         assert!(s
             .admit(
-                control("second", ControlKind::Observation(external(id))),
+                control("second", ControlKind::Observation(external(id).into())),
                 Durability::RestartSafe
             )
             .is_err());
@@ -616,7 +616,7 @@ fn observation_collisions_are_refused_before_acknowledgment() {
     let before = s.clone();
     assert!(s
         .admit(
-            control("collision", ControlKind::Observation(input)),
+            control("collision", ControlKind::Observation(input.into())),
             Durability::RestartSafe
         )
         .is_err());
@@ -794,7 +794,7 @@ fn strict_observation_cannot_fund_transferred_message_with_fresh_budget_policy()
     let mut s = OwnedCheckpoint::from(cp);
     assert_eq!(step(&mut s).unwrap(), Effect::Finished(Terminal::Budget));
     s.admit(
-        control("old", ControlKind::FollowUp(user("old"))),
+        control("old", ControlKind::FollowUp(user("old").into())),
         Durability::RestartSafe,
     )
     .unwrap();
@@ -818,9 +818,9 @@ fn instruction_control_requires_a_user_role_before_durable_admission() {
                 vec![Content::Text("instruction".into())],
             );
             let kind = if steer {
-                ControlKind::Steer(input)
+                ControlKind::Steer(input.into())
             } else {
-                ControlKind::FollowUp(input)
+                ControlKind::FollowUp(input.into())
             };
             let before = runtime.snapshot().unwrap();
             let revision = runtime.revision();
@@ -829,7 +829,10 @@ fn instruction_control_requires_a_user_role_before_durable_admission() {
             assert_eq!(runtime.revision(), revision);
             // A refusal leaves the lane usable; the good input can be applied.
             runtime
-                .admit(control("valid", ControlKind::Steer(user("valid-input"))))
+                .admit(control(
+                    "valid",
+                    ControlKind::Steer(user("valid-input").into()),
+                ))
                 .unwrap();
             let owner = runtime.claim().unwrap();
             let mut effect = owner.advance().unwrap();

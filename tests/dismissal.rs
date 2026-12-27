@@ -42,7 +42,10 @@ fn initial() -> Checkpoint {
     )
 }
 fn pending() -> AdmittedControl {
-    control("pending", ControlKind::FollowUp(message("do this later")))
+    control(
+        "pending",
+        ControlKind::FollowUp(message("do this later").into()),
+    )
 }
 fn cancel(runtime: &Runtime) {
     runtime
@@ -125,7 +128,7 @@ fn dismissal_rejects_applied_closed_unknown_and_conflicting_requests() {
     runtime
         .admit(control(
             "pending",
-            ControlKind::Steer(message("already read")),
+            ControlKind::Steer(message("already read").into()),
         ))
         .unwrap();
     let owner = runtime.claim().unwrap();

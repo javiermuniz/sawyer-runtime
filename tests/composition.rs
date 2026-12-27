@@ -91,9 +91,9 @@ fn control(id: &str, follow: bool) -> AdmittedControl {
         scope: "scope".into(),
         principal: "operator".into(),
         kind: if follow {
-            ControlKind::FollowUp(message)
+            ControlKind::FollowUp(message.into())
         } else {
-            ControlKind::Steer(message)
+            ControlKind::Steer(message.into())
         },
     }
 }

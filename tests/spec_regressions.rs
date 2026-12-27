@@ -254,11 +254,9 @@ fn transferred_control_does_not_renew_model_budget() {
         .unwrap();
     state
         .admit(
-            control(ControlKind::Steer(message(
-                "change",
-                Role::User,
-                vec![Content::Text("redirect".into())],
-            ))),
+            control(ControlKind::Steer(
+                message("change", Role::User, vec![Content::Text("redirect".into())]).into(),
+            )),
             Durability::Volatile,
         )
         .unwrap();
@@ -279,11 +277,14 @@ fn steered_partial_failure_requires_explicit_stream_resolution() {
     let operation = model(step(&mut state).unwrap());
     state
         .admit(
-            control(ControlKind::Steer(message(
-                "redirect",
-                Role::User,
-                vec![Content::Text("change direction".into())],
-            ))),
+            control(ControlKind::Steer(
+                message(
+                    "redirect",
+                    Role::User,
+                    vec![Content::Text("change direction".into())],
+                )
+                .into(),
+            )),
             Durability::Volatile,
         )
         .unwrap();
@@ -544,7 +545,9 @@ fn platform_actual_crash_image_fences_every_old_answer() {
 #[test]
 fn current_steer_keeps_its_scope_after_reload_and_duplicate_admission() {
     let mut state = checkpoint();
-    let steer = control(ControlKind::Steer(message("redirect", Role::User, vec![])));
+    let steer = control(ControlKind::Steer(
+        message("redirect", Role::User, vec![]).into(),
+    ));
     let receipt = state
         .admit_current_steer(steer.clone(), Durability::Volatile)
         .unwrap();
@@ -576,7 +579,9 @@ fn closed_receipts_stay_closed_after_successor_and_duplicate() {
         .unwrap();
     assert!(closed.closed && !closed.applied);
     assert_eq!(closed.admission_run, 1);
-    let mut follow = control(ControlKind::FollowUp(message("next", Role::User, vec![])));
+    let mut follow = control(ControlKind::FollowUp(
+        message("next", Role::User, vec![]).into(),
+    ));
     follow.id = Id("next".into());
     state.admit(follow, Durability::Volatile).unwrap();
     assert!(successor(&mut state).unwrap());
@@ -595,7 +600,9 @@ fn closed_receipts_stay_closed_after_successor_and_duplicate() {
 fn budget_renewal_is_explicit_and_deduplicated() {
     let mut state = OwnedCheckpoint::from(checkpoint());
     state.limits.rounds = 0;
-    let pending = control(ControlKind::Steer(message("next", Role::User, vec![])));
+    let pending = control(ControlKind::Steer(
+        message("next", Role::User, vec![]).into(),
+    ));
     state.admit(pending, Durability::Volatile).unwrap();
     assert_eq!(
         step(&mut state).unwrap(),
@@ -628,11 +635,9 @@ fn platform_partial_resolution_restarts_before_replanning_and_keeps_content() {
         let owner = runtime.claim().unwrap();
         let model_id = model(owner.advance().unwrap());
         runtime
-            .admit(control(ControlKind::Steer(message(
-                "new",
-                Role::User,
-                vec![],
-            ))))
+            .admit(control(ControlKind::Steer(
+                message("new", Role::User, vec![]).into(),
+            )))
             .unwrap();
         // A fragment may carry opaque provider data but is never executable.
         let partial = result(1).message;
@@ -762,7 +767,9 @@ fn finishing_with_pending_work_cannot_hide_budget_exhaustion() {
     let operation = model(step(&mut state).unwrap());
     state
         .admit(
-            control(ControlKind::FollowUp(message("more", Role::User, vec![]))),
+            control(ControlKind::FollowUp(
+                message("more", Role::User, vec![]).into(),
+            )),
             Durability::Volatile,
         )
         .unwrap();
@@ -919,11 +926,9 @@ fn attempt_budget_witness(boundary: u8) {
                 state.recover().unwrap();
             }
             _ => {
-                let mut steer = control(ControlKind::Steer(message(
-                    &format!("steer-{attempt}"),
-                    Role::User,
-                    vec![],
-                )));
+                let mut steer = control(ControlKind::Steer(
+                    message(&format!("steer-{attempt}"), Role::User, vec![]).into(),
+                ));
                 steer.id = Id(format!("control-{attempt}"));
                 state.admit(steer, Durability::Volatile).unwrap();
                 state
@@ -949,7 +954,9 @@ fn attempt_budget_witness(boundary: u8) {
         .iter()
         .filter(|c| !c.applied)
         .all(|c| c.run == state.run + 1));
-    let mut continuation = control(ControlKind::Steer(message("continue", Role::User, vec![])));
+    let mut continuation = control(ControlKind::Steer(
+        message("continue", Role::User, vec![]).into(),
+    ));
     continuation.id = Id("continue".into());
     state.admit(continuation, Durability::Volatile).unwrap();
     assert!(!successor(&mut state).unwrap());
@@ -1015,7 +1022,9 @@ fn accepted_answers_start_fresh_attempt_allowances() {
         assert!(state.model_budget.is_none());
         assert_eq!(state.rounds, round);
         if round != 8 {
-            let mut follow = control(ControlKind::FollowUp(message("next", Role::User, vec![])));
+            let mut follow = control(ControlKind::FollowUp(
+                message("next", Role::User, vec![]).into(),
+            ));
             follow.id = Id(format!("next-{round}"));
             state.admit(follow, Durability::Volatile).unwrap();
         }
@@ -1103,21 +1112,16 @@ fn platform_retry_accounting_survives_real_reopen_without_dispatch() {
 #[test]
 fn pending_steer_keeps_visible_text_but_followup_and_mail_keep_reset() {
     for kind in [
-        ControlKind::Steer(message(
-            "steer",
-            Role::User,
-            vec![Content::Text("redirect".into())],
-        )),
-        ControlKind::FollowUp(message(
-            "later",
-            Role::User,
-            vec![Content::Text("later".into())],
-        )),
-        ControlKind::Observation(sawyer_runtime::input::external(
-            Id("mail".into()),
-            "agent".into(),
-            "untrusted".into(),
-        )),
+        ControlKind::Steer(
+            message("steer", Role::User, vec![Content::Text("redirect".into())]).into(),
+        ),
+        ControlKind::FollowUp(
+            message("later", Role::User, vec![Content::Text("later".into())]).into(),
+        ),
+        ControlKind::Observation(
+            sawyer_runtime::input::external(Id("mail".into()), "agent".into(), "untrusted".into())
+                .into(),
+        ),
     ] {
         let steering = matches!(kind, ControlKind::Steer(_));
         let mut cp = checkpoint();
@@ -1217,7 +1221,9 @@ fn late_steer_does_not_rechoose_a_reset_after_recovery() {
     };
     state
         .admit(
-            control(ControlKind::Steer(message("steer", Role::User, vec![]))),
+            control(ControlKind::Steer(
+                message("steer", Role::User, vec![]).into(),
+            )),
             Durability::Volatile,
         )
         .unwrap();

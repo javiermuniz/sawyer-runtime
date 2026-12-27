@@ -1,73 +1,16 @@
-//! Immutable checkpoint records. Cloning a candidate shares payloads; editing a
-//! record detaches only that record. Serialization keeps the original JSON.
-use crate::protocol::{ControlKind, ControlRecord, Message};
+//! A checkpoint clone shares record payloads. An edit detaches only the changed record.
+//! Serialization keeps the original JSON.
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::{
-    ops::Deref,
-    sync::{Arc, OnceLock},
-};
+use std::{ops::Deref, sync::Arc};
 
 pub type Iter<'a, T> = std::iter::Map<std::slice::Iter<'a, Record<T>>, fn(&'a Record<T>) -> &'a T>;
 
-pub struct Record<T>(Storage<T>);
-
-enum Storage<T> {
-    Owned(Arc<T>),
-    Input(Arc<Input<T>>),
-}
-
-// The control owns the message. Only an explicit request for an independent
-// Arc needs a copy. The function pointers keep Record<T> free of trait bounds.
-struct Input<T> {
-    control: Arc<ControlRecord>,
-    read: fn(&ControlRecord) -> &T,
-    copy: fn(&T) -> T,
-    arc: OnceLock<Arc<T>>,
-}
-
-impl Record<Message> {
-    pub(crate) fn input_owner(&self) -> Option<&ControlRecord> {
-        match &self.0 {
-            Storage::Owned(_) => None,
-            Storage::Input(input) => Some(&input.control),
-        }
-    }
-}
-
-impl Record<ControlRecord> {
-    pub(crate) fn applied_input(&self) -> Option<Record<Message>> {
-        if !self.applied
-            || !matches!(
-                self.kind,
-                ControlKind::Steer(_) | ControlKind::FollowUp(_) | ControlKind::Observation(_)
-            )
-        {
-            return None;
-        }
-        Some(Record(Storage::Input(Arc::new(Input {
-            control: self.as_arc().clone(),
-            read: |c| match &c.kind {
-                ControlKind::Steer(m) | ControlKind::FollowUp(m) | ControlKind::Observation(m) => m,
-                _ => unreachable!("the input owns an immutable message control"),
-            },
-            copy: Message::clone,
-            arc: OnceLock::new(),
-        }))))
-    }
-}
-
-impl<T: std::fmt::Debug> std::fmt::Debug for Record<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Record").field(&**self).finish()
-    }
-}
+#[derive(Debug)]
+pub struct Record<T>(Arc<T>);
 
 impl<T> Clone for Record<T> {
     fn clone(&self) -> Self {
-        Self(match &self.0 {
-            Storage::Owned(v) => Storage::Owned(v.clone()),
-            Storage::Input(v) => Storage::Input(v.clone()),
-        })
+        Self(self.0.clone())
     }
 }
 impl<T> From<T> for Record<T> {
@@ -78,21 +21,12 @@ impl<T> From<T> for Record<T> {
 impl<T> Deref for Record<T> {
     type Target = T;
     fn deref(&self) -> &T {
-        match &self.0 {
-            Storage::Owned(v) => v,
-            Storage::Input(v) => (v.read)(&v.control),
-        }
+        &self.0
     }
 }
 impl<T: Clone> std::ops::DerefMut for Record<T> {
     fn deref_mut(&mut self) -> &mut T {
-        if let Storage::Input(v) = &self.0 {
-            *self = Self::from((v.read)(&v.control).clone());
-        }
-        let Storage::Owned(v) = &mut self.0 else {
-            unreachable!()
-        };
-        Arc::make_mut(v)
+        Arc::make_mut(&mut self.0)
     }
 }
 impl<T: PartialEq> PartialEq for Record<T> {
@@ -118,25 +52,18 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Record<T> {
 }
 impl<T> Record<T> {
     pub fn from_arc(value: Arc<T>) -> Self {
-        Self(Storage::Owned(value))
+        Self(value)
     }
-    /// A message that shares its control allocates a separate Arc on the first call.
     pub fn as_arc(&self) -> &Arc<T> {
-        match &self.0 {
-            Storage::Owned(v) => v,
-            Storage::Input(v) => v.arc.get_or_init(|| Arc::new((v.copy)(self))),
-        }
+        &self.0
     }
     pub fn ptr_eq(&self, other: &Self) -> bool {
-        std::ptr::eq(&**self, &**other)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 impl<T: Clone> Record<T> {
     pub fn into_inner(self) -> T {
-        match self.0 {
-            Storage::Owned(v) => Arc::unwrap_or_clone(v),
-            Storage::Input(v) => (v.read)(&v.control).clone(),
-        }
+        Arc::unwrap_or_clone(self.0)
     }
 }
 

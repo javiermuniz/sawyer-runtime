@@ -580,16 +580,19 @@ impl LaneDriver {
             metadata: Default::default(),
         };
         let kind = match kind {
-            1 => ControlKind::Steer(m),
-            2 => ControlKind::FollowUp(m),
+            1 => ControlKind::Steer(m.into()),
+            2 => ControlKind::FollowUp(m.into()),
             3 => ControlKind::Pause,
             4 => ControlKind::Resume,
             5 => ControlKind::Cancel,
-            6 => ControlKind::Observation(crate::input::external(
-                Id(format!("observation-{id}-{payload}")),
-                "agent".into(),
-                payload.to_string(),
-            )),
+            6 => ControlKind::Observation(
+                crate::input::external(
+                    Id(format!("observation-{id}-{payload}")),
+                    "agent".into(),
+                    payload.to_string(),
+                )
+                .into(),
+            ),
             _ => anyhow::bail!("unknown control kind {kind}"),
         };
         let control = AdmittedControl {

@@ -5,6 +5,7 @@ use sawyer_runtime::{
     edits::{AdmittedEdit, EditKind},
     input,
     protocol::*,
+    records::Record,
     repository::migration::StoredCheckpoint,
 };
 use serde_json::json;
@@ -34,9 +35,9 @@ fn message(text: &str) -> Message {
     }
 }
 fn steer(text: &str) -> AdmittedControl {
-    admit(text, ControlKind::Steer(message(text)))
+    admit(text, ControlKind::Steer(message(text).into()))
 }
-fn body(c: &ControlRecord) -> &Message {
+fn body(c: &ControlRecord) -> &Record<Message> {
     match &c.kind {
         ControlKind::Steer(m) | ControlKind::FollowUp(m) | ControlKind::Observation(m) => m,
         _ => panic!("expected message control"),
@@ -44,9 +45,9 @@ fn body(c: &ControlRecord) -> &Message {
 }
 fn check_shared(cp: &Checkpoint, control: usize, message: usize) {
     assert!(cp.controls[control].applied);
-    assert!(std::ptr::eq(
-        body(&cp.controls[control]),
-        &cp.messages[message]
+    assert!(Arc::ptr_eq(
+        body(&cp.controls[control]).as_arc(),
+        cp.messages.records()[message].as_arc()
     ));
 }
 fn seed() -> Checkpoint {
@@ -68,11 +69,35 @@ fn edit(cp: &mut Checkpoint, kind: EditKind) {
 }
 
 #[test]
+fn applying_a_control_preserves_the_original_arc_until_either_side_changes() {
+    let mut cp = seed();
+    let original = Arc::new(message("shared"));
+    let input = ControlKind::Steer(Record::from_arc(original.clone()));
+    let payload = serde_json::to_string(&*original).unwrap();
+    assert_eq!(
+        serde_json::to_string(&input).unwrap(),
+        format!(r#"{{"Steer":{payload}}}"#)
+    );
+    cp.admit(admit("first", input), Durability::Volatile)
+        .unwrap();
+    let owner = cp.claim_owner().unwrap();
+    cp.advance(&owner).unwrap();
+    check_shared(&cp, 0, 0);
+    assert!(Arc::ptr_eq(&original, cp.messages.records()[0].as_arc()));
+    let ControlKind::Steer(control) = &mut cp.controls[0].kind else {
+        panic!()
+    };
+    control.content.clear();
+    assert!(!Arc::ptr_eq(&original, control.as_arc()));
+    assert_eq!(cp.messages[0], *original);
+}
+
+#[test]
 fn applied_inputs_keep_the_exact_admission_across_reopen_fork_and_edit() {
     let mut cp = seed();
     let d = Durability::RestartSafe;
     cp.admit(
-        admit("follow", ControlKind::FollowUp(message("follow"))),
+        admit("follow", ControlKind::FollowUp(message("follow").into())),
         d.clone(),
     )
     .unwrap();
@@ -81,11 +106,9 @@ fn applied_inputs_keep_the_exact_admission_across_reopen_fork_and_edit() {
     cp.admit(
         admit(
             "mail",
-            ControlKind::Observation(input::external(
-                Id("mail".into()),
-                "sender".into(),
-                "post".into(),
-            )),
+            ControlKind::Observation(
+                input::external(Id("mail".into()), "sender".into(), "post".into()).into(),
+            ),
         ),
         d.clone(),
     )
