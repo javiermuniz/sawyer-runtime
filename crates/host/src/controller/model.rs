@@ -10,7 +10,6 @@ use sawyer_runtime::{
 use sawyer_runtime_interfaces::{ApiProvider, SimpleStreamOptions};
 use sawyer_runtime_messages::{
     call_description, AssistantMessage, AssistantMessageEvent, Context, Message, Model, StopReason,
-    Tool,
 };
 use std::sync::Arc;
 
@@ -169,18 +168,12 @@ pub(crate) fn perform(
             // The selected context now owns what the provider needs. Do not retain
             // another old checkpoint index throughout a long request.
             drop(snapshot);
-            let tools = (!catalog.entries().is_empty()).then(|| catalog.entries().iter().map(|entry| Tool {
-                name: entry.definition.name.clone(), description: entry.definition.description.clone(),
-                parameters: call_description::model_parameters(entry.definition.parameters.clone()),
-            }).collect());
-            let context = Context {
-                system_prompt: inputs.system_prompt(system.as_deref(), tools.is_some()),
-                messages, tools,
-            };
+            let prompt = inputs.system_prompt(system.as_deref(), !catalog.entries().is_empty());
             let mut options = inputs.options.clone();
             options.base.signal = Some(signal);
-            let mut stream = inputs.provider.stream_simple(&inputs.model, &context, options);
-            drop(context);
+            let mut stream = catalog.with_model_context(prompt, messages, |context| {
+                inputs.provider.stream_simple(&inputs.model, context, options)
+            });
             let mut started = false;
             while let Some(event) = stream.next().await {
                 let message = match event {

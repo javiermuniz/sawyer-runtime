@@ -20,7 +20,7 @@ mod ws;
 mod ws_tests;
 
 use crate::options::{SimpleStreamOptions, StreamOptions};
-use crate::sse::{stream_http, HttpRequest};
+use crate::sse::{stream_http, HttpRequest, RequestMetadata};
 use crate::stream::AssistantMessageEventStream;
 use crate::types::{api, Context, Model, ThinkingLevel, Transport};
 use sawyer_runtime_interfaces::ApiProvider;
@@ -117,8 +117,8 @@ impl OpenAiResponsesProvider {
         let endpoint = format!("{}/v1/responses", self.base_url);
         let body = request::build(model, context, &options, reasoning, &endpoint);
         let client = self.client.clone();
-        let provider = model.provider.clone();
-        let id = model.id.clone();
+        let metadata =
+            RequestMetadata::new(endpoint, api::OPENAI_RESPONSES, &model.provider, &model.id);
         match self.ws_url(model, &options) {
             Some(url) => ws::stream(
                 self.pool.clone(),
@@ -126,10 +126,8 @@ impl OpenAiResponsesProvider {
                 ws::Request {
                     options: self.options.clone(),
                     url,
-                    endpoint,
+                    metadata,
                     body,
-                    provider,
-                    model: id,
                     session_id: options.session_id.unwrap_or_default(),
                     headers: options.headers.unwrap_or_default(),
                     signal: options.signal,
@@ -137,40 +135,30 @@ impl OpenAiResponsesProvider {
                     connect_timeout_ms: options.websocket_connect_timeout_ms,
                 },
                 move |req| {
-                    let map_endpoint = req.endpoint.clone();
                     stream_http(
                         HttpRequest {
                             client,
-                            url: req.endpoint,
+                            metadata: req.metadata,
                             body: req.body,
-                            provider: req.provider,
-                            requested: req.model,
-                            api: api::OPENAI_RESPONSES.into(),
                             signal: req.signal,
                             timeout_ms: req.timeout_ms,
                             headers: (!req.headers.is_empty()).then_some(req.headers),
                         },
-                        move |bytes, context| wire::map(bytes, context, map_endpoint),
+                        wire::map,
                     )
                 },
             ),
-            None => {
-                let map_endpoint = endpoint.clone();
-                stream_http(
-                    HttpRequest {
-                        client,
-                        url: endpoint,
-                        body,
-                        provider,
-                        requested: id,
-                        api: api::OPENAI_RESPONSES.into(),
-                        signal: options.signal,
-                        timeout_ms: options.timeout_ms,
-                        headers: options.headers,
-                    },
-                    move |bytes, context| wire::map(bytes, context, map_endpoint),
-                )
-            }
+            None => stream_http(
+                HttpRequest {
+                    client,
+                    metadata,
+                    body,
+                    signal: options.signal,
+                    timeout_ms: options.timeout_ms,
+                    headers: options.headers,
+                },
+                wire::map,
+            ),
         }
     }
 }

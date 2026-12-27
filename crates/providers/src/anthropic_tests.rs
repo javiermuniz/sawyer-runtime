@@ -7,11 +7,7 @@ const FIXTURE_API: &str = "fixture-api";
 fn drive(sse: &str) -> Vec<AssistantMessageEvent> {
     let bytes: Vec<Result<Vec<u8>, std::io::Error>> = vec![Ok(sse.as_bytes().to_vec())];
     let stream = futures::stream::iter(bytes);
-    let ctx = SseContext {
-        api: "fixture-api".into(),
-        provider: "anthropic".to_string(),
-        requested_model: "claude".to_string(),
-    };
+    let ctx = RequestMetadata::new("endpoint", FIXTURE_API, "anthropic", "claude");
     block_on(map_anthropic_sse(stream, ctx).collect())
 }
 
@@ -210,11 +206,7 @@ fn split_across_chunks_still_parses() {
     // Split the SSE into 7-byte chunks to exercise cross-chunk buffering.
     let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
         sse.as_bytes().chunks(7).map(|c| Ok(c.to_vec())).collect();
-    let ctx = SseContext {
-        api: "fixture-api".into(),
-        provider: "anthropic".to_string(),
-        requested_model: "claude".to_string(),
-    };
+    let ctx = RequestMetadata::new("endpoint", FIXTURE_API, "anthropic", "claude");
     let events =
         block_on(map_anthropic_sse(futures::stream::iter(chunks), ctx).collect::<Vec<_>>());
     match events.last().expect("done") {
@@ -254,11 +246,7 @@ fn multibyte_text_split_across_chunks_stays_exact() {
             .chunks(size)
             .map(|c| Ok(c.to_vec()))
             .collect();
-        let ctx = SseContext {
-            api: "fixture-api".into(),
-            provider: "anthropic".to_string(),
-            requested_model: "claude".to_string(),
-        };
+        let ctx = RequestMetadata::new("endpoint", FIXTURE_API, "anthropic", "claude");
         let events =
             block_on(map_anthropic_sse(futures::stream::iter(chunks), ctx).collect::<Vec<_>>());
         match events.last().expect("done") {
@@ -658,16 +646,19 @@ fn abort_during_stream_yields_aborted_event() {
         drive_with_abort(
             mapped,
             Some(signal),
-            "anthropic".to_string(),
-            "claude".to_string(),
-            FIXTURE_API.into(),
+            RequestMetadata::new("endpoint", FIXTURE_API, "anthropic", "claude"),
         )
         .collect::<Vec<_>>(),
     );
     // A pre-aborted stream must not poll the provider, even if Start is ready.
     assert_eq!(events.len(), 1);
     match events.last().expect("aborted") {
-        E::Error { reason, .. } => assert_eq!(*reason, StopReason::Aborted),
+        E::Error { reason, error } => {
+            assert_eq!(*reason, StopReason::Aborted);
+            assert_eq!(error.api, FIXTURE_API);
+            assert_eq!(error.provider, "anthropic");
+            assert_eq!(error.model, "claude");
+        }
         other => panic!("expected aborted Error, got {other:?}"),
     }
 }

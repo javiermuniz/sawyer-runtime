@@ -3,21 +3,20 @@
 pub(super) use super::mapper::project;
 use super::mapper::Mapper;
 use crate::event::AssistantMessageEvent as E;
-use crate::sse::{parse_sse_data, SseContext};
+use crate::sse::{parse_sse_data, RequestMetadata};
 use crate::types::*;
 use futures::{Stream, StreamExt};
 
 /// Frame bytes before decoding UTF-8, including split CRLF and multiline data.
 pub(super) fn map<S>(
     bytes: S,
-    context: SseContext,
-    endpoint: String,
+    metadata: std::sync::Arc<RequestMetadata>,
 ) -> impl Stream<Item = E> + Send
 where
     S: Stream<Item = Result<Vec<u8>, String>> + Send + 'static,
 {
     async_stream::stream! {
-        let mut state=Mapper::new(context.provider,context.requested_model,endpoint);
+        let mut state = Mapper::new(&metadata);
         yield state.start();
         let mut line=Vec::new();
         let mut block=String::new();

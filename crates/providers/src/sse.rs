@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use futures::{Stream, StreamExt};
 use serde_json::Value;
@@ -18,12 +19,47 @@ use crate::types::{
     ToolResultMessage,
 };
 
-// Wire-agnostic SSE context shared with the OpenAI-completions provider: just
-// the provider/model labels stamped onto each emitted message snapshot.
-pub(crate) struct SseContext {
+/// One identity for the transport, decoder, deadlines, and abort handler.
+pub(crate) struct RequestMetadata {
+    /// Replay uses the HTTP endpoint even on a WebSocket.
+    pub(crate) endpoint: String,
     pub(crate) api: String,
     pub(crate) provider: String,
-    pub(crate) requested_model: String,
+    pub(crate) model: String,
+}
+
+impl RequestMetadata {
+    pub(crate) fn new(
+        endpoint: impl Into<String>,
+        api: &str,
+        provider: &str,
+        model: &str,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            endpoint: endpoint.into(),
+            api: api.into(),
+            provider: provider.into(),
+            model: model.into(),
+        })
+    }
+
+    pub(crate) fn error(&self, message: String) -> E {
+        self.stopped(StopReason::Error, message)
+    }
+
+    fn stopped(&self, reason: StopReason, message: String) -> E {
+        E::Error {
+            reason,
+            error: AssistantMessage {
+                api: self.api.clone(),
+                provider: self.provider.clone(),
+                model: self.model.clone(),
+                stop_reason: reason,
+                error_message: Some(message),
+                ..Default::default()
+            },
+        }
+    }
 }
 
 /// Drop errored or aborted assistant turns and synthesize `is_error` tool
@@ -141,40 +177,6 @@ pub(crate) fn parse_sse_data(block: &str) -> Option<String> {
     }
 }
 
-// --- error event helpers -----------------------------------------------------
-pub(crate) fn error_event(
-    api: &str,
-    provider: &str,
-    model: &str,
-    message: String,
-) -> AssistantMessageEvent {
-    E::Error {
-        reason: StopReason::Error,
-        error: AssistantMessage {
-            api: api.to_string(),
-            provider: provider.to_string(),
-            model: model.to_string(),
-            stop_reason: StopReason::Error,
-            error_message: Some(message),
-            ..Default::default()
-        },
-    }
-}
-
-pub(crate) fn aborted_event(api: &str, provider: &str, model: &str) -> AssistantMessageEvent {
-    E::Error {
-        reason: StopReason::Aborted,
-        error: AssistantMessage {
-            api: api.to_string(),
-            provider: provider.to_string(),
-            model: model.to_string(),
-            stop_reason: StopReason::Aborted,
-            error_message: Some("Request was aborted".to_string()),
-            ..Default::default()
-        },
-    }
-}
-
 /// Forward `mapped`'s events while racing each one against `signal`. If the
 /// abort fires, the pending event future — and the reqwest body read it polls —
 /// is dropped at once, cancelling the in-flight stream rather than waiting for
@@ -184,9 +186,7 @@ pub(crate) fn aborted_event(api: &str, provider: &str, model: &str) -> Assistant
 pub(crate) fn drive_with_abort<S>(
     mapped: S,
     signal: Option<AbortSignal>,
-    provider: String,
-    requested: String,
-    api: String,
+    metadata: Arc<RequestMetadata>,
 ) -> impl Stream<Item = AssistantMessageEvent> + Send
 where
     S: Stream<Item = AssistantMessageEvent> + Send + 'static,
@@ -213,7 +213,7 @@ where
                 }
                 futures::future::Either::Right((None, _)) => break,
                 futures::future::Either::Left(((), _)) => {
-                    yield aborted_event(&api, &provider, &requested);
+                    yield metadata.stopped(StopReason::Aborted, "Request was aborted".into());
                     return;
                 }
             }
@@ -276,11 +276,8 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
 
 pub(crate) struct HttpRequest {
     pub(crate) client: reqwest::Client,
-    pub(crate) url: String,
+    pub(crate) metadata: Arc<RequestMetadata>,
     pub(crate) body: Value,
-    pub(crate) provider: String,
-    pub(crate) requested: String,
-    pub(crate) api: String,
     pub(crate) signal: Option<AbortSignal>,
     pub(crate) timeout_ms: Option<u64>,
     pub(crate) headers: Option<std::collections::BTreeMap<String, String>>,
@@ -301,7 +298,7 @@ const DEFAULT_HTTP_TIMEOUTS: HttpTimeouts = HttpTimeouts {
 
 pub(crate) fn stream_http<F, S>(request: HttpRequest, map_sse: F) -> AssistantMessageEventStream
 where
-    F: FnOnce(BodyStream, SseContext) -> S + Send + 'static,
+    F: FnOnce(BodyStream, Arc<RequestMetadata>) -> S + Send + 'static,
     S: Stream<Item = AssistantMessageEvent> + Send + 'static,
 {
     stream_http_with_limits(request, map_sse, DEFAULT_HTTP_TIMEOUTS)
@@ -313,26 +310,21 @@ fn stream_http_with_limits<F, S>(
     timeouts: HttpTimeouts,
 ) -> AssistantMessageEventStream
 where
-    F: FnOnce(BodyStream, SseContext) -> S + Send + 'static,
+    F: FnOnce(BodyStream, Arc<RequestMetadata>) -> S + Send + 'static,
     S: Stream<Item = AssistantMessageEvent> + Send + 'static,
 {
     use crate::types::{FailureClass as C, ProviderFailure};
     let HttpRequest {
         client,
-        url,
+        metadata,
         body,
-        provider,
-        requested,
-        api,
         signal,
         timeout_ms,
         headers,
     } = req;
     // Wrap the full exchange so cancellation and the total deadline also
     // cover non-success response bodies and decoders that emit no events.
-    let abort_api = api.clone();
-    let abort_provider = provider.clone();
-    let abort_model = requested.clone();
+    let abort_metadata = metadata.clone();
     let exchange = async_stream::stream! {
         let deadline = tokio::time::sleep(
             timeout_ms
@@ -341,7 +333,7 @@ where
         );
         futures::pin_mut!(deadline);
 
-        let mut request = client.post(&url).json(&body);
+        let mut request = client.post(&metadata.endpoint).json(&body);
         if let Some(headers) = headers {
             for (k, v) in headers {
                 request = request.header(k, v);
@@ -352,7 +344,7 @@ where
             biased;
             _ = &mut deadline => {
                 yield with_failure(
-                    error_event(&api, &provider, &requested, "total request deadline exceeded".to_string()),
+                    metadata.error("total request deadline exceeded".into()),
                     C::Timeout,
                 );
                 return;
@@ -369,12 +361,12 @@ where
                     } else {
                         C::Permanent
                     };
-                    yield with_failure(error_event(&api, &provider, &requested, e.to_string()), class);
+                    yield with_failure(metadata.error(e.to_string()), class);
                     return;
                 }
                 Err(_) => {
                     yield with_failure(
-                        error_event(&api, &provider, &requested, "response headers timed out".to_string()),
+                        metadata.error("response headers timed out".into()),
                         C::Timeout,
                     );
                     return;
@@ -405,12 +397,7 @@ where
                 tokio::select! {
                     biased;
                     _ = &mut deadline => {
-                        let mut event = error_event(
-                            &api,
-                            &provider,
-                            &requested,
-                            "total request deadline exceeded".to_string(),
-                        );
+                        let mut event = metadata.error("total request deadline exceeded".into());
                         if let E::Error { error, .. } = &mut event {
                             error.failure = Some(Box::new(failure));
                         }
@@ -437,12 +424,7 @@ where
                     failure.class = C::Permanent;
                 }
             }
-            let mut event = error_event(
-                &api,
-                &provider,
-                &requested,
-                format!("daemon returned HTTP {status}: {detail}"),
-            );
+            let mut event = metadata.error(format!("daemon returned HTTP {status}: {detail}"));
             if let E::Error { error, .. } = &mut event {
                 error.failure = Some(Box::new(failure));
             }
@@ -473,19 +455,14 @@ where
                 }
             }
         };
-        let ctx = SseContext {
-            api: api.clone(),
-            provider: provider.clone(),
-            requested_model: requested.clone(),
-        };
-        let mapped = map_sse(Box::pin(bytes), ctx);
+        let mapped = map_sse(Box::pin(bytes), metadata.clone());
         futures::pin_mut!(mapped);
         loop {
             tokio::select! {
                 biased;
                 _ = &mut deadline => {
                     yield with_failure(
-                        error_event(&api, &provider, &requested, "total request deadline exceeded".to_string()),
+                        metadata.error("total request deadline exceeded".into()),
                         C::Timeout,
                     );
                     return;
@@ -497,13 +474,7 @@ where
             }
         }
     };
-    AssistantMessageEventStream::new(drive_with_abort(
-        exchange,
-        signal,
-        abort_provider,
-        abort_model,
-        abort_api,
-    ))
+    AssistantMessageEventStream::new(drive_with_abort(exchange, signal, abort_metadata))
 }
 
 /// Emit a synthetic `is_error` tool result for each pending tool call without
@@ -568,11 +539,8 @@ mod tests {
         stream_http_with_limits(
             HttpRequest {
                 client: reqwest::Client::new(),
-                url,
+                metadata: RequestMetadata::new(url, "fixture-api", "test", "model"),
                 body: serde_json::json!({}),
-                provider: "test".into(),
-                requested: "model".into(),
-                api: "fixture-api".into(),
                 signal,
                 timeout_ms: total,
                 headers: None,
@@ -739,11 +707,8 @@ mod tests {
         let stream = stream_http(
             HttpRequest {
                 client,
-                url,
+                metadata: RequestMetadata::new(url, "fixture-api", "fixture", "model"),
                 body: serde_json::json!({}),
-                provider: "fixture".to_string(),
-                requested: "model".to_string(),
-                api: "fixture-api".into(),
                 signal: None,
                 timeout_ms: None,
                 headers: Some(headers),

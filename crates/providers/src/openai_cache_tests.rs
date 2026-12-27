@@ -57,11 +57,7 @@ fn decode(delta: Value, usage: Value) -> AssistantMessage {
     let events = futures::executor::block_on(
         map_openai_sse(
             futures::stream::iter(bytes),
-            SseContext {
-                api: "fixture-api".into(),
-                provider: "fixture".into(),
-                requested_model: "synthetic-model".into(),
-            },
+            RequestMetadata::new("endpoint", "fixture-api", "fixture", "synthetic-model"),
         )
         .collect::<Vec<_>>(),
     );
@@ -72,11 +68,12 @@ fn decode(delta: Value, usage: Value) -> AssistantMessage {
 }
 
 fn decode_deltas(deltas: impl IntoIterator<Item = Value>) -> AssistantMessage {
-    let mut decoder = OpenAiSseDecoder::new(&SseContext {
-        api: "fixture-api".into(),
-        provider: "fixture".into(),
-        requested_model: "synthetic-model".into(),
-    });
+    let mut decoder = OpenAiSseDecoder::new(&RequestMetadata::new(
+        "endpoint",
+        "fixture-api",
+        "fixture",
+        "synthetic-model",
+    ));
     for delta in deltas {
         decoder.push_chunk(&json!({"choices": [{"delta": delta}]}));
     }
@@ -360,11 +357,12 @@ fn stable_turn_and_resume_keys_are_child_distinct() {
 
 #[test]
 fn streaming_reasoning_lifecycle_and_tool_turn() {
-    let mut decoder = OpenAiSseDecoder::new(&SseContext {
-        api: "fixture-api".into(),
-        provider: "fixture".into(),
-        requested_model: "synthetic-model".into(),
-    });
+    let mut decoder = OpenAiSseDecoder::new(&RequestMetadata::new(
+        "endpoint",
+        "fixture-api",
+        "fixture",
+        "synthetic-model",
+    ));
     let mut events = Vec::new();
     for delta in [
         json!({"reasoning_content": "first "}),

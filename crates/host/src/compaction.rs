@@ -4,11 +4,11 @@ pub use sawyer_runtime_messages::estimates::{
     calculate_context_tokens, estimate_context_tokens, estimate_tokens,
 };
 use sawyer_runtime_messages::{
-    AssistantContent, AssistantMessage, Context as LlmContext, Message, Model, StopReason,
-    ThinkingLevel, UserContent, UserMessage,
+    AssistantContent, AssistantMessage, Context as LlmContext, InputContent, Message, Model,
+    StopReason, ThinkingLevel, UserContent, UserMessage,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{borrow::Cow, collections::BTreeSet, sync::Arc};
 
 /// Consumer-owned prompt text and summary wrapping, borrowed unchanged.
 #[derive(Clone, Copy)]
@@ -394,94 +394,120 @@ pub fn extract_file_ops_from_summary(summary: &str, ops: &mut FileOperations) {
 
 /// Serialize messages to plain text for the summarization prompt.
 pub fn serialize_conversation(messages: &[Message]) -> String {
-    serialize_messages(messages, None)
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    render(&summary_items(messages))
 }
 
-/// Serialize each message to its text, `None` for a message with no text. Tool
-/// results are always cut to [`TOOL_RESULT_MAX_CHARS`]. With `truncated`, every
-/// user text, assistant text, thinking block, and tool call is also cut to
-/// [`ITEM_MAX_CHARS`], and a whole message to twice that. Each cut adds one to
-/// the count.
-fn serialize_messages(messages: &[Message], truncated: Option<&mut usize>) -> Vec<Option<String>> {
-    let mut no_count = 0usize;
-    let (cap, truncated) = match truncated {
-        Some(count) => (ITEM_MAX_CHARS, count),
-        None => (usize::MAX, &mut no_count),
-    };
-    let mut cut = |text: &str, max_chars: usize| -> String {
-        let out = truncate(text, max_chars);
-        if out.len() != text.len() {
-            *truncated += 1;
+fn block_text(blocks: &[InputContent]) -> Cow<'_, str> {
+    let mut texts = blocks.iter().filter_map(|block| match block {
+        InputContent::Text(t) => Some(t.text.as_str()),
+        _ => None,
+    });
+    let mut text = Cow::Borrowed(texts.next().unwrap_or_default());
+    for next in texts {
+        text.to_mut().push_str(next);
+    }
+    text
+}
+
+// Each prefix includes its label or separator. Keep the item boundaries until
+// the byte budget determines whether to cut items and whole messages.
+type Items<'a> = Vec<(&'static str, Cow<'a, str>)>;
+
+fn group<'a>(
+    items: &mut Items<'a>,
+    label: &'static str,
+    separator: &'static str,
+    mut parts: impl Iterator<Item = Cow<'a, str>>,
+) {
+    if let Some(first) = parts.next() {
+        if !items.is_empty() {
+            items.push(("\n\n", Cow::Borrowed("")));
         }
-        out
-    };
-    let mut out = Vec::with_capacity(messages.len());
+        items.push((label, first));
+        items.extend(parts.map(|text| (separator, text)));
+    }
+}
+
+fn summary_items(messages: &[Message]) -> Vec<Items<'_>> {
+    let mut result = Vec::with_capacity(messages.len());
     for message in messages {
-        let mut parts: Vec<String> = Vec::new();
+        let mut items = Vec::new();
         match message {
             Message::User(u) => {
                 let text = match &u.content {
-                    UserContent::Text(t) => t.clone(),
-                    UserContent::Blocks(blocks) => blocks
-                        .iter()
-                        .filter_map(|b| match b {
-                            sawyer_runtime_messages::InputContent::Text(t) => Some(t.text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join(""),
+                    UserContent::Text(t) => Cow::Borrowed(t.as_str()),
+                    UserContent::Blocks(blocks) => block_text(blocks),
                 };
                 if !text.is_empty() {
-                    parts.push(format!("[User]: {}", cut(&text, cap)));
+                    items.push(("[User]: ", text));
                 }
             }
             Message::Assistant(a) => {
-                let mut texts = Vec::new();
-                let mut thinking = Vec::new();
-                let mut tool_calls = Vec::new();
-                for block in &a.content {
-                    match block {
-                        AssistantContent::Text(t) => texts.push(cut(&t.text, cap)),
-                        AssistantContent::Thinking(t) => thinking.push(cut(&t.thinking, cap)),
+                group(
+                    &mut items,
+                    "[Assistant thinking]: ",
+                    "\n",
+                    a.content.iter().filter_map(|block| match block {
+                        AssistantContent::Thinking(t) => Some(Cow::Borrowed(t.thinking.as_str())),
+                        _ => None,
+                    }),
+                );
+                group(
+                    &mut items,
+                    "[Assistant]: ",
+                    "\n",
+                    a.content.iter().filter_map(|block| match block {
+                        AssistantContent::Text(t) => Some(Cow::Borrowed(t.text.as_str())),
+                        _ => None,
+                    }),
+                );
+                group(
+                    &mut items,
+                    "[Assistant tool calls]: ",
+                    "; ",
+                    a.content.iter().filter_map(|block| match block {
                         AssistantContent::ToolCall(tc) => {
-                            tool_calls.push(cut(&format!("{}({})", tc.name, tc.arguments), cap));
+                            Some(Cow::Owned(format!("{}({})", tc.name, tc.arguments)))
                         }
-                    }
-                }
-                if !thinking.is_empty() {
-                    parts.push(format!("[Assistant thinking]: {}", thinking.join("\n")));
-                }
-                if !texts.is_empty() {
-                    parts.push(format!("[Assistant]: {}", texts.join("\n")));
-                }
-                if !tool_calls.is_empty() {
-                    parts.push(format!("[Assistant tool calls]: {}", tool_calls.join("; ")));
-                }
+                        _ => None,
+                    }),
+                );
             }
             Message::ToolResult(tr) => {
-                let text: String = tr
-                    .content
-                    .iter()
-                    .filter_map(|b| match b {
-                        sawyer_runtime_messages::InputContent::Text(t) => Some(t.text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("");
+                let text = block_text(&tr.content);
                 if !text.is_empty() {
-                    parts.push(format!(
-                        "[Tool result]: {}",
-                        truncate(&text, TOOL_RESULT_MAX_CHARS)
-                    ));
+                    items.push(("[Tool result]: ", truncate(text, TOOL_RESULT_MAX_CHARS)));
                 }
             }
         }
-        // A message with many tool calls is still bounded as a whole.
-        out.push((!parts.is_empty()).then(|| cut(&parts.join("\n\n"), cap.saturating_mul(2))));
+        if !items.is_empty() {
+            result.push(items);
+        }
+    }
+    result
+}
+
+fn message_len(items: &Items<'_>) -> usize {
+    items
+        .iter()
+        .map(|(prefix, text)| prefix.len() + text.len())
+        .sum()
+}
+
+fn rendered_len(messages: &[Items<'_>]) -> usize {
+    messages.iter().map(message_len).sum::<usize>() + messages.len().saturating_sub(1) * 2
+}
+
+fn render(messages: &[Items<'_>]) -> String {
+    let mut out = String::with_capacity(rendered_len(messages));
+    for (i, items) in messages.iter().enumerate() {
+        if i != 0 {
+            out.push_str("\n\n");
+        }
+        for (prefix, text) in items {
+            out.push_str(prefix);
+            out.push_str(text);
+        }
     }
     out
 }
@@ -496,58 +522,75 @@ pub fn serialize_bounded(
     max_len: usize,
     omitted_marker: &str,
 ) -> Option<(String, InputOmission)> {
-    let full_text = serialize_conversation(messages);
-    if full_text.len() <= max_len {
-        return Some((full_text, InputOmission::default()));
-    }
-
+    let mut messages = summary_items(messages);
     let mut omission = InputOmission::default();
-    let parts: Vec<String> = serialize_messages(messages, Some(&mut omission.truncated_items))
-        .into_iter()
-        .flatten()
-        .collect();
-    let text = parts.join("\n\n");
-    if text.len() <= max_len {
-        return Some((text, omission));
+    if rendered_len(&messages) <= max_len {
+        return Some((render(&messages), omission));
     }
 
-    // Keep the first part and fill from the newest; mark the gap.
+    for items in &mut messages {
+        for (_, text) in &mut *items {
+            let len = text.len();
+            *text = truncate(std::mem::take(text), ITEM_MAX_CHARS);
+            omission.truncated_items += usize::from(text.len() != len);
+        }
+        // A message with many tool calls is still bounded as a whole.
+        let len = message_len(items);
+        if len > 2 * ITEM_MAX_CHARS {
+            let text = truncate(
+                Cow::Owned(render(std::slice::from_ref(items))),
+                2 * ITEM_MAX_CHARS,
+            );
+            omission.truncated_items += usize::from(text.len() != len);
+            items.clear();
+            items.push(("", text));
+        }
+    }
+    if rendered_len(&messages) <= max_len {
+        return Some((render(&messages), omission));
+    }
+
+    // Keep the first part and fill from the newest. Mark the gap.
     let sep = 2;
     let marker = |count: usize| omitted_marker.replace("{count}", &count.to_string());
-    let reserve = marker(parts.len()).len() + 2 * sep;
-    let mut used = reserve;
-    let head = parts
-        .first()
-        .filter(|first| first.len() + used <= max_len && parts.len() > 1);
-    if let Some(first) = head {
-        used += first.len();
+    let mut used = marker(messages.len()).len() + 2 * sep;
+    let mut floor = 0;
+    if messages.len() > 1 && message_len(&messages[0]) + used <= max_len {
+        used += message_len(&messages[0]);
+        floor = 1;
     }
-    let floor = usize::from(head.is_some());
-    let mut tail_start = parts.len();
-    while tail_start > floor && used + parts[tail_start - 1].len() + sep <= max_len {
+    let mut tail_start = messages.len();
+    while tail_start > floor {
+        let cost = message_len(&messages[tail_start - 1]) + sep;
+        if used + cost > max_len {
+            break;
+        }
         tail_start -= 1;
-        used += parts[tail_start].len() + sep;
+        used += cost;
     }
-    if tail_start == parts.len() {
+    if tail_start == messages.len() {
         return None;
     }
     omission.omitted_messages = tail_start - floor;
-    let gap = marker(omission.omitted_messages);
-    let mut kept: Vec<&str> = head.map(String::as_str).into_iter().collect();
     if omission.omitted_messages > 0 {
-        kept.push(&gap);
+        let gap = vec![("", Cow::Owned(marker(omission.omitted_messages)))];
+        messages.splice(floor..tail_start, [gap]);
     }
-    kept.extend(parts[tail_start..].iter().map(String::as_str));
-    Some((kept.join("\n\n"), omission))
+    Some((render(&messages), omission))
 }
 
-fn truncate(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
+fn truncate(text: Cow<'_, str>, max_chars: usize) -> Cow<'_, str> {
+    if text.len() <= max_chars {
+        return text;
     }
-    let kept: String = text.chars().take(max_chars).collect();
-    let dropped = text.chars().count() - max_chars;
-    format!("{kept}\n\n[... {dropped} more characters truncated]")
+    let Some((end, _)) = text.char_indices().nth(max_chars) else {
+        return text;
+    };
+    let dropped = text[end..].chars().count();
+    let kept = &text[..end];
+    Cow::Owned(format!(
+        "{kept}\n\n[... {dropped} more characters truncated]"
+    ))
 }
 
 /// Inputs for one compaction summary request.

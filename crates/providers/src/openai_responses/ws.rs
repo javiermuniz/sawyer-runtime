@@ -12,6 +12,7 @@ use super::continuation::{frame, Continuation};
 use super::mapper::Mapper;
 use crate::event::AssistantMessageEvent as E;
 use crate::options::AbortSignal;
+use crate::sse::RequestMetadata;
 use crate::stream::AssistantMessageEventStream;
 use crate::types::*;
 use futures::{SinkExt, StreamExt};
@@ -125,11 +126,8 @@ pub(super) struct Request {
     pub(super) options: super::ResponsesOptions,
     /// `ws://host/v1/responses`.
     pub(super) url: String,
-    /// The HTTP endpoint. The replay metadata records it for both transports.
-    pub(super) endpoint: String,
+    pub(super) metadata: Arc<RequestMetadata>,
     pub(super) body: Value,
-    pub(super) provider: String,
-    pub(super) model: String,
     pub(super) session_id: String,
     pub(super) headers: BTreeMap<String, String>,
     pub(super) signal: Option<AbortSignal>,
@@ -215,10 +213,9 @@ pub(super) fn stream<H>(
 where
     H: FnOnce(Request) -> AssistantMessageEventStream + Send + 'static,
 {
-    let provider = request.provider.clone();
-    let model = request.model.clone();
+    let metadata = request.metadata.clone();
+    let abort_metadata = metadata.clone();
     let signal = request.signal.clone();
-    let (abort_provider, abort_model) = (provider.clone(), model.clone());
     let total = request
         .timeout_ms
         .map(Duration::from_millis)
@@ -260,11 +257,7 @@ where
                     }
                 },
             };
-            let mut mapper = Mapper::new(
-                request.provider.clone(),
-                request.model.clone(),
-                request.endpoint.clone(),
-            );
+            let mut mapper = Mapper::new(&request.metadata);
             if !started {
                 started = true;
                 yield mapper.start();
@@ -322,7 +315,7 @@ where
                         continue;
                     };
                     any_frame = true;
-                    let kind = event["type"].as_str().unwrap_or("").to_owned();
+                    let kind = event["type"].as_str().unwrap_or("");
                     if created.is_none() {
                         if kind == "error" {
                             match error_code(&event) {
@@ -357,7 +350,7 @@ where
                             continue;
                         }
                     } else if matches!(
-                        kind.as_str(),
+                        kind,
                         "response.completed" | "response.failed" | "response.incomplete"
                     ) {
                         // One terminal event per request, and only its own.
@@ -462,12 +455,7 @@ where
                     session.http_until = Some(Instant::now() + limits.http_cooldown);
                 }
                 drop(session);
-                let mut mapper = Mapper::new(
-                    request.provider.clone(),
-                    request.model.clone(),
-                    request.endpoint.clone(),
-                );
-                yield mapper.error(detail, class);
+                yield Mapper::new(&request.metadata).error(detail, class);
             }
             TerminalStop::Mapped(events) => {
                 session.failures += 1;
@@ -492,7 +480,7 @@ where
                 _ = &mut deadline => {
                     // Dropping `exchange` drops its socket and its baseline.
                     yield crate::sse::with_failure(
-                        crate::sse::error_event(crate::types::api::OPENAI_RESPONSES, &provider, &model, "total request deadline exceeded".to_string()),
+                        metadata.error("total request deadline exceeded".into()),
                         FailureClass::Timeout,
                     );
                     return;
@@ -504,8 +492,6 @@ where
     AssistantMessageEventStream::new(crate::sse::drive_with_abort(
         bounded,
         signal,
-        abort_provider,
-        abort_model,
-        crate::types::api::OPENAI_RESPONSES.into(),
+        abort_metadata,
     ))
 }
