@@ -166,6 +166,28 @@ async fn platform_pre_aborted_or_invalid_invocation_and_closed_catalog_never_sub
 }
 
 #[tokio::test]
+async fn platform_abort_between_execute_and_first_poll_never_submits() {
+    use futures::FutureExt;
+    let (_client, tools, listener) = connect().await;
+    let signal = AbortSignal::new();
+    let mut events = tools[0].execute(invocation(), signal.clone());
+    signal.abort();
+    let Some(ToolEvent::Complete(ToolCompletion::Known {
+        output,
+        error: true,
+    })) = events.next().now_or_never().expect("local completion")
+    else {
+        panic!("expected refusal before submission")
+    };
+    assert_eq!(
+        serde_json::to_value(output.content).expect("text"),
+        json!([{"type":"text","text":"Tool call was not submitted."}])
+    );
+    assert!(events.next().await.is_none());
+    assert!(listener.accept().now_or_never().is_none());
+}
+
+#[tokio::test]
 async fn platform_abort_after_submission_is_uncertain_and_releases_the_socket() {
     let (_client, tools, listener) = connect().await;
     let (sent, received) = oneshot::channel();

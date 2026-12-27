@@ -96,7 +96,7 @@ mod tests {
         assert!(call.register_reply(false, deadline));
         let reply = call.reply().clone();
         let cancel = call.abort(&owner, deadline).expect("cancel");
-        owner.begin_close(deadline, &mut [], |_, _| {});
+        owner.begin_close(deadline, &mut [] as &mut [&mut dyn Control], |_, _| {});
         vec![cancel, reply, owner.delete().clone()]
     }
 

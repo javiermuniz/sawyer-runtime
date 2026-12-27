@@ -3,14 +3,14 @@ use crate::{
     http::{Call, CallToolParams, Event, McpMethod, Outcome},
     projection, CallTimeouts, Connection, Error,
 };
-use futures::Stream;
+use futures::{stream, Stream, StreamExt};
 use rmcp::model::{CallToolResult, Tool as RemoteTool};
 use sawyer_runtime_interfaces::{
-    AbortSignal, Tool, ToolCheck, ToolCompletion, ToolDefinition, ToolError, ToolEvent,
-    ToolEventStream, ToolInvocation, ToolOutput,
+    AbortSignal, AbortWait, Tool, ToolCheck, ToolDefinition, ToolError, ToolEvent, ToolEventStream,
+    ToolInvocation, ToolOutput,
 };
 use serde_json::{Map, Value};
-use std::{future::Future, pin::Pin, sync::Arc, task::Poll};
+use std::sync::Arc;
 
 /// Complete immutable catalog; a refresh never mutates an earlier catalog.
 pub type Catalog = Arc<[McpTool]>;
@@ -98,89 +98,83 @@ impl McpTool {
         signal: AbortSignal,
         timeouts: Option<&'a CallTimeouts>,
     ) -> ToolEventStream<'a> {
-        let mut arguments = Some(invocation.arguments);
-        let mut call: Option<Call<CallToolResult>> = None;
-        let mut wait = signal.wait();
-        let mut aborted = false;
-        let mut complete = false;
-        Box::pin(futures::stream::poll_fn(move |cx| {
-            if complete {
-                return Poll::Ready(None);
-            }
-            if let Some(arguments) = arguments.take() {
-                // Treat null as an empty object to match the native MCP shim.
-                let arguments = match arguments {
-                    Value::Null => Map::new(),
-                    Value::Object(map) => map,
-                    _ => {
-                        complete = true;
-                        return Poll::Ready(Some(ToolEvent::Complete(projection::not_submitted())));
-                    }
-                };
-                // No request or permission exists before the first poll. The
-                // invocation id is local provenance, never an MCP wire id.
-                if signal.aborted() {
-                    complete = true;
-                    return Poll::Ready(Some(ToolEvent::Complete(projection::not_submitted())));
-                }
-                let params = CallToolParams {
-                    name: &self.definitions[self.index].name,
-                    arguments: &arguments,
-                };
-                match Call::with_timeouts(
-                    &self.connection.owner,
-                    self.connection.context.clone(),
-                    McpMethod::ToolsCall,
-                    &params,
-                    timeouts,
-                ) {
-                    Ok(started) => call = Some(started),
-                    Err(_) => {
-                        complete = true;
-                        return Poll::Ready(Some(ToolEvent::Complete(projection::not_submitted())));
-                    }
+        // The first poll submits the call. The local invocation ID never goes on the wire.
+        stream::once(async move {
+            match self.submit(invocation.arguments, &signal, timeouts) {
+                Some(call) => call_events(call, signal.wait()).left_stream(),
+                None => {
+                    stream::iter([ToolEvent::Complete(projection::not_submitted())]).right_stream()
                 }
             }
-            let Some(call) = &mut call else {
-                complete = true;
-                return Poll::Ready(Some(ToolEvent::Complete(projection::uncertain())));
-            };
-            if !aborted && Pin::new(&mut wait).poll(cx).is_ready() {
-                // Drops the HTTP future and registers owned cancellation before
-                // this surface observes its terminal. It never awaits the send.
-                call.abort();
-                aborted = true;
-            }
-            match Pin::new(call).poll_next(cx) {
-                Poll::Pending => Poll::Pending,
-                Poll::Ready(Some(Event::Progress(progress))) => {
-                    let mut details = Map::new();
-                    details.insert("progress".into(), Value::from(progress.progress));
-                    if let Some(total) = progress.total {
-                        details.insert("total".into(), Value::from(total));
-                    }
-                    let mut output = progress
-                        .message
-                        .map(ToolOutput::text)
-                        .unwrap_or_else(|| ToolOutput::blocks(Vec::new()));
-                    output.details = Value::Object(details);
-                    Poll::Ready(Some(ToolEvent::Progress(output)))
-                }
-                Poll::Ready(Some(Event::Complete(outcome))) => {
-                    complete = true;
-                    let terminal: ToolCompletion = match outcome {
-                        Outcome::Known(Ok(result)) => projection::result(result),
-                        Outcome::Known(Err(error)) => projection::rpc_error(error),
-                        Outcome::NotSubmitted => projection::not_submitted(),
-                        Outcome::Uncertain => projection::uncertain(),
-                    };
-                    Poll::Ready(Some(ToolEvent::Complete(terminal)))
-                }
-                Poll::Ready(None) => {
-                    complete = true;
-                    Poll::Ready(Some(ToolEvent::Complete(projection::uncertain())))
-                }
-            }
-        }))
+        })
+        .flatten()
+        .boxed()
     }
+
+    fn submit(
+        &self,
+        arguments: Value,
+        signal: &AbortSignal,
+        timeouts: Option<&CallTimeouts>,
+    ) -> Option<Call<CallToolResult>> {
+        // Treat null as an empty object to match the native MCP shim.
+        let arguments = match arguments {
+            Value::Null => Map::new(),
+            Value::Object(map) => map,
+            _ => return None,
+        };
+        if signal.aborted() {
+            return None;
+        }
+        Call::with_timeouts(
+            &self.connection.owner,
+            self.connection.context.clone(),
+            McpMethod::ToolsCall,
+            &CallToolParams {
+                name: self.name(),
+                arguments: &arguments,
+            },
+            timeouts,
+        )
+        .ok()
+    }
+}
+
+fn call_events(call: Call<CallToolResult>, abort: AbortWait) -> impl Stream<Item = ToolEvent> {
+    stream::unfold(Some((call, Some(abort))), |active| async move {
+        let (mut call, mut abort) = active?;
+        let event = match &mut abort {
+            Some(wait) => tokio::select! {
+                biased;
+                _ = wait => {
+                    // Register cancellation once. A previously selected result still wins.
+                    abort = None;
+                    call.abort();
+                    call.next().await
+                }
+                event = call.next() => event,
+            },
+            None => call.next().await,
+        };
+        let terminal = match event {
+            Some(Event::Progress(progress)) => {
+                let mut details = Map::new();
+                details.insert("progress".into(), Value::from(progress.progress));
+                if let Some(total) = progress.total {
+                    details.insert("total".into(), Value::from(total));
+                }
+                let mut output = progress
+                    .message
+                    .map(ToolOutput::text)
+                    .unwrap_or_else(|| ToolOutput::blocks(Vec::new()));
+                output.details = Value::Object(details);
+                return Some((ToolEvent::Progress(output), Some((call, abort))));
+            }
+            Some(Event::Complete(Outcome::Known(Ok(result)))) => projection::result(result),
+            Some(Event::Complete(Outcome::Known(Err(error)))) => projection::rpc_error(error),
+            Some(Event::Complete(Outcome::NotSubmitted)) => projection::not_submitted(),
+            Some(Event::Complete(Outcome::Uncertain)) | None => projection::uncertain(),
+        };
+        Some((ToolEvent::Complete(terminal), None))
+    })
 }
