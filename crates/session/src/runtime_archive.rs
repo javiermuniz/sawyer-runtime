@@ -470,9 +470,8 @@ pub(crate) fn validate_commit_hosts(
                 .host
                 .as_object()
                 .and_then(|o| o.records().get(&branch.namespace));
-            // Record equality checks its pointer first, then the exact string.
-            // An independent decode can have equal bytes at a new allocation.
-            if old.is_none() || old != new {
+            // An independent decode can use a different storage format for the same text.
+            if old.is_none() || !legacy::same_record_content(old, new)? {
                 return Err(invalid("kept branch payload changed"));
             }
         }

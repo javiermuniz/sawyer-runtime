@@ -58,7 +58,7 @@ impl Host for Script {
     fn delay(&self, _: u64) -> Self::Delay {
         futures::future::ready(())
     }
-    fn perform(&self, effect: Effect, _: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, _: Arc<Checkpoint>) -> Self::Operation {
         let Effect::Model { operation, .. } = effect else {
             panic!("model")
         };
@@ -134,6 +134,34 @@ fn each_committed_output_reads_once_and_progress_reads_nothing() {
         let owner = runtime.claim().unwrap();
         assert!(Arc::ptr_eq(stream.last_snapshot().unwrap(), &saved));
         drop(owner);
+    });
+}
+
+#[test]
+fn failed_release_reports_an_error_instead_of_success() {
+    block_on(async {
+        let fail = Arc::new(AtomicBool::new(false));
+        let runtime = runtime(fail.clone());
+        let mut stream = OwnedRunner::new(runtime.claim().unwrap(), Script::good());
+        while let Some(output) = stream.next().await {
+            match output {
+                Output::Runtime(Event {
+                    kind: EventKind::Finished(_),
+                    ..
+                }) => {
+                    fail.store(true, Ordering::SeqCst);
+                }
+                Output::Error(Error::Storage(message)) => {
+                    assert_eq!(message, "injected");
+                    assert!(runtime.fenced());
+                    assert!(stream.next().await.is_none());
+                    return;
+                }
+                Output::Started { .. } | Output::Runtime(_) | Output::Host(_) => {}
+                _ => panic!("expected a release error"),
+            }
+        }
+        panic!("missing release error");
     });
 }
 

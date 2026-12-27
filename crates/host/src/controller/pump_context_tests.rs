@@ -25,7 +25,7 @@ impl Host for ContextHost {
     fn delay(&self, n: u64) -> Self::Delay {
         self.inner.delay(n)
     }
-    fn perform(&self, effect: Effect, cp: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, cp: Arc<Checkpoint>) -> Self::Operation {
         if matches!(effect, Effect::PrepareContext(_)) {
             match self
                 .preparations

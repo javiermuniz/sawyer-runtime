@@ -352,11 +352,15 @@ call_record!(
     NestedRecord in nested, NestedState,
     parent: |nested| Some(&nested.parent),
     settled: Self::Completed { .. },
-    known: |outcome| NestedState::Completed {
-        error: matches!(outcome, ToolOutcome::Completed { error: true, .. }),
+    known: |outcome| nested_receipt(matches!(outcome, ToolOutcome::Completed { error: true, .. }))
+);
+
+fn nested_receipt(error: bool) -> NestedState {
+    NestedState::Completed {
+        error,
         value: NestedValue::NotKept,
     }
-);
+}
 
 /// A call with a dispatch and no known end. See
 /// [`Checkpoint::open_dispatches`].
@@ -3159,8 +3163,18 @@ impl Checkpoint {
         dispatch: &Dispatch,
         outcome: ToolOutcome,
     ) -> Result<bool, Error> {
+        self.tool_result_with_reply(dispatch, outcome)
+            .map(|(applied, _)| applied)
+    }
+
+    /// Return the value that a nested receipt does not store. Only the caller gets this value.
+    pub(crate) fn tool_result_with_reply(
+        &mut self,
+        dispatch: &Dispatch,
+        outcome: ToolOutcome,
+    ) -> Result<(bool, Option<Value>), Error> {
         if !self.current_operation(&dispatch.operation) {
-            return Ok(false);
+            return Ok((false, None));
         }
         let Some(index) = self.running_index::<ToolRecord>(dispatch) else {
             return self.nested_result(dispatch, outcome);
@@ -3190,7 +3204,7 @@ impl Checkpoint {
         };
         self.tools[index].held = held;
         self.end::<ToolRecord>(index, dispatch, outcome);
-        Ok(true)
+        Ok((true, None))
     }
 
     /// The call of one kind that runs with this dispatch.
@@ -3220,6 +3234,10 @@ impl Checkpoint {
             }
             known => record.put(Next::Known(known)),
         }
+        self.result_event(dispatch, parent);
+    }
+
+    fn result_event(&mut self, dispatch: &Dispatch, parent: Option<Id>) {
         self.event(EventKind::ToolResult {
             operation: dispatch.operation.clone(),
             round: dispatch.grant.round,
@@ -3237,17 +3255,23 @@ impl Checkpoint {
     /// kernel refuses a later one. The parent call continues to run, because
     /// its tool still executes. Its own result commits as an unknown result.
     /// See [`Self::tool_result`].
-    fn nested_result(&mut self, dispatch: &Dispatch, outcome: ToolOutcome) -> Result<bool, Error> {
+    fn nested_result(
+        &mut self,
+        dispatch: &Dispatch,
+        outcome: ToolOutcome,
+    ) -> Result<(bool, Option<Value>), Error> {
         let Some(index) = self.running_index::<NestedRecord>(dispatch) else {
-            return Ok(false);
+            return Ok((false, None));
         };
-        let unknown = matches!(outcome, ToolOutcome::Uncertain { .. });
         let parent = self.nested[index].parent.clone();
-        self.end::<NestedRecord>(index, dispatch, outcome);
-        if unknown {
-            self.suppress_unstarted_nested(&parent, &SuppressionCause::NestedUnknown);
+        if let ToolOutcome::Completed { value, error, .. } = outcome {
+            self.nested[index].state = nested_receipt(error);
+            self.result_event(dispatch, self.parent_call(&parent));
+            return Ok((true, Some(value)));
         }
-        Ok(true)
+        self.end::<NestedRecord>(index, dispatch, outcome);
+        self.suppress_unstarted_nested(&parent, &SuppressionCause::NestedUnknown);
+        Ok((true, None))
     }
 
     /// Record one call that a running call makes. The kernel makes the

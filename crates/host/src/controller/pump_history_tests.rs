@@ -13,7 +13,7 @@ impl Host for RecentContext {
     fn delay(&self, n: u64) -> Self::Delay {
         self.0.delay(n)
     }
-    fn perform(&self, effect: Effect, cp: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, cp: Arc<Checkpoint>) -> Self::Operation {
         if let Effect::PrepareContext(request) = effect {
             return stream::iter([Frame::complete(Completion::Context(Ok(
                 ContextAnswer::RequestOnly {

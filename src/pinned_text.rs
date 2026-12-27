@@ -173,13 +173,32 @@ impl PinnedText {
         self.visit(|s| text.push_str(s))?;
         Ok(text)
     }
-    pub(super) fn matches(&self, text: &str) -> bool {
+    /// Read both ranges and check their digests, even if the decoded bytes differ.
+    /// Unlike `PartialEq`, this ignores chunk boundaries and JSON escapes.
+    pub fn same_content(&self, other: &Self) -> io::Result<bool> {
+        let mut left = self.decoded_reader();
+        let mut right = other.decoded_reader();
+        loop {
+            let a = left.fill_buf()?;
+            let b = right.fill_buf()?;
+            let n = a.len().min(b.len());
+            if a.is_empty() && b.is_empty() {
+                return Ok(true);
+            }
+            if n == 0 || a[..n] != b[..n] {
+                io::copy(&mut left, &mut io::sink())?;
+                io::copy(&mut right, &mut io::sink())?;
+                return Ok(false);
+            }
+            left.consume(n);
+            right.consume(n);
+        }
+    }
+    /// Compare decoded text with an inline string and check the digest.
+    pub fn matches_io(&self, text: &str) -> io::Result<bool> {
         let mut rest = Some(text);
-        self.bytes() == text.len()
-            && self
-                .visit(|s| rest = rest.and_then(|r| r.strip_prefix(s)))
-                .is_ok()
-            && rest == Some("")
+        self.visit(|s| rest = rest.and_then(|r| r.strip_prefix(s)))?;
+        Ok(rest == Some(""))
     }
 }
 /// Decode at most one bounded string at a time. Check the digest before reporting EOF.
@@ -245,43 +264,12 @@ impl Read for DecodedReader<'_> {
         Ok(n)
     }
 }
-fn same_text(a: &PinnedText, b: &PinnedText) -> io::Result<bool> {
-    // Valid files can use different chunk boundaries or JSON escapes.
-    let (mut left, mut right) = (a.decoder(), b.decoder());
-    let mut chunk = String::new();
-    let mut rest = chunk.as_str();
-    while let Some(part) = left.next_part()? {
-        let mut s = part.as_str();
-        while !s.is_empty() {
-            if rest.is_empty() {
-                let Some(next) = right.next_part()? else {
-                    return Ok(false);
-                };
-                chunk = next;
-                rest = &chunk;
-            }
-            if s.len() <= rest.len() {
-                let Some(tail) = rest.strip_prefix(s) else {
-                    return Ok(false);
-                };
-                rest = tail;
-                break;
-            }
-            let Some(tail) = s.strip_prefix(rest) else {
-                return Ok(false);
-            };
-            s = tail;
-            rest = "";
-        }
-    }
-    Ok(rest.is_empty() && right.next_part()?.is_none())
-}
 impl PartialEq for PinnedText {
     fn eq(&self, other: &Self) -> bool {
         self.ptr_eq(other)
             || (self.bytes() == other.bytes()
-                && ((self.chunks() == other.chunks() && self.0.digest == other.0.digest)
-                    || same_text(self, other).unwrap_or(false)))
+                && self.chunks() == other.chunks()
+                && self.0.digest == other.0.digest)
     }
 }
 

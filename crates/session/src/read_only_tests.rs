@@ -158,9 +158,9 @@ fn read_only_view_coexists_with_writer_append_and_replacement_without_recovery()
     let captured = capture_canonical(&path, "source", &p).unwrap();
     assert_eq!(captured.bytes(), fs::read(&path).unwrap());
     assert_eq!(&*captured.view().checkpoint, &runtime.snapshot().unwrap());
-    assert_eq!(
-        &*read_canonical(&path, "source", &p).unwrap().checkpoint,
-        &runtime.snapshot().unwrap()
+    crate::assert_same_checkpoint(
+        &read_canonical(&path, "source", &p).unwrap().checkpoint,
+        &runtime.snapshot().unwrap(),
     );
     runtime
         .transaction(|cp| {
@@ -190,9 +190,9 @@ fn read_only_view_coexists_with_writer_append_and_replacement_without_recovery()
         old.view().checkpoint
     );
     let saved = fs::read(&path).unwrap();
-    assert_eq!(
-        &*read_canonical(&path, "source", &p).unwrap().checkpoint,
-        &latest
+    crate::assert_same_checkpoint(
+        &read_canonical(&path, "source", &p).unwrap().checkpoint,
+        &latest,
     );
     assert_eq!(fs::read(&path).unwrap(), saved);
     drop(runtime);
@@ -210,7 +210,7 @@ fn read_only_view_coexists_with_writer_append_and_replacement_without_recovery()
     assert_eq!(captured.bytes(), saved);
     assert_eq!(&*captured.view().checkpoint, &latest);
     assert!(view.torn_tail);
-    assert_eq!(&*view.checkpoint, &latest);
+    crate::assert_same_checkpoint(&view.checkpoint, &latest);
     assert_eq!(view.valid_bytes, saved.len());
     assert_eq!(fs::read(&path).unwrap(), torn);
     assert!(read_canonical(&path, "other", &p).is_err());

@@ -120,7 +120,7 @@ fn owned_fixture(
     (cp, dispatch, inputs, tool, owner)
 }
 fn run(inputs: Arc<Inputs>, dispatch: Dispatch, cp: Checkpoint) -> ToolOutcome {
-    finish(perform(inputs, dispatch, cp))
+    finish(perform(inputs, dispatch, Arc::new(cp)))
 }
 fn finish(stream: BoxStream<'static, Frame<HostFrame>>) -> ToolOutcome {
     let frames = block_on(stream.collect::<Vec<_>>());
@@ -317,7 +317,7 @@ fn unpolled_dispatch_neither_checks_policy_nor_invokes_tool() {
         observed.fetch_add(1, Ordering::Relaxed);
         true
     });
-    let stream = perform(Arc::new(inputs), dispatch, cp);
+    let stream = perform(Arc::new(inputs), dispatch, Arc::new(cp));
     assert_eq!(checks.load(Ordering::Relaxed), 0);
     drop(stream);
     assert_eq!(checks.load(Ordering::Relaxed), 0);
@@ -360,7 +360,7 @@ fn executing_tool_keeps_one_coerced_payload_and_no_original_dispatch_copy() {
         // Construct the owned effect inside the window, so dropping its original
         // arguments cannot hide a retained coerced copy as a negative baseline.
         let (stream, memory) = crate::test_allocations::memory(|| {
-            let mut stream = perform(inputs.clone(), dispatch.clone(), cp.clone());
+            let mut stream = perform(inputs.clone(), dispatch.clone(), Arc::new(cp.clone()));
             assert!(matches!(
                 stream.as_mut().poll_next(&mut cx),
                 Poll::Ready(Some(Frame::Output(HostFrame::Tool { .. })))
@@ -408,7 +408,7 @@ fn a_seal_between_stream_creation_and_first_poll_blocks_entry() {
     let (cp, parent, nested, inputs, tool) = nested_fixture();
     let (calls, _requests) =
         NestedCalls::requests_with_gate(inputs.families.open(&parent.operation));
-    let stream = perform(Arc::new(inputs), nested, cp);
+    let stream = perform(Arc::new(inputs), nested, Arc::new(cp));
     assert!(calls.seal_starts());
     let outcome = finish(stream);
     assert!(tool.invocations.lock().unwrap().is_empty());
@@ -426,7 +426,7 @@ fn a_seal_after_first_poll_preserves_the_tool_until_its_end() {
         NestedCalls::requests_with_gate(inputs.families.open(&parent.operation));
     let (release, wait) = oneshot::channel();
     *tool.release.lock().unwrap() = Some(wait);
-    let mut stream = perform(Arc::new(inputs), nested, cp);
+    let mut stream = perform(Arc::new(inputs), nested, Arc::new(cp));
     assert!(stream.next().now_or_never().is_none());
     assert_eq!(tool.invocations.lock().unwrap().len(), 1);
     assert!(calls.seal_starts());

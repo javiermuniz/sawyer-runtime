@@ -156,7 +156,7 @@ pub(crate) fn perform(
     list: impl Into<Listed>,
     operation: rt::OperationId,
     round: u64,
-    snapshot: Checkpoint,
+    snapshot: Arc<Checkpoint>,
 ) -> BoxStream<'static, Frame<HostFrame>> {
     let Listed { catalog, system } = list.into();
     super::signal::bind(move |signal| {

@@ -229,7 +229,11 @@ impl ImportPlan {
         if keys != BTreeSet::from([HEADER, archive::SETTINGS, archive::LEGACY, archive::TREE]) {
             return Err("unexpected import host namespaces".into());
         }
-        if archive::source_record(cp) != Some(&NamespaceRecord::Json(self.source.clone())) {
+        let source = archive::source_record(cp).ok_or("missing import source")?;
+        if !source
+            .same_content(&NamespaceRecord::Json(self.source.clone()))
+            .map_err(err)?
+        {
             return Err("import changes the original source bytes".into());
         }
         let candidate_header = Header::deserialize(cp.host.inline(HEADER)?).map_err(err)?;

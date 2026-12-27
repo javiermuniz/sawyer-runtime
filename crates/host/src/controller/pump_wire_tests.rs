@@ -21,7 +21,7 @@ impl Host for SteerOnExecute {
     fn delay(&self, n: u64) -> Self::Delay {
         self.inner.delay(n)
     }
-    fn perform(&self, effect: Effect, cp: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, cp: Arc<Checkpoint>) -> Self::Operation {
         // Same admission point as the native captured tool's execute method.
         // Announcing a start is earlier than execution and conveys no authority.
         if matches!(effect, Effect::Execute(_)) && !self.admitted.swap(true, Ordering::Relaxed) {

@@ -224,7 +224,11 @@ impl Host for ScriptHost {
     fn delay(&self, _: u64) -> BoxFuture<'static, ()> {
         Box::pin(async {})
     }
-    fn perform(&self, effect: Effect, snapshot: Checkpoint) -> BoxStream<'static, Frame<String>> {
+    fn perform(
+        &self,
+        effect: Effect,
+        snapshot: Arc<Checkpoint>,
+    ) -> BoxStream<'static, Frame<String>> {
         let log = self.log.clone();
         match effect {
             Effect::Model { round, .. } => {

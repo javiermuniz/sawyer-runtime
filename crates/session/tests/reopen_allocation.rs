@@ -176,9 +176,13 @@ fn measure(kind: Kind, count: usize, size: usize) -> Sample {
         let delta = file_codec::append(&image, &next, position, &profile).unwrap();
         println!("  admission: event={event} delta_frame={}", delta.len());
         bytes.extend(delta);
-        assert_eq!(file_codec::decode(&bytes, &profile).unwrap().image, next);
+        // The slice decoder returns inline text. Compare the logical envelopes, including pinned bytes.
+        let decoded = |bytes: &[u8]| {
+            serde_json::to_vec(&file_codec::decode(bytes, &profile).unwrap().image).unwrap()
+        };
+        assert_eq!(decoded(&bytes), serde_json::to_vec(&next).unwrap());
         bytes.pop();
-        assert_eq!(file_codec::decode(&bytes, &profile).unwrap().image, image);
+        assert_eq!(decoded(&bytes), serde_json::to_vec(&image).unwrap());
     }
     Sample { overhead, messages }
 }

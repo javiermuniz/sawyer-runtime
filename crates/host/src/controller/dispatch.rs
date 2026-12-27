@@ -227,7 +227,7 @@ fn linked(
 pub(crate) fn perform(
     inputs: Arc<Inputs>,
     dispatch: Dispatch,
-    snapshot: Checkpoint,
+    snapshot: Arc<Checkpoint>,
 ) -> BoxStream<'static, Frame<HostFrame>> {
     Box::pin(async_stream::stream! {
         let prepared = bound(&snapshot, &dispatch, &inputs).and_then(|(record, list)| {

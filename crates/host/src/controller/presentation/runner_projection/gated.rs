@@ -52,7 +52,7 @@ impl Host for GatedHost {
     fn delay(&self, _: u64) -> Self::Delay {
         futures::future::ready(())
     }
-    fn perform(&self, effect: Effect, snapshot: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, snapshot: Arc<Checkpoint>) -> Self::Operation {
         match effect {
             model @ Effect::Model { .. } => ScriptHost {
                 case: Case::Done,

@@ -375,7 +375,7 @@ fn platform_fork_creates_while_source_is_open_and_keeps_its_queued_body_only_the
         assert!(!String::from_utf8_lossy(&bytes).contains("FILE_UNSENT_ONLY"));
         assert_eq!(fs::read(&source_path).unwrap(), original);
         let reopened = native::open(root.path(), Path::new("folder"), "fork", p.clone()).unwrap();
-        assert_eq!(&*reopened.read_checkpoint().unwrap().unwrap(), &fork);
+        crate::assert_same_checkpoint(&reopened.read_checkpoint().unwrap().unwrap(), &fork);
         assert_eq!(fs::read(&source_path).unwrap(), original);
         assert_eq!(&*source.read_checkpoint().unwrap().unwrap(), &cp);
     }

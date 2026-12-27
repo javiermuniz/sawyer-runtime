@@ -296,7 +296,7 @@ fn real_pump_receipt_encoding_failure_requests_recovery_without_end_or_redispatc
         fn delay(&self, _: u64) -> Self::Delay {
             futures::future::ready(())
         }
-        fn perform(&self, effect: Effect, _: Checkpoint) -> Self::Operation {
+        fn perform(&self, effect: Effect, _: Arc<Checkpoint>) -> Self::Operation {
             let completion = match effect {
                 Effect::Model { run, round, .. } => Completion::Model(Ok(ModelResult {
                     message: crate::codec::encode(

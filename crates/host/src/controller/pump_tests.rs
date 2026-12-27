@@ -82,7 +82,7 @@ impl Host for Script {
     fn delay(&self, _: u64) -> Self::Delay {
         futures::future::ready(())
     }
-    fn perform(&self, effect: Effect, cp: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, cp: Arc<Checkpoint>) -> Self::Operation {
         match effect {
             Effect::Model {
                 operation, round, ..
@@ -831,7 +831,7 @@ impl Host for SpecialHost {
     fn delay(&self, n: u64) -> Self::Delay {
         self.inner.delay(n)
     }
-    fn perform(&self, effect: Effect, cp: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, cp: Arc<Checkpoint>) -> Self::Operation {
         match effect {
             Effect::Authorize { ref call, .. } if self.wait_second && call.id.0 == "call:1" => {
                 stream::iter([Frame::complete(Completion::Authorization(

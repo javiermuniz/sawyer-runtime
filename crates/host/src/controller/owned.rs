@@ -18,6 +18,7 @@ type Inner = Pin<Box<dyn Stream<Item = Output<HostFrame>> + Send>>;
 
 pub(crate) struct OwnedRunner {
     inner: Option<Inner>,
+    terminal: Option<Output<HostFrame>>,
     runtime: Runtime,
     last: Option<Arc<Checkpoint>>,
     snapshot_reads: usize,
@@ -35,6 +36,7 @@ impl OwnedRunner {
             // Construct before returning: even an unpolled wrapper owns the
             // claimed lane, and dropping it drops this captured Owner.
             inner: Some(Box::pin(runner::run_owned(owner, host))),
+            terminal: None,
             runtime,
             last: None,
             snapshot_reads: 0,
@@ -53,6 +55,7 @@ impl OwnedRunner {
         // Release effects and ownership before the caller can render RunError.
         // The saved Arc survives; do not ask a possibly fenced store to read.
         self.inner = None;
+        self.terminal = None;
         Poll::Ready(Some(Output::Error(error)))
     }
 }
@@ -64,33 +67,34 @@ impl Stream for OwnedRunner {
         let Some(inner) = &mut this.inner else {
             return Poll::Ready(None);
         };
-        let output = match inner.as_mut().poll_next(cx) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Some(output)) => output,
-            Poll::Ready(None) => {
-                return this.failure(Error::Operation(
-                    "execution stream ended without a terminal result".into(),
-                ));
+        loop {
+            let Some(output) = futures::ready!(inner.as_mut().poll_next(cx)) else {
+                this.inner = None;
+                return match this.terminal.take() {
+                    Some(output) => Poll::Ready(Some(output)),
+                    None => this.failure(Error::Operation(
+                        "execution stream ended without a terminal result".into(),
+                    )),
+                };
+            };
+            if let Output::Error(error) = output {
+                return this.failure(error);
             }
-        };
-        match output {
-            Output::Error(error) => this.failure(error),
-            output @ (Output::Started { .. } | Output::Runtime(_) | Output::Finished(_)) => {
+            if matches!(
+                output,
+                Output::Started { .. } | Output::Runtime(_) | Output::Finished(_)
+            ) {
                 this.snapshot_reads += 1;
                 match this.runtime.snapshot_shared() {
                     Ok(snapshot) => this.last = Some(snapshot),
                     Err(error) => return this.failure(error),
                 }
-                if matches!(output, Output::Finished(_)) {
-                    this.inner = None;
-                }
-                Poll::Ready(Some(output))
             }
-            output @ Output::NoWork(_) => {
-                this.inner = None;
-                Poll::Ready(Some(output))
+            if !matches!(output, Output::Finished(_) | Output::NoWork(_)) {
+                return Poll::Ready(Some(output));
             }
-            output @ Output::Host(_) => Poll::Ready(Some(output)),
+            // Save the observation before release prunes tools. Report success only after release.
+            this.terminal = Some(output);
         }
     }
 }

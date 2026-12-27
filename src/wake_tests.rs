@@ -10,6 +10,56 @@ impl ArcWake for Count {
         this.0.fetch_add(1, Ordering::SeqCst);
     }
 }
+#[test]
+fn access_failure_notifies_once_without_the_lane_lock() {
+    struct Revocable(Arc<AtomicBool>);
+    impl Store for Revocable {
+        fn durability(&self) -> Durability {
+            Durability::Volatile
+        }
+        fn validate_access(&self) -> Result<(), Error> {
+            if self.0.load(Ordering::SeqCst) {
+                return Err(Error::Storage("revoked".into()));
+            }
+            Ok(())
+        }
+        fn commit(&mut self, _: &Checkpoint) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+    struct CheckLock {
+        shared: Arc<Shared>,
+        wakes: AtomicUsize,
+    }
+    impl ArcWake for CheckLock {
+        fn wake_by_ref(this: &Arc<Self>) {
+            assert!(this.shared.inner.try_lock().unwrap().fenced);
+            this.wakes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let revoked = Arc::new(AtomicBool::new(false));
+    let runtime = Runtime::open(
+        Checkpoint::new(Id("wake".into()), "scope".into(), vec![], Limits::default()),
+        Box::new(Revocable(revoked.clone())),
+    )
+    .unwrap();
+    let revision = runtime.revision();
+    let mut changed = Box::pin(runtime.changed(revision));
+    let listener = Arc::new(CheckLock {
+        shared: runtime.0.clone(),
+        wakes: AtomicUsize::new(0),
+    });
+    let waker = waker(listener.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(changed.as_mut().poll(&mut cx).is_pending());
+    revoked.store(true, Ordering::SeqCst);
+    assert!(runtime.snapshot_shared().is_err());
+    assert!(changed.as_mut().poll(&mut cx).is_ready());
+    assert!(runtime.durability().is_err());
+    assert_eq!(runtime.revision(), revision + 1);
+    assert_eq!(listener.wakes.load(Ordering::SeqCst), 1);
+}
+
 struct Waiting {
     future: Pin<Box<dyn Future<Output = ()>>>,
     count: Arc<Count>,

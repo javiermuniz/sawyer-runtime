@@ -185,7 +185,7 @@ fn request_and_terminal_preserve_selected_context_options_and_full_message() {
             options,
         );
         let catalog = Arc::new(ToolCatalog::new([]).unwrap());
-        let frames = perform(inputs, catalog, operation(), 1, snapshot())
+        let frames = perform(inputs, catalog, operation(), 1, Arc::new(snapshot()))
             .collect::<Vec<_>>()
             .await;
         assert_eq!(frames.len(), 2);
@@ -276,7 +276,7 @@ impl Host for ModelHost {
     fn delay(&self, _: u64) -> Self::Delay {
         futures::future::ready(())
     }
-    fn perform(&self, effect: Effect, snapshot: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, snapshot: Arc<Checkpoint>) -> Self::Operation {
         match effect {
             Effect::Model {
                 operation, round, ..
@@ -567,7 +567,7 @@ fn assert_length_call_policy(policy: TruncatedCalls) -> serde_json::Value {
             Arc::new(ToolCatalog::new([]).unwrap()),
             operation.clone(),
             round,
-            cp.clone(),
+            Arc::new(cp.clone()),
         )
         .collect::<Vec<_>>(),
     );
