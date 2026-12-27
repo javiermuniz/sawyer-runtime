@@ -6,7 +6,6 @@ use super::footer;
 use super::profile::{Format, Profile};
 use crate::delta::CheckpointDelta;
 use sha2::{Digest, Sha256};
-use std::borrow::Cow;
 use std::io::{self, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 
 const MAGIC: &[u8; 8] = b"LATCH011";
@@ -210,6 +209,57 @@ pub fn project<P: Projection>(
     project_stream(reader, format, projection, None)
 }
 
+/// Replay a prefix that [`project`] already authenticated on the same file.
+/// The visitor borrows the caller's state for one record at a time. Unlike
+/// a staged projection, callbacks run before the repeated checksum check.
+/// Discard their results on error. The accepted prefix must be immutable.
+pub fn replay<V>(
+    reader: impl Read,
+    format: &Format,
+    position: Position,
+    visitor: &mut V,
+    mut begin: impl FnMut(&mut V, u64),
+) -> Result<(), CodecError>
+where
+    for<'a> &'a mut V: RecordVisitor,
+{
+    let mut tools = Some(Default::default());
+    let reader = reader.take(position.valid_bytes as u64);
+    let (mut stream, (version, _)) = Stream::open_payload(reader, format, |header, _, input| {
+        wire::project_snapshot(
+            header,
+            &mut PayloadLines::new(input, 0),
+            |meta| {
+                begin(visitor, meta.revision);
+                Ok(&mut *visitor)
+            },
+            &mut tools,
+            None,
+        )
+    })?;
+    loop {
+        let revision = stream.position().revision;
+        match stream.next_payload(|_, input| {
+            wire::project_delta(
+                version,
+                &mut PayloadLines::new(input, 0),
+                |_| {
+                    begin(visitor, revision.checked_add(1).ok_or("revision overflow")?);
+                    Ok(&mut *visitor)
+                },
+                &mut tools,
+                None,
+            )
+        })? {
+            StreamRecord::Record { .. } => (),
+            StreamRecord::End { torn: false } if stream.position() == position => return Ok(()),
+            StreamRecord::End { .. } => {
+                return Err(CodecError::format("session prefix changed during replay"))
+            }
+        }
+    }
+}
+
 /// Like [`project`], starting at byte zero, with selected text namespaces
 /// delivered to [`RecordVisitor::on_pinned_text`] on the same open file.
 /// Selection takes precedence over the visitor's namespace action.
@@ -249,14 +299,26 @@ fn project_stream<P: Projection>(
     let (mut stream, (version, snapshot)) =
         Stream::open_payload(reader, format, |header, start, input| {
             let mut lines = PayloadLines::new(input, 0);
-            wire::project_snapshot(header, &mut lines, &mut projection, &mut tools, at(start))
+            wire::project_snapshot(
+                header,
+                &mut lines,
+                |meta| projection.begin_snapshot(meta),
+                &mut tools,
+                at(start),
+            )
         })?;
     projection.apply_snapshot(snapshot)?;
     projection.on_position(stream.position());
     loop {
         match stream.next_payload(|start, input| {
             let mut lines = PayloadLines::new(input, 0);
-            wire::project_delta(version, &mut lines, &mut projection, &mut tools, at(start))
+            wire::project_delta(
+                version,
+                &mut lines,
+                |meta| projection.begin_delta(meta),
+                &mut tools,
+                at(start),
+            )
         })? {
             StreamRecord::Record { value, revision } => {
                 projection.apply_delta(value, revision)?;
@@ -304,16 +366,6 @@ fn normalize_snapshot(image: &mut Envelope) -> Option<u32> {
         )),
         Body::Deleted(_) => None,
     }
-}
-
-fn stored_image(image: &Envelope, profile: &dyn Profile) -> Envelope {
-    let mut image = image.clone();
-    if let Body::Live(live) = &mut image.body {
-        if let Cow::Owned(stored) = profile.stored_checkpoint(&live.checkpoint) {
-            live.checkpoint = stored.into();
-        }
-    }
-    image
 }
 
 pub fn snapshot(image: &Envelope, profile: &dyn Profile) -> Result<Vec<u8>, CodecError> {
@@ -385,10 +437,7 @@ pub(crate) fn snapshot_with_count(
     let length_offset = bytes.len();
     let payload_offset = length_offset + 8 + 32;
     bytes.resize(payload_offset, 0);
-    wire::write_snapshot(
-        &mut SnapshotWriter(&mut bytes),
-        stored_image(image, profile),
-    )?;
+    wire::write_snapshot(&mut SnapshotWriter(&mut bytes), image, profile)?;
     let (prefix, payload) = bytes.split_at_mut(payload_offset);
     let length = u64::try_from(payload.len())
         .map_err(|_| CodecError::Overflow("snapshot length overflow"))?;
@@ -455,7 +504,7 @@ pub(super) fn stream_snapshot(
         failed: false,
     };
     let mut buffer = BufWriter::new(&mut sink);
-    let encoded = wire::write_snapshot(&mut buffer, stored_image(image, profile));
+    let encoded = wire::write_snapshot(&mut buffer, image, profile);
     // Do not retry buffered writes on drop after an error.
     let flushed = encoded.and_then(|()| buffer.flush().map_err(CodecError::Io));
     let _ = buffer.into_parts();
@@ -579,7 +628,7 @@ pub(crate) fn append_with_count(
         "every appended transition must reconstruct its complete checkpoint"
     );
     let mut bytes = vec![0; PREFIX];
-    wire::write_transaction(&mut bytes, after.changed_secs, checkpoint, &stored_before)?;
+    wire::write_transaction(&mut bytes, after.changed_secs, &checkpoint, &stored_before)?;
     let end = position
         .valid_bytes
         .checked_add(bytes.len())
