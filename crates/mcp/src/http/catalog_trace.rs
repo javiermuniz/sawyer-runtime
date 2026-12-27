@@ -1,7 +1,7 @@
 use super::trace_corpus::{self as corpus, Corpus, Counts};
 use crate::http::{
     catalog::Candidate,
-    state::{Connection, Phase},
+    state::{Connection, Control, Phase},
 };
 use quint_connect::{switch, Driver, Result, State, Step};
 use serde::Deserialize;
@@ -203,7 +203,7 @@ impl Driver for CatalogDriver {
                 self.calls.insert(handle as u64);
             },
             Close => {
-                self.owner.drop_owner(tokio::time::Instant::now(), &mut []);
+                self.owner.drop_owner(tokio::time::Instant::now(), &mut [] as &mut [&mut dyn Control]);
                 for job in &mut self.jobs { if let Some(candidate) = &mut job.candidate { candidate.refuse(); } }
             },
         })

@@ -8,7 +8,7 @@ use std::{
     pin::Pin,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, Weak,
     },
     task::{Context, Poll},
     time::Duration,
@@ -184,6 +184,71 @@ async fn permission_races_group_close_and_no_request_or_new_owner_survives() {
             .iter()
             .flat_map(|(_, sends)| sends)
             .all(|(_, slot)| !slot.active()));
+    }
+}
+
+#[test]
+fn last_request_drops_after_both_shutdown_locks_are_released() {
+    struct Probe {
+        key: Key,
+        group: Arc<Group>,
+        owner: Arc<Owner>,
+        external: Weak<Mutex<Option<Arc<Probe>>>>,
+    }
+    impl Managed for Probe {
+        fn key(&self) -> Key {
+            self.key
+        }
+        fn permit(&self, _: &Connection) -> bool {
+            unreachable!("this request never starts")
+        }
+        fn close(&self, _: bool, _: Instant) -> Option<SendSlot> {
+            self.clear_sends();
+            None
+        }
+        fn clear_sends(&self) {
+            // Only the shutdown code holds a strong reference after this point.
+            test_lock(&self.external.upgrade().expect("external slot")).take();
+        }
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            assert!(self.group.0.try_lock().is_ok());
+            assert!(self.owner.state.try_lock().is_ok());
+        }
+    }
+
+    #[derive(Debug)]
+    enum Action {
+        Begin,
+        Expire,
+        Stop,
+    }
+    for action in [Action::Begin, Action::Expire, Action::Stop] {
+        let group = Arc::new(Group::default());
+        let owner = group.connect().expect("owner");
+        let external = Arc::new(Mutex::new(None));
+        let probe = owner
+            .register::<(), (), (), _>(true, |request| {
+                Arc::new(Probe {
+                    key: request.key(),
+                    group: group.clone(),
+                    owner: owner.clone(),
+                    external: Arc::downgrade(&external),
+                })
+            })
+            .expect("registered");
+        let weak = Arc::downgrade(&probe);
+        if matches!(action, Action::Expire) {
+            group.begin_close(Instant::now());
+        }
+        *test_lock(&external) = Some(probe);
+        match action {
+            Action::Begin => drop(group.begin_close(Instant::now())),
+            Action::Expire => group.expire_close(),
+            Action::Stop => owner.stop(),
+        }
+        assert!(weak.upgrade().is_none(), "{action:?} retained the request");
     }
 }
 

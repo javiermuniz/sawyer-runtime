@@ -32,16 +32,16 @@ pub(crate) trait Managed: Send + Sync {
     fn close(&self, allow_cancel: bool, deadline: Instant) -> Option<SendSlot>;
     fn clear_sends(&self);
 }
-struct Handle(Arc<dyn Managed>);
-impl Control for Handle {
+
+impl Control for Arc<dyn Managed> {
     fn key(&self) -> crate::http::state::Key {
-        self.0.key()
+        self.as_ref().key()
     }
     fn close(&mut self, allow_cancel: bool, deadline: Instant) -> Option<SendSlot> {
-        self.0.close(allow_cancel, deadline)
+        self.as_ref().close(allow_cancel, deadline)
     }
     fn clear_sends(&mut self) {
-        self.0.clear_sends();
+        self.as_ref().clear_sends();
     }
 }
 
@@ -97,43 +97,43 @@ impl Group {
         Ok(owner)
     }
     pub(crate) fn begin_close(&self, deadline: Instant) -> Vec<(Arc<Owner>, Sends)> {
-        // Keep upgraded owners alive until after releasing the group lock.
-        // An owner Drop takes its own lock and must not run under the group lock.
+        // Declare both collections before the lock so that even unwinding releases it first.
+        let mut owners = Vec::new();
+        let mut requests = Vec::new();
         let Ok(mut group) = try_lock(&self.0) else {
-            return Vec::new();
+            return owners;
         };
-        let first = group.shutdown.begin(deadline, &mut [], &mut [], |_, _| {});
-        let owners: Vec<_> = group.owners.values().filter_map(Weak::upgrade).collect();
-        let sends = owners
-            .into_iter()
-            .map(|owner| {
-                let sends = if first {
-                    owner.begin_close(deadline)
-                } else {
-                    Vec::new()
-                };
-                (owner, sends)
-            })
-            .collect();
+        let first = group
+            .shutdown
+            .begin(deadline, &mut [], &mut requests, |_, _| {});
+        for owner in group.owners.values().filter_map(Weak::upgrade) {
+            owners.push((owner, Vec::new()));
+        }
+        if first {
+            for (owner, sends) in &mut owners {
+                *sends = owner.begin_close_with(deadline, &mut requests);
+            }
+        }
         drop(group);
-        sends
+        owners
     }
     pub(crate) fn close_deadline(&self) -> Option<Instant> {
         try_lock(&self.0).ok()?.shutdown.deadline()
     }
     pub(crate) fn expire_close(&self) {
+        let mut owners = Vec::new();
+        let mut requests = Vec::new();
         let Ok(mut group) = try_lock(&self.0) else {
             return;
         };
-        if !group.shutdown.expire(&mut [], &mut []) {
+        if !group.shutdown.expire(&mut [], &mut requests) {
             return;
         }
-        let owners: Vec<_> = group.owners.values().filter_map(Weak::upgrade).collect();
+        owners.extend(group.owners.values().filter_map(Weak::upgrade));
         for owner in &owners {
-            owner.expire_close();
+            owner.expire_close_with(&mut requests);
         }
         drop(group);
-        drop(owners);
     }
 }
 impl Drop for Group {
@@ -148,16 +148,26 @@ impl Drop for Group {
 }
 
 impl OwnerState {
-    fn handles(&mut self) -> Vec<Handle> {
-        self.requests
-            .retain(|_, request| request.strong_count() != 0);
-        self.requests
-            .values()
-            .filter_map(Weak::upgrade)
-            .map(Handle)
-            .collect()
+    // The caller keeps all upgrades until it releases the outermost lock.
+    // Each connection sees only its own part of the shared collection.
+    fn live_requests<'a>(
+        &mut self,
+        requests: &'a mut Vec<Arc<dyn Managed>>,
+    ) -> &'a mut [Arc<dyn Managed>] {
+        let start = requests.len();
+        self.requests.retain(|_, weak| {
+            let Some(request) = weak.upgrade() else {
+                return false;
+            };
+            requests.push(request);
+            true
+        });
+        &mut requests[start..]
     }
     fn clear_sends(&mut self) {
+        for slot in self.pending_close.drain(..) {
+            slot.finish();
+        }
         self.send_tx = None;
         self.active_sends = 0;
         self.send_generation = self.send_generation.wrapping_add(1);
@@ -349,11 +359,11 @@ impl Owner {
             .ok_or(Failure::NotSubmitted)?;
         let key = request.key();
         let handle = build(request);
-        let erased: Arc<dyn Managed> = handle.clone();
+        let weak = Arc::downgrade(&handle);
         owner
             .requests
             .retain(|_, request| request.strong_count() != 0);
-        owner.requests.insert(key.id, Arc::downgrade(&erased));
+        owner.requests.insert(key.id, weak);
         Ok(handle)
     }
     pub(crate) fn permit(&self, request: &dyn Managed) -> bool {
@@ -377,18 +387,17 @@ impl Owner {
         }
     }
     pub(crate) fn begin_close(&self, deadline: Instant) -> Sends {
+        self.begin_close_with(deadline, &mut Vec::new())
+    }
+    fn begin_close_with(&self, deadline: Instant, requests: &mut Vec<Arc<dyn Managed>>) -> Sends {
         let Ok(mut owner) = try_lock(&self.state) else {
             return Vec::new();
         };
-        let mut handles = owner.handles();
-        let mut controls: Vec<&mut dyn Control> =
-            handles.iter_mut().map(|h| h as &mut dyn Control).collect();
+        let calls = owner.live_requests(requests);
         let mut sends = Vec::new();
         owner
             .connection
-            .begin_close(deadline, &mut controls, |target, slot| {
-                sends.push((target, slot))
-            });
+            .begin_close(deadline, calls, |target, slot| sends.push((target, slot)));
         owner.pending_close.retain(SendSlot::active);
         owner
             .pending_close
@@ -396,27 +405,21 @@ impl Owner {
         sends
     }
     pub(crate) fn expire_close(&self) {
+        self.expire_close_with(&mut Vec::new());
+    }
+    fn expire_close_with(&self, requests: &mut Vec<Arc<dyn Managed>>) {
         if let Ok(mut owner) = try_lock(&self.state) {
-            let mut handles = owner.handles();
-            let mut controls: Vec<&mut dyn Control> =
-                handles.iter_mut().map(|h| h as &mut dyn Control).collect();
-            owner.connection.expire_close(&mut controls);
-            for slot in owner.pending_close.drain(..) {
-                slot.finish();
-            }
+            let calls = owner.live_requests(requests);
+            owner.connection.expire_close(calls);
             owner.clear_sends();
         }
         self.sends_changed.notify_waiters();
     }
     fn stop(&self) {
+        let mut requests = Vec::new();
         if let Ok(mut owner) = try_lock(&self.state) {
-            let mut handles = owner.handles();
-            let mut controls: Vec<&mut dyn Control> =
-                handles.iter_mut().map(|h| h as &mut dyn Control).collect();
-            owner.connection.drop_owner(Instant::now(), &mut controls);
-            for slot in owner.pending_close.drain(..) {
-                slot.finish();
-            }
+            let calls = owner.live_requests(&mut requests);
+            owner.connection.drop_owner(Instant::now(), calls);
             owner.clear_sends();
         }
         self.sends_changed.notify_waiters();

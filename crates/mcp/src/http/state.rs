@@ -335,6 +335,20 @@ pub(crate) trait Control {
     fn clear_sends(&mut self);
 }
 
+// Replays borrow requests from their slots instead of moving them into the owner.
+#[cfg(test)]
+impl<C: Control + ?Sized> Control for &mut C {
+    fn key(&self) -> Key {
+        (**self).key()
+    }
+    fn close(&mut self, allow_cancel: bool, deadline: Instant) -> Option<SendSlot> {
+        (**self).close(allow_cancel, deadline)
+    }
+    fn clear_sends(&mut self) {
+        (**self).clear_sends();
+    }
+}
+
 impl<T, P, N> Control for Request<T, P, N> {
     fn key(&self) -> Key {
         self.key
@@ -413,7 +427,7 @@ impl Connection {
     pub(crate) fn begin_close(
         &mut self,
         deadline: Instant,
-        calls: &mut [&mut dyn Control],
+        calls: &mut [impl Control],
         mut register: impl FnMut(SendTarget, SendSlot),
     ) {
         let first = matches!(self.phase, Phase::Open | Phase::Retired);
@@ -430,7 +444,7 @@ impl Connection {
             }
         }
     }
-    pub(crate) fn expire_close(&mut self, calls: &mut [&mut dyn Control]) {
+    pub(crate) fn expire_close(&mut self, calls: &mut [impl Control]) {
         if self.phase != Phase::Closing {
             return;
         }
@@ -440,7 +454,7 @@ impl Connection {
             call.clear_sends();
         }
     }
-    pub(crate) fn drop_owner(&mut self, now: Instant, calls: &mut [&mut dyn Control]) {
+    pub(crate) fn drop_owner(&mut self, now: Instant, calls: &mut [impl Control]) {
         self.phase = Phase::Closed;
         self.delete.finish();
         for call in calls.iter_mut().filter(|call| call.key().owner == self.id) {
@@ -471,7 +485,7 @@ impl Shutdown {
         &mut self,
         deadline: Instant,
         owners: &mut [Connection],
-        calls: &mut [&mut dyn Control],
+        calls: &mut [impl Control],
         mut register: impl FnMut(SendTarget, SendSlot),
     ) -> bool {
         if self.closing() {
@@ -483,11 +497,7 @@ impl Shutdown {
         }
         true
     }
-    pub(crate) fn expire(
-        &mut self,
-        owners: &mut [Connection],
-        calls: &mut [&mut dyn Control],
-    ) -> bool {
+    pub(crate) fn expire(&mut self, owners: &mut [Connection], calls: &mut [impl Control]) -> bool {
         if !self.closing() || self.expired {
             return false;
         }
