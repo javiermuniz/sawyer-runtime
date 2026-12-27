@@ -323,8 +323,8 @@ fn cancelled_partial_batch_reports_uncertain_done_and_skip_once() {
     for i in [1, 2] {
         let at = observer.next_final(&f.cp, mode).unwrap().unwrap();
         assert_eq!(at.index, i);
-        let mut final_event = ToolFinal::new(&f.cp, at).unwrap();
-        let e = final_event.next().unwrap().unwrap();
+        let mut final_event = ToolFinal::new(&f.cp, at).unwrap().events();
+        let e = final_event.next().unwrap();
         if i == 1 {
             assert!(matches!(e, AgentEvent::ToolExecutionEnd { .. }));
         } else {
@@ -338,14 +338,14 @@ fn cancelled_partial_batch_reports_uncertain_done_and_skip_once() {
             ));
         }
         assert!(matches!(
-            final_event.next().unwrap(),
+            final_event.next(),
             Some(AgentEvent::MessageStart { .. })
         ));
         assert!(matches!(
-            final_event.next().unwrap(),
+            final_event.next(),
             Some(AgentEvent::MessageEnd { .. })
         ));
-        assert!(final_event.next().unwrap().is_none());
+        assert!(final_event.next().is_none());
     }
     assert!(observer.next_final(&f.cp, mode).unwrap().is_none());
     assert!(observer.next_recovery(&f.cp).unwrap().is_none());

@@ -1,7 +1,17 @@
 //! Typed wire projection; provider replay fields remain opaque to the kernel.
+use crate::codec::result_fields;
 use sawyer_runtime::protocol as rt;
-use sawyer_runtime_messages::{AssistantContent, InputContent, Message, UserContent};
+use sawyer_runtime_messages::{
+    AssistantContent, InputContent, Message, ToolResultMessage, UserContent,
+};
+use serde::Deserialize;
 use serde_json::Value;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ASSISTANT_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static TOOL_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 pub fn encode(id: rt::Id, message: &Message) -> Result<rt::Message, serde_json::Error> {
     crate::codec::encode(id, message)
@@ -16,6 +26,10 @@ fn has_invalid_calls(message: &rt::Message) -> bool {
 
 /// Render malformed arguments as received. This view is not a replay receipt.
 pub(crate) fn display(message: &rt::Message) -> Result<Message, String> {
+    #[cfg(test)]
+    if message.role == rt::Role::Assistant {
+        ASSISTANT_DECODES.set(ASSISTANT_DECODES.get() + 1);
+    }
     if has_invalid_calls(message) {
         return crate::codec::invalid_view(message, |call| match &call.arguments {
             rt::Arguments::Invalid { raw, .. } => Ok(Value::String(raw.clone())),
@@ -31,8 +45,8 @@ pub fn decode(message: &rt::Message) -> Result<Message, String> {
 }
 
 fn decode_replay(message: &rt::Message) -> Result<Message, String> {
-    crate::codec::validate_replay(message)?;
     if sawyer_runtime::interrupted::is_interrupted(message) {
+        crate::codec::validate_replay(message)?;
         let mut dropped_images = 0usize;
         let content = sawyer_runtime::interrupted::visible_content(message)
             .filter_map(|c| match c {
@@ -124,14 +138,18 @@ pub(crate) fn decode_tool_result(
     value: &Value,
     error: bool,
     tool_name: &str,
-) -> Result<sawyer_runtime_messages::ToolResultMessage, String> {
-    if value.get("toolCallId").is_some() {
-        let mut result: sawyer_runtime_messages::ToolResultMessage =
-            serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+) -> Result<ToolResultMessage, String> {
+    #[cfg(test)]
+    TOOL_DECODES.set(TOOL_DECODES.get() + 1);
+    if value.get(result_fields::CALL_ID).is_some() {
+        let mut result = ToolResultMessage::deserialize(value).map_err(|e| e.to_string())?;
         // Option<Value> maps explicit JSON null to None on deserialize.
         // Presence is part of the typed wire: match the generated-result
         // branch below without changing the message type or stored form.
-        if value.get("details").is_some_and(Value::is_null) {
+        if value
+            .get(result_fields::DETAILS)
+            .is_some_and(Value::is_null)
+        {
             result.details = Some(Value::Null);
         }
         if result.tool_call_id != call.0 || result.is_error != error {
@@ -139,8 +157,8 @@ pub(crate) fn decode_tool_result(
         }
         return Ok(result);
     }
-    let content = if let Some(blocks) = value.get("content") {
-        serde_json::from_value(blocks.clone()).map_err(|e| e.to_string())?
+    let content = if let Some(blocks) = value.get(result_fields::CONTENT) {
+        Vec::<InputContent>::deserialize(blocks).map_err(|e| e.to_string())?
     } else {
         vec![InputContent::Text(sawyer_runtime_messages::TextContent {
             text: value
@@ -150,11 +168,11 @@ pub(crate) fn decode_tool_result(
             text_signature: None,
         })]
     };
-    Ok(sawyer_runtime_messages::ToolResultMessage {
+    Ok(ToolResultMessage {
         tool_call_id: call.0.clone(),
         tool_name: tool_name.into(),
         content,
-        details: value.get("details").cloned(),
+        details: value.get(result_fields::DETAILS).cloned(),
         is_error: error,
         timestamp: 0,
     })
@@ -289,6 +307,33 @@ mod tests {
             ..Default::default()
         }
     }
+    #[test]
+    fn result_projection_allocates_only_the_typed_fields() {
+        use crate::test_allocations::count;
+        let call = rt::Id("call".into());
+        let blocks = serde_json::json!([
+            {"type": "text", "text": "x".repeat(256 * 1024), "textSignature": "signature"},
+            {"type": "image", "data": "data", "mimeType": "image/png"}
+        ]);
+        let typed = serde_json::json!({
+            "toolCallId": "call", "toolName": "fixture", "isError": false, "timestamp": 123,
+            "content": blocks, "details": {"nested": [1, null, "detail"]}
+        });
+        let (expected, direct) = count(|| ToolResultMessage::deserialize(&typed).unwrap());
+        let (actual, projected) =
+            count(|| decode_tool_result(&call, &typed, false, "fixture").unwrap());
+        assert_eq!(actual, expected);
+        assert_eq!(projected, direct);
+
+        let generated = serde_json::json!({"content": blocks});
+        let (expected, direct) = count(|| Vec::<InputContent>::deserialize(&blocks).unwrap());
+        let (actual, projected) =
+            count(|| decode_tool_result(&call, &generated, false, "fixture").unwrap());
+        assert_eq!(actual.content, expected);
+        // Generated messages also own the call ID and name.
+        assert_eq!(projected, direct + 2);
+    }
+
     #[test]
     fn unsupported_interrupted_image_cannot_poison_future_requests() {
         let partial = rt::Message {

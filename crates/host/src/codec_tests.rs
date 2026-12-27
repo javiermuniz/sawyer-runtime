@@ -805,6 +805,114 @@ fn user_text_observation_is_not_message_validation() {
 }
 
 #[test]
+fn assistant_encoder_owns_only_one_copy_of_the_provider_payload() {
+    const BYTES: usize = 512 * 1024;
+    let source = Message::Assistant(AssistantMessage {
+        api: "api".into(),
+        provider: "provider".into(),
+        model: "model".into(),
+        response_model: Some("actual".into()),
+        response_id: Some("id".into()),
+        responses_replay: Some(Box::new(ResponsesReplay {
+            version: 1,
+            endpoint: "responses".into(),
+            items: vec![json!({"opaque": "x".repeat(BYTES)})],
+        })),
+        diagnostics: Some(vec![AssistantMessageDiagnostic {
+            kind: "test".into(),
+            timestamp: 123,
+            error: None,
+            details: Some(json!({"key": "value"})),
+        }]),
+        error_message: Some("failure".into()),
+        failure: Some(Box::new(ProviderFailure {
+            class: FailureClass::Transport,
+            status: None,
+            retry_after_ms: None,
+        })),
+        stop_reason: StopReason::Error,
+        ..Default::default()
+    });
+    let (encoded, memory) =
+        crate::test_allocations::memory(|| encode(rt::Id("assistant".into()), &source).unwrap());
+    assert!(memory.peak <= BYTES as i64 + 32 * 1024, "{memory:?}");
+    let wire = &encoded.metadata[REPLAY];
+    let owned = Residual::deserialize(wire).unwrap();
+    assert_eq!(serde_json::to_value(owned).unwrap(), *wire);
+    assert_eq!(replay(&encoded).unwrap(), source);
+}
+
+#[test]
+fn result_validation_agrees_with_the_wire_decoder_for_every_field() {
+    let typed = ToolResultMessage {
+        tool_call_id: "id".into(),
+        tool_name: "tool".into(),
+        content: vec![
+            InputContent::Text(TextContent {
+                text: "body".into(),
+                text_signature: Some("signature".into()),
+            }),
+            InputContent::Image(ImageContent {
+                data: "bytes".into(),
+                mime_type: "image/png".into(),
+            }),
+        ],
+        details: Some(json!({"opaque": true})),
+        is_error: false,
+        timestamp: 7,
+    };
+    let wire = serde_json::to_value(&typed).unwrap();
+    assert_eq!(wire[result_fields::CALL_ID], typed.tool_call_id);
+    assert_eq!(wire[result_fields::CONTENT], json!(typed.content));
+    assert_eq!(wire.get(result_fields::DETAILS), typed.details.as_ref());
+    let mut masked = typed;
+    masked.details = None;
+    for block in &mut masked.content {
+        match block {
+            InputContent::Text(text) => {
+                text.text.clear();
+                text.text_signature = Some(String::new());
+            }
+            InputContent::Image(image) => image.data.clear(),
+        }
+    }
+    assert_eq!(validate_result(&wire).unwrap(), masked);
+    for path in ["", "/content/0", "/content/1"] {
+        for key in wire.pointer(path).unwrap().as_object().unwrap().keys() {
+            for replacement in [
+                None,
+                Some(Value::Null),
+                Some(json!(false)),
+                Some(json!(42)),
+                Some(json!("x")),
+                Some(json!([])),
+                Some(json!({})),
+            ] {
+                let mut candidate = wire.clone();
+                let fields = candidate
+                    .pointer_mut(path)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap();
+                match replacement {
+                    Some(value) => {
+                        fields.insert(key.clone(), value);
+                    }
+                    None => {
+                        fields.remove(key);
+                    }
+                }
+                assert_eq!(
+                    validate_result(&candidate).is_ok(),
+                    ToolResultMessage::deserialize(&candidate).is_ok(),
+                    "{path}/{key}: {candidate}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn validate_large_result_preserves_typed_checks() {
     let mut value = json!({
         "toolCallId": "call", "toolName": "lookup", "timestamp": 1, "isError": false,
@@ -815,7 +923,8 @@ fn validate_large_result_preserves_typed_checks() {
         ],
         "details": {"nested": [true, null]}
     });
-    let result = validate_result(&value).unwrap();
+    let (result, memory) = crate::test_allocations::memory(|| validate_result(&value).unwrap());
+    assert!(memory.peak < 16 * 1024, "{memory:?}");
     assert_eq!(result.tool_call_id, "call");
     assert!(matches!(&result.content[..],
         [InputContent::Text(a), InputContent::Image(image), InputContent::Text(b)]

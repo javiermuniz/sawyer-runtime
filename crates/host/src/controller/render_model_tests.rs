@@ -244,8 +244,8 @@ async fn span(
                     _ => None,
                 };
                 if let Some((op, source)) = receipt {
-                    let mut cursor = surface.committed(cp, op, source, None).unwrap();
-                    while let Some(event) = cursor.next().unwrap() {
+                    let receipt = surface.committed(cp, op, source, None).unwrap();
+                    for event in receipt.events() {
                         events.push(serde_json::to_value(event).unwrap());
                     }
                 }
@@ -424,7 +424,7 @@ fn committed_length_final_closes_before_truncation_and_rejects_wrong_receipt() {
                 Some(7)
             )
             .is_err());
-        let mut cursor = surface
+        let receipt = surface
             .committed(
                 &cp,
                 &operation,
@@ -432,20 +432,18 @@ fn committed_length_final_closes_before_truncation_and_rejects_wrong_receipt() {
                 Some(7),
             )
             .unwrap();
-        assert!(matches!(
-            cursor.next().unwrap(),
-            Some(AgentEvent::MessageEnd { .. })
-        ));
+        let mut cursor = receipt.events();
+        assert!(matches!(cursor.next(), Some(AgentEvent::MessageEnd { .. })));
         let Some(AgentEvent::Truncated {
             max_tokens,
             has_text,
-        }) = cursor.next().unwrap()
+        }) = cursor.next()
         else {
             panic!("truncated")
         };
         assert_eq!(max_tokens, Some(7));
         assert_eq!(has_text, !text.trim().is_empty());
-        assert!(cursor.next().unwrap().is_none());
+        assert!(cursor.next().is_none());
         assert_eq!(surface.rejected_frames(), 0);
     }
 }

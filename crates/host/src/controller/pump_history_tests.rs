@@ -88,6 +88,44 @@ fn consume(mut stream: AgentEventStream, rounds: usize) {
     });
 }
 #[test]
+fn presentation_decodes_each_delivered_final_once() {
+    use crate::projection::{ASSISTANT_DECODES, TOOL_DECODES};
+
+    // A second provider request would decode the paired results for its own context.
+    for parallel in [true, false] {
+        let cp = Checkpoint::new(
+            Id("decode-count".into()),
+            "scope".into(),
+            vec![],
+            Limits {
+                rounds: 1,
+                parallel: 2,
+                ..Default::default()
+            },
+        );
+        let runtime = Runtime::open(cp, Box::new(MemoryStore)).unwrap();
+        let (mut stream, _) = start(&runtime, vec![answer(true, StopReason::ToolUse)], parallel);
+        ASSISTANT_DECODES.set(0);
+        TOOL_DECODES.set(0);
+        let mut events = Vec::new();
+        while let (Some(event), calls) = crate::test_allocations::count(|| block_on(stream.next()))
+        {
+            if matches!(event, AgentEvent::AgentEnd { .. }) {
+                // No user input in this run. Only the output vector needs storage.
+                assert_eq!(calls, 1, "AgentEnd copied a delivered payload");
+            }
+            events.push(event);
+        }
+        verify_end(&events);
+        assert!(events.iter().any(|event| matches!(event,
+            AgentEvent::TurnEnd { tool_results, .. } if tool_results.len() == 2
+        )));
+        assert_eq!(ASSISTANT_DECODES.get(), 1);
+        assert_eq!(TOOL_DECODES.get(), 2);
+    }
+}
+
+#[test]
 fn one_round_allocation_count_does_not_grow_with_unselected_history() {
     let mut counts = vec![];
     for history in [32, 4096] {

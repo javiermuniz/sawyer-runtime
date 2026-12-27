@@ -1,7 +1,7 @@
 //! Typed replay remainder. Canonical content is the only owner of its payload.
 use sawyer_runtime::protocol as rt;
 use sawyer_runtime_messages::{types::*, Message};
-use serde::{Deserialize, Serialize};
+use serde::{de::value::MapDeserializer, Deserialize, Serialize};
 use serde_json::Value;
 
 mod compact;
@@ -19,6 +19,13 @@ pub fn matches_import(
         encode
     };
     Ok(encoder(candidate.id.clone(), source)? == *candidate)
+}
+
+// Projection and validation must classify the same typed receipts.
+pub(crate) mod result_fields {
+    pub const CALL_ID: &str = "toolCallId";
+    pub const CONTENT: &str = "content";
+    pub const DETAILS: &str = "details";
 }
 
 const INVALID_VIEW: &str = "runtime.invalid_call_view";
@@ -81,6 +88,31 @@ struct AssistantResidual {
     failure: Option<Box<ProviderFailure>>,
     timestamp: i64,
     blocks: Vec<Block>,
+}
+
+/// The v2 encoder borrows provider data until the JSON value owns it.
+#[derive(Serialize)]
+#[serde(tag = "role", rename = "assistant", rename_all = "camelCase")]
+struct AssistantResidualRef<'a> {
+    api: &'a str,
+    provider: &'a str,
+    model: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    responses_replay: Option<&'a ResponsesReplay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostics: Option<&'a [AssistantMessageDiagnostic]>,
+    usage: &'a Usage,
+    stop_reason: StopReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_message: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<&'a ProviderFailure>,
+    timestamp: i64,
+    blocks: &'a [Block],
 }
 
 fn text(input: &TextContent) -> (rt::Content, Block) {
@@ -196,25 +228,25 @@ pub fn encode(id: rt::Id, source: &Message) -> Result<rt::Message, serde_json::E
                 canonical.push(part);
                 blocks.push(remainder);
             }
-            let residual = AssistantResidual {
-                api: api.clone(),
-                provider: provider.clone(),
-                model: model.clone(),
-                response_model: response_model.clone(),
-                response_id: response_id.clone(),
-                responses_replay: responses_replay.clone(),
-                diagnostics: diagnostics.clone(),
-                usage: usage.clone(),
+            let residual = AssistantResidualRef {
+                api,
+                provider,
+                model,
+                response_model: response_model.as_deref(),
+                response_id: response_id.as_deref(),
+                responses_replay: responses_replay.as_deref(),
+                diagnostics: diagnostics.as_deref(),
+                usage,
                 stop_reason: *stop_reason,
-                error_message: error_message.clone(),
-                failure: failure.clone(),
+                error_message: error_message.as_deref(),
+                failure: failure.as_deref(),
                 timestamp: *timestamp,
-                blocks,
+                blocks: &blocks,
             };
             (
                 rt::Role::Assistant,
                 canonical,
-                Some(Residual::Assistant(Box::new(residual))),
+                Some(serde_json::to_value(residual)?),
             )
         }
         Message::ToolResult(result) => {
@@ -239,7 +271,7 @@ pub fn encode(id: rt::Id, source: &Message) -> Result<rt::Message, serde_json::E
     };
     let mut metadata = rt::MessageMetadata::new();
     if let Some(residual) = residual {
-        metadata.insert(REPLAY.into(), serde_json::to_value(residual)?);
+        metadata.insert(REPLAY.into(), residual);
     }
     Ok(rt::Message {
         id,
@@ -318,11 +350,14 @@ fn validate_keys(message: &rt::Message) -> Result<(), String> {
                 if call.metadata.len() != 1 || !call.metadata.contains_key("thought_signature") {
                     return Err("invalid call metadata keys".into());
                 }
-                Option::<String>::deserialize(&call.metadata["thought_signature"])
+                Option::<&str>::deserialize(&call.metadata["thought_signature"])
                     .map_err(|e| e.to_string())?;
             }
             _ => {}
         }
+    }
+    if let Some(value) = message.metadata.get(COMPACTION) {
+        crate::compaction::StoredCompaction::deserialize(value).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -336,8 +371,6 @@ pub(crate) fn invalid_view(
     message: &rt::Message,
     arguments: impl Fn(&rt::Call) -> Result<Value, String>,
 ) -> Result<Message, String> {
-    validate_shallow_with(message, true)?;
-    validate_interrupted_payloads(message)?;
     let Some(Message::Assistant(mut assistant)) = decode_with(message, arguments)? else {
         return Err("invalid call has no typed assistant envelope".into());
     };
@@ -361,7 +394,10 @@ fn decode_with(
     if let Some(fields) = message.metadata.get(compact::KEY) {
         return compact::decode(message, fields).map(Some);
     }
+    // The typed decoder checks the block shapes and fields as it builds the message.
+    // Check nested receipts separately because they are not part of that view.
     validate_keys(message)?;
+    validate_interrupted_payloads(message)?;
     let Some(value) = message.metadata.get(REPLAY) else {
         return Ok(None);
     };
@@ -535,9 +571,6 @@ fn validate_shallow_with(message: &rt::Message, invalid_view: bool) -> Result<()
         return compact::validate(message, fields);
     }
     validate_keys(message)?;
-    if let Some(value) = message.metadata.get(COMPACTION) {
-        crate::compaction::StoredCompaction::deserialize(value).map_err(|e| e.to_string())?;
-    }
     for part in &message.content {
         if let rt::Content::Extension { namespace, value } = part {
             if namespace == THINKING {
@@ -573,7 +606,7 @@ fn validate_shallow_with(message: &rt::Message, invalid_view: bool) -> Result<()
         }
     }
     if let [rt::Content::ToolResult { call, value, error }] = message.content.as_slice() {
-        if value.get("toolCallId").is_some() {
+        if value.get(result_fields::CALL_ID).is_some() {
             let result = validate_result(value).map_err(|e| e.to_string())?;
             if result.tool_call_id != call.0 || result.is_error != *error {
                 return Err("typed tool result pairing mismatch".into());
@@ -582,20 +615,19 @@ fn validate_shallow_with(message: &rt::Message, invalid_view: bool) -> Result<()
     }
     Ok(())
 }
-// Keep the normal wire decoders responsible for validation. Decode the
-// envelope and each block separately so their maps can borrow the original
-// values. Opaque details accept any value and do not affect pairing.
+
+// Use the wire decoders, not a second schema. Only opaque details and checked
+// strings can be omitted. The field mutation test checks both decoders for parity.
 fn validate_result(value: &Value) -> Result<ToolResultMessage, serde_json::Error> {
-    use serde::de::value::MapDeserializer;
     let Some(fields) = value.as_object() else {
         return ToolResultMessage::deserialize(value);
     };
-    let parts = fields.get("content").and_then(Value::as_array);
+    let parts = fields.get(result_fields::CONTENT).and_then(Value::as_array);
     let empty = Value::Array(Vec::new());
     let fields = fields.iter().map(|(k, v)| {
         let field = match k.as_str() {
-            "content" if parts.is_some() => &empty,
-            "details" => &Value::Null,
+            result_fields::CONTENT if parts.is_some() => &empty,
+            result_fields::DETAILS => &Value::Null,
             _ => v,
         };
         (k.as_str(), field)
@@ -605,26 +637,26 @@ fn validate_result(value: &Value) -> Result<ToolResultMessage, serde_json::Error
         return Ok(result);
     };
     result.content.reserve_exact(parts.len());
-    let empty = Value::String(String::new());
     for part in parts {
-        let Some(block) = part.as_object() else {
-            result.content.push(InputContent::deserialize(part)?);
-            continue;
-        };
-        let fields = block.iter().map(|(k, v)| {
-            // Check the type before substituting each string. Preserve the
-            // tag and all malformed field values for the decoder.
-            let field = match k.as_str() {
-                "text" | "data" | "textSignature" if v.is_string() => &empty,
-                _ => v,
-            };
-            (k.as_str(), field)
-        });
-        result
-            .content
-            .push(InputContent::deserialize(MapDeserializer::new(fields))?);
+        result.content.push(validate_input(part)?);
     }
     Ok(result)
+}
+
+fn validate_input(part: &Value) -> Result<InputContent, serde_json::Error> {
+    let Some(block) = part.as_object() else {
+        return InputContent::deserialize(part);
+    };
+    let empty = Value::String(String::new());
+    let fields = block.iter().map(|(key, value)| {
+        // Leave the tag, unrecognized fields and malformed values intact.
+        let field = match (key.as_str(), value) {
+            ("text" | "data" | "textSignature", Value::String(_)) => &empty,
+            _ => value,
+        };
+        (key.as_str(), field)
+    });
+    InputContent::deserialize(MapDeserializer::new(fields))
 }
 
 fn validate_blocks(
@@ -646,20 +678,13 @@ fn validate_blocks(
                 },
                 Block::Image,
             ) if !assistant => {}
-            (rt::Content::Extension { namespace, value }, Block::Thinking)
-                if assistant && namespace == THINKING =>
-            {
-                ThinkingContent::deserialize(value).map_err(|e| e.to_string())?;
-            }
+            // The envelope checks already covered extension values and call metadata.
+            (rt::Content::Extension { namespace, .. }, Block::Thinking)
+                if assistant && namespace == THINKING => {}
             (rt::Content::ToolCall(call), Block::ToolCall) if assistant => {
-                if (!invalid_view && !call.arguments.is_complete()) || call.metadata.len() != 1 {
+                if !invalid_view && !call.arguments.is_complete() {
                     return Err("typed replay call shape mismatch".into());
                 }
-                let value = call
-                    .metadata
-                    .get("thought_signature")
-                    .ok_or("missing typed call signature")?;
-                Option::<String>::deserialize(value).map_err(|e| e.to_string())?;
             }
             _ => return Err("typed replay block kind mismatch".into()),
         }
@@ -676,28 +701,23 @@ pub fn validate_checkpoint(
 }
 
 fn validate_interrupted_payloads(message: &rt::Message) -> Result<(), String> {
-    let mut pending = vec![message];
-    let mut owned = Vec::new();
-    // First check just this level; nested projections are checked iteratively
-    // below so provider-shaped recursive data cannot cause recursive calls.
-    while let Some(current) = pending.pop() {
-        for part in &current.content {
+    fn push_nested(parent: &rt::Message, pending: &mut Vec<rt::Message>) -> Result<(), String> {
+        for part in &parent.content {
             if let rt::Content::Extension { namespace, value } = part {
                 if namespace == sawyer_runtime::interrupted::NAMESPACE {
-                    owned.push(rt::Message::deserialize(value).map_err(|e| e.to_string())?);
+                    pending.push(rt::Message::deserialize(value).map_err(|e| e.to_string())?);
                 }
             }
         }
+        Ok(())
     }
-    while let Some(current) = owned.pop() {
-        validate_shallow(&current)?;
-        for part in &current.content {
-            if let rt::Content::Extension { namespace, value } = part {
-                if namespace == sawyer_runtime::interrupted::NAMESPACE {
-                    owned.push(rt::Message::deserialize(value).map_err(|e| e.to_string())?);
-                }
-            }
-        }
+
+    // Walk nested messages without recursion. The common case needs no allocation.
+    let mut pending = Vec::new();
+    push_nested(message, &mut pending)?;
+    while let Some(next) = pending.pop() {
+        validate_shallow(&next)?;
+        push_nested(&next, &mut pending)?;
     }
     Ok(())
 }
