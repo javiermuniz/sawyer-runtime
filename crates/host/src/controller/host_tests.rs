@@ -695,10 +695,26 @@ fn full_host_context_uses_kernel_rule_j179_decided_compaction() {
     assert_eq!(
         events
             .iter()
+            .filter(|e| matches!(e, AgentEvent::CompactionStart { overflow: false }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
             .filter(|e| matches!(e, AgentEvent::Compaction { .. }))
             .count(),
         1
     );
+    let start_pos = events
+        .iter()
+        .position(|e| matches!(e, AgentEvent::CompactionStart { overflow: false }))
+        .unwrap();
+    let done_pos = events
+        .iter()
+        .position(|e| matches!(e, AgentEvent::Compaction { .. }))
+        .unwrap();
+    assert!(start_pos < done_pos);
     for event in &events {
         if let AgentEvent::MessageEnd { message } = event {
             assert!(

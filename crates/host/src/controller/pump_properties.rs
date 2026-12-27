@@ -166,6 +166,10 @@ impl Host for StaleFrames {
                             let mut operation = operation.clone(); operation.sequence += 1000;
                             HostFrame::Tool { operation, output: output.clone() }
                         },
+                        HostFrame::CompactionStart { operation, overflow } => {
+                            let mut operation = operation.clone(); operation.sequence += 1000;
+                            HostFrame::CompactionStart { operation, overflow: *overflow }
+                        },
                     };
                     yield Frame::Output(stale);
                 }

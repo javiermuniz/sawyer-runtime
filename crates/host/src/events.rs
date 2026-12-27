@@ -85,6 +85,14 @@ pub enum AgentEvent {
         reason: String,
         is_error: bool,
     },
+    /// Auto-compaction started summarizing older in-context history.
+    /// Followed by [`AgentEvent::Compaction`] or [`AgentEvent::CompactionFailed`]
+    /// unless the run ends early.
+    #[serde(rename_all = "camelCase")]
+    CompactionStart {
+        /// True when context overflow recovery triggered compaction.
+        overflow: bool,
+    },
     /// Auto-compaction replaced older in-context history with a summary (M11d).
     #[serde(rename_all = "camelCase")]
     Compaction {
