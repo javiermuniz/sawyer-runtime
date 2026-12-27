@@ -83,9 +83,9 @@ fn steer_after_combined_pair_and_reservation_cannot_overtake_old_finals() {
             panic!("final")
         };
         assert_eq!(position, final_position);
-        let mut final_cursor = render_tool::ToolFinal::new(&cp, position).unwrap();
+        let receipt = render_tool::ToolFinal::new(&cp, position).unwrap();
         let mut events = vec![];
-        while let Some(e) = final_cursor.next().unwrap() {
+        for e in receipt.events() {
             events.push(serde_json::to_value(e).unwrap());
         }
         assert_eq!(events.last().unwrap()["type"], "message_end");

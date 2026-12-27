@@ -202,7 +202,8 @@ proptest! {
         let cp=runtime.snapshot_shared().unwrap();let mut message_ends=vec![];
         for index in 0..2 {
             let Some(ToolPlan::Final(position))=drain::next_tool(&mut state,&cp,&catalog,ToolExecutionMode::Parallel).unwrap() else{panic!("final")};prop_assert_eq!(position.index,index);
-            let mut cursor=ToolFinal::new(&cp,position).unwrap();let mut events=vec![];while let Some(event)=cursor.next().unwrap(){events.push(serde_json::to_value(event).unwrap());}
+            let mut events: Vec<_> = ToolFinal::new(&cp, position).unwrap().events()
+                .map(|event| serde_json::to_value(event).unwrap()).collect();
             prop_assert_eq!(events.iter().map(|e|e["type"].as_str().unwrap()).collect::<Vec<_>>(),["tool_execution_end","message_start","message_end"]);
             prop_assert_eq!(&events[1]["message"],&events[2]["message"]);
             prop_assert_eq!(&events[2]["message"]["details"],&detail.as_ref().map_or(Value::Null,|s|json!({"value":s})));
@@ -268,9 +269,9 @@ fn unpaired_done_and_uncertain_have_distinct_terminal_presentations() {
         panic!("done final")
     };
     assert_eq!(position.index, 0);
-    let mut final_cursor = ToolFinal::new(&cp, position).unwrap();
+    let receipt = ToolFinal::new(&cp, position).unwrap();
     let mut kinds = vec![];
-    while let Some(event) = final_cursor.next().unwrap() {
+    for event in receipt.events() {
         kinds.push(
             serde_json::to_value(event).unwrap()["type"]
                 .as_str()
@@ -502,6 +503,7 @@ fn assert_kernel_suppression(cause: KernelSuppression, reason: &str) {
         round,
         intent,
         FinalSource::Message { index: 0, event },
+        None,
     )
     .unwrap();
     let catalog = ToolCatalog::new([]).unwrap();
@@ -511,11 +513,12 @@ fn assert_kernel_suppression(cause: KernelSuppression, reason: &str) {
     else {
         panic!("final")
     };
-    let mut cursor = ToolFinal::new(&cp, position).unwrap();
-    while let Some(event) = cursor.next().unwrap() {
+    let receipt = ToolFinal::new(&cp, position).unwrap();
+    let message = receipt.message.clone();
+    for event in receipt.events() {
         wire.push(serde_json::to_value(event).unwrap());
     }
-    turn.message_ended(&cp, position).unwrap();
+    turn.message_ended(&cp, position, message).unwrap();
     let end = serde_json::to_value(turn.end(&cp).unwrap()).unwrap();
     assert_eq!(
         wire.iter()
@@ -726,18 +729,18 @@ fn every_skip_cause_has_the_public_code_reason_and_flag() {
     cp.tools[0].execution = None;
     for (cause, code, reason, is_error) in cases {
         cp.tools[0].state = ToolState::Suppressed(cause);
-        let mut cursor = ToolFinal::new(&cp, pos).unwrap();
+        let mut cursor = ToolFinal::new(&cp, pos).unwrap().events();
         assert_eq!(
-            serde_json::to_value(cursor.next().unwrap().unwrap()).unwrap(),
+            serde_json::to_value(cursor.next().unwrap()).unwrap(),
             json!({"type":"tool_execution_skipped","toolCallId":"call:0","toolName":"fixture","cause":code,"reason":reason,"isError":is_error})
         );
         for tag in ["message_start", "message_end"] {
-            let event = serde_json::to_value(cursor.next().unwrap().unwrap()).unwrap();
+            let event = serde_json::to_value(cursor.next().unwrap()).unwrap();
             assert_eq!(event["type"], tag);
             assert_eq!(event["message"]["content"][0]["text"], reason);
             assert_eq!(event["message"]["isError"], is_error);
         }
-        assert!(cursor.next().unwrap().is_none());
+        assert!(cursor.next().is_none());
     }
 }
 

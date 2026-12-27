@@ -29,6 +29,7 @@ fn turn(cp: &Checkpoint) -> VisibleTurn {
         round,
         intent,
         FinalSource::Message { index: 0, event },
+        None,
     )
     .unwrap()
 }
@@ -56,14 +57,14 @@ fn drain(cp: &Checkpoint, state: &mut PresentationState, turn: &mut VisibleTurn)
         drain::next_tool(state, cp, &catalog, ToolExecutionMode::Parallel).unwrap()
     {
         if let ToolPlan::Final(position) = plan {
-            let mut cursor = ToolFinal::new(cp, position).unwrap();
-            while let Some(event) = cursor.next().unwrap() {
+            let receipt = ToolFinal::new(cp, position).unwrap();
+            for event in receipt.events() {
                 if let AgentEvent::MessageEnd {
                     message: sawyer_runtime_messages::Message::ToolResult(message),
                 } = event
                 {
-                    emitted_results.push(serde_json::to_value(message).unwrap());
-                    turn.message_ended(cp, position).unwrap();
+                    emitted_results.push(serde_json::to_value(&message).unwrap());
+                    turn.message_ended(cp, position, message.into()).unwrap();
                 }
             }
         }
@@ -163,13 +164,15 @@ fn turn_refuses_wrong_positions_and_does_not_add_selected_but_unemitted_finals()
         round: cp.rounds,
         index: 0,
     };
+    let message = ToolFinal::new(&cp, p).unwrap().message;
     assert!(visible
         .message_ended(
             &cp,
             ToolPosition {
                 run: p.run + 1,
                 ..p
-            }
+            },
+            message.clone(),
         )
         .is_err());
     assert!(visible
@@ -178,7 +181,8 @@ fn turn_refuses_wrong_positions_and_does_not_add_selected_but_unemitted_finals()
             ToolPosition {
                 round: p.round + 1,
                 ..p
-            }
+            },
+            message.clone(),
         )
         .is_err());
     let catalog = ToolCatalog::new([]).unwrap();
@@ -197,8 +201,8 @@ fn turn_refuses_wrong_positions_and_does_not_add_selected_but_unemitted_finals()
         "selection alone does not prove MessageEnd delivery"
     );
     let mut visible = turn(&cp);
-    visible.message_ended(&cp, p).unwrap();
-    assert!(visible.message_ended(&cp, p).is_err());
+    visible.message_ended(&cp, p, message.clone()).unwrap();
+    assert!(visible.message_ended(&cp, p, message).is_err());
 }
 
 proptest::proptest! {
@@ -221,7 +225,9 @@ proptest::proptest! {
         let messages = drain(&cp, &mut state, &mut before);
         let mut after = turn(&cp);
         for index in 0..2 {
-            after.message_ended(&cp, ToolPosition { run: cp.run, round: cp.rounds, index }).unwrap();
+            let position = ToolPosition { run: cp.run, round: cp.rounds, index };
+            let message = ToolFinal::new(&cp, position).unwrap().message;
+            after.message_ended(&cp, position, message).unwrap();
         }
         let before = serde_json::to_value(before.end(&cp).unwrap()).unwrap();
         runtime.transaction(|cp| {cp.pair_tools(owner.token())?; Ok(())}).unwrap();
@@ -249,10 +255,10 @@ fn combined_pair_and_steer_projection_matches_native_wire_through_next_user() {
     let mut wire = vec![];
     assert_eq!(cursor.next(&cp, &state).unwrap(), MessagePlan::Message(0));
     let mut model = ModelSurface::default();
-    let mut final_cursor = model
+    let receipt = model
         .committed(&cp, &visible.operation, visible.source, None)
         .unwrap();
-    while let Some(e) = final_cursor.next().unwrap() {
+    for e in receipt.events() {
         wire.push(serde_json::to_value(e).unwrap());
     }
     let catalog = ToolCatalog::new([]).unwrap();
@@ -301,12 +307,13 @@ fn combined_pair_and_steer_projection_matches_native_wire_through_next_user() {
             drain::next_tool(&mut state, &cp, &catalog, ToolExecutionMode::Parallel).unwrap(),
             Some(ToolPlan::Final(p))
         );
-        let mut final_cursor = ToolFinal::new(&cp, p).unwrap();
-        while let Some(event) = final_cursor.next().unwrap() {
+        let receipt = ToolFinal::new(&cp, p).unwrap();
+        let message = receipt.message.clone();
+        for event in receipt.events() {
             let ended = matches!(event, AgentEvent::MessageEnd { .. });
             wire.push(serde_json::to_value(event).unwrap());
             if ended {
-                visible.message_ended(&cp, p).unwrap();
+                visible.message_ended(&cp, p, message.clone()).unwrap();
             }
         }
     }

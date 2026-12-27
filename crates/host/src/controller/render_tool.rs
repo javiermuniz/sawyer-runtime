@@ -9,6 +9,7 @@ use sawyer_runtime::{
 use sawyer_runtime_interfaces::{ToolExecutionMode, ToolOutput};
 use sawyer_runtime_messages::{Message, ToolResultMessage};
 use serde_json::Value;
+use std::{iter, sync::Arc};
 
 fn record(cp: &Checkpoint, position: ToolPosition) -> Result<&ToolRecord, String> {
     let tool = cp
@@ -114,71 +115,56 @@ pub(super) fn completed_message(tool: &ToolRecord) -> Result<ToolResultMessage, 
     }
 }
 
-#[derive(Clone, Copy)]
-enum Stage {
-    End,
-    MessageStart,
-    MessageEnd,
-    Done,
+pub(super) struct ToolFinal {
+    pub(super) message: Arc<ToolResultMessage>,
+    execution: AgentEvent,
 }
-pub(super) struct ToolFinal<'a> {
-    tool: &'a ToolRecord,
-    stage: Stage,
-}
-impl<'a> ToolFinal<'a> {
-    pub(super) fn new(cp: &'a Checkpoint, position: ToolPosition) -> Result<Self, String> {
+impl ToolFinal {
+    pub(super) fn new(cp: &Checkpoint, position: ToolPosition) -> Result<Self, String> {
         let tool = record(cp, position)?;
-        if !has_final(tool) {
-            return Err("tool position has no committed final result".into());
-        }
-        Ok(Self {
-            tool,
-            stage: Stage::End,
-        })
-    }
-    pub(super) fn next(&mut self) -> Result<Option<AgentEvent>, String> {
-        match std::mem::replace(&mut self.stage, Stage::Done) {
-            Stage::End => {
-                if let ToolState::Suppressed(cause) = &self.tool.state {
-                    let (cause, reason, is_error) = cause.projection();
-                    self.stage = Stage::MessageStart;
-                    return Ok(Some(AgentEvent::ToolExecutionSkipped {
-                        tool_call_id: self.tool.call.id.0.clone(),
-                        tool_name: self.tool.call.name.clone(),
-                        cause,
-                        reason: reason.into(),
-                        is_error,
-                    }));
+        let message = completed_message(tool)?;
+        let tool_call_id = tool.call.id.0.clone();
+        let tool_name = tool.call.name.clone();
+        let execution = match &tool.state {
+            ToolState::Suppressed(cause) => {
+                let (cause, reason, is_error) = cause.projection();
+                AgentEvent::ToolExecutionSkipped {
+                    tool_call_id,
+                    tool_name,
+                    cause,
+                    reason: reason.into(),
+                    is_error,
                 }
-                let message = completed_message(self.tool)?;
-                let terminate = match self.tool.state {
-                    ToolState::Done(ToolOutcome::Completed { terminate, .. }) => terminate,
-                    _ => return Err("tool position has no committed final result".into()),
-                };
-                self.stage = Stage::MessageStart;
-                Ok(Some(AgentEvent::ToolExecutionEnd {
-                    tool_call_id: self.tool.call.id.0.clone(),
-                    tool_name: self.tool.call.name.clone(),
+            }
+            ToolState::Done(ToolOutcome::Completed { terminate, .. }) => {
+                AgentEvent::ToolExecutionEnd {
+                    tool_call_id,
+                    tool_name,
                     result: ToolOutput {
-                        content: message.content,
-                        details: message.details.unwrap_or(Value::Null),
-                        terminate,
+                        content: message.content.clone(),
+                        details: message.details.clone().unwrap_or(Value::Null),
+                        terminate: *terminate,
                     },
                     is_error: message.is_error,
-                }))
+                }
             }
-            Stage::MessageStart => {
-                let message = completed_message(self.tool)?;
-                self.stage = Stage::MessageEnd;
-                Ok(Some(AgentEvent::MessageStart {
-                    message: Message::ToolResult(message),
-                }))
-            }
-            Stage::MessageEnd => Ok(Some(AgentEvent::MessageEnd {
-                message: Message::ToolResult(completed_message(self.tool)?),
-            })),
-            Stage::Done => Ok(None),
-        }
+            _ => return Err("tool position has no committed final result".into()),
+        };
+        Ok(Self {
+            message: message.into(),
+            execution,
+        })
+    }
+
+    pub(super) fn events(self) -> impl Iterator<Item = AgentEvent> {
+        let start = self.message.clone();
+        iter::once(self.execution)
+            .chain(iter::once_with(move || AgentEvent::MessageStart {
+                message: Message::ToolResult((*start).clone()),
+            }))
+            .chain(iter::once_with(move || AgentEvent::MessageEnd {
+                message: Message::ToolResult(Arc::unwrap_or_clone(self.message)),
+            }))
     }
 }
 #[cfg(test)]

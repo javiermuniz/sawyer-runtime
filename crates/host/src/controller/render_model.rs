@@ -6,6 +6,7 @@ use sawyer_runtime::{
     protocol::{self as rt, OperationId},
 };
 use sawyer_runtime_messages::{AssistantContent, AssistantMessageEvent, Message, StopReason};
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct ModelSurface {
@@ -45,19 +46,18 @@ impl ModelSurface {
     /// The caller must drain this cursor before polling its OwnedRunner again.
     /// `index` is in the saved observation, never an operation's speculative
     /// terminal value. Raw interruption is selected by exact operation identity.
-    pub(super) fn committed<'a>(
+    pub(super) fn committed(
         &mut self,
-        checkpoint: &'a Checkpoint,
+        checkpoint: &Checkpoint,
         operation: &OperationId,
         source: FinalSource,
         max_tokens: Option<u64>,
-    ) -> Result<ModelFinal<'a>, String> {
+    ) -> Result<ModelFinal, String> {
         let message = committed_message(checkpoint, operation, source)?;
-        let started = self.open.as_ref() == Some(operation);
-        self.open = None;
+        let started = self.open.take().as_ref() == Some(operation);
         Ok(ModelFinal {
-            message,
-            stage: if started { Stage::End } else { Stage::Start },
+            message: Arc::new(crate::projection::display(message)?),
+            started,
             max_tokens,
         })
     }
@@ -126,43 +126,34 @@ pub(super) fn committed_message<'a>(
     Ok(message)
 }
 
-enum Stage {
-    Start,
-    End,
-    Truncated(bool),
-    Done,
-}
-
-/// One borrowed record, one sub-event tag; no pending vector or typed payload
-/// cache. Each public owned message is decoded only when that event is pulled.
-pub(super) struct ModelFinal<'a> {
-    message: &'a rt::Message,
-    stage: Stage,
+pub(super) struct ModelFinal {
+    pub(super) message: Arc<Message>,
+    started: bool,
     max_tokens: Option<u64>,
 }
-impl ModelFinal<'_> {
-    pub(super) fn next(&mut self) -> Result<Option<AgentEvent>, String> {
-        match std::mem::replace(&mut self.stage, Stage::Done) {
-            Stage::Start => {
-                let message = crate::projection::display(self.message)?;
-                self.stage = Stage::End;
-                Ok(Some(AgentEvent::MessageStart { message }))
-            }
-            Stage::End => {
-                let message = crate::projection::display(self.message)?;
-                if let Message::Assistant(assistant) = &message {
-                    if assistant.stop_reason == StopReason::Length {
-                        self.stage = Stage::Truncated(assistant.content.iter().any(|block| matches!(block, AssistantContent::Text(text) if !text.text.trim().is_empty())));
-                    }
-                }
-                Ok(Some(AgentEvent::MessageEnd { message }))
-            }
-            Stage::Truncated(has_text) => Ok(Some(AgentEvent::Truncated {
-                max_tokens: self.max_tokens,
-                has_text,
-            })),
-            Stage::Done => Ok(None),
-        }
+impl ModelFinal {
+    pub(super) fn events(&self) -> impl Iterator<Item = AgentEvent> + '_ {
+        let start = (!self.started).then(|| AgentEvent::MessageStart {
+            message: (*self.message).clone(),
+        });
+        start
+            .into_iter()
+            .chain(std::iter::once_with(|| AgentEvent::MessageEnd {
+                message: (*self.message).clone(),
+            }))
+            .chain(self.truncation())
+    }
+
+    fn truncation(&self) -> Option<AgentEvent> {
+        let Message::Assistant(assistant) = self.message.as_ref() else {
+            return None;
+        };
+        (assistant.stop_reason == StopReason::Length).then(|| AgentEvent::Truncated {
+            max_tokens: self.max_tokens,
+            has_text: assistant.content.iter().any(
+                |block| matches!(block, AssistantContent::Text(text) if !text.text.trim().is_empty()),
+            ),
+        })
     }
 }
 

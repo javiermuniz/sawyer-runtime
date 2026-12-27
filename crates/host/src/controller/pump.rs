@@ -1,5 +1,5 @@
-//! The sole typed event pump. The runner schedules; this module drains one
-//! immutable observation completely before asking that runner for more work.
+//! The runner schedules work. The pump drains each immutable observation
+//! before it polls the runner again.
 use super::{
     catalog::ToolCatalog,
     drain::{self, ToolPlan},
@@ -9,14 +9,16 @@ use super::{
     message_cursor::{MessageCursor, MessagePlan},
     owned::OwnedRunner,
     presentation::{PresentationState, ToolPosition},
-    render_model::{FinalSource, ModelFinal, ModelSurface},
+    render_model::{FinalSource, ModelSurface},
     render_tool::{self, ToolFinal, ToolSurface},
     render_turn::VisibleTurn,
 };
 use crate::{compaction::CompactionPrompts, AgentEvent, AgentEventStream};
-use futures::StreamExt;
+use async_stream::{stream, try_stream};
+use futures::{Stream, StreamExt};
 use sawyer_runtime::{
     checkpoint::Checkpoint,
+    context::ContextAnswer,
     protocol::*,
     runner::{Host, Output},
     store::Owner,
@@ -71,6 +73,7 @@ pub(super) struct Diagnostics {
     pub snapshot_reads: AtomicUsize,
     pub counts: Arc<super::diagnostics::Counters>,
 }
+
 enum ContextNotice {
     Compacted {
         before: usize,
@@ -108,34 +111,17 @@ struct State {
     turn_open: bool,
     turn: Option<VisibleTurn>,
     context_notice: Option<ContextNotice>,
-    /// The round whose calls the pump saw, with the catalog of the list at
-    /// that first observation.
     round_catalog: Option<(u64, Arc<ToolCatalog>)>,
 }
-fn assistant(cp: &Checkpoint, round: u64) -> Result<(usize, usize, OperationId, usize), String> {
+
+fn assistant_index(cp: &Checkpoint, round: u64) -> Result<usize, String> {
     let expected = assistant_message_id(cp.run, round);
-    let index = cp
-        .messages
+    cp.messages
         .iter()
         .rposition(|m| m.id == expected)
-        .ok_or("turn assistant is absent")?;
-    let (event, operation) = cp
-        .events
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(i, e)| match &e.kind {
-            EventKind::ModelResult {
-                operation,
-                round: r,
-                ..
-            } if *r == round && operation.run == cp.run => Some((i, operation.clone())),
-            _ => None,
-        })
-        .ok_or("turn result receipt is absent")?;
-    let intent = intent(cp, &operation)?.0;
-    Ok((index, event, operation, intent))
+        .ok_or_else(|| "turn assistant is absent".into())
 }
+
 fn intent(cp: &Checkpoint, operation: &OperationId) -> Result<(usize, u64), String> {
     cp.events
         .iter()
@@ -156,6 +142,7 @@ fn intent(cp: &Checkpoint, operation: &OperationId) -> Result<(usize, u64), Stri
         })
         .ok_or_else(|| "model intent is absent".into())
 }
+
 impl State {
     fn bind(cp: &Checkpoint) -> Self {
         let presentation = PresentationState::bind(cp);
@@ -172,11 +159,9 @@ impl State {
             round_catalog: None,
         }
     }
-    /// The catalog that gives the batch mode of the round `round` to the
-    /// order of its events. It is the catalog of the list at the first
-    /// observation of the calls of the round. A change of the list does not
-    /// change the order of the events of a round that the pump shows. This
-    /// catalog selects no tool and gives no grant.
+
+    /// The first observation of a round fixes its batch mode. A later list
+    /// change cannot reorder events. This catalog grants no tool access.
     fn round_catalog(
         &mut self,
         lists: &Lists,
@@ -196,6 +181,7 @@ impl State {
         }
         Ok(list.catalog.clone())
     }
+
     fn begin_turn(&mut self) -> Option<AgentEvent> {
         if self.turn_open || !self.presentation.began() {
             return None;
@@ -203,725 +189,562 @@ impl State {
         self.turn_open = true;
         Some(AgentEvent::TurnStart)
     }
+
     fn end_turn(&mut self, cp: &Checkpoint) -> Result<Option<AgentEvent>, String> {
         self.turn_open = false;
         self.turn.take().map(|turn| turn.end(cp)).transpose()
     }
-    fn drain_tools<'a>(&'a mut self, cp: &'a Checkpoint, options: &'a Options) -> Drain<'a> {
-        Drain {
-            state: self,
-            cp,
-            options,
-            stage: DrainStage::Tools {
-                active: None,
-                after: AfterTools::Done,
-            },
+
+    fn resume_turn(&mut self, cp: &Checkpoint, position: ToolPosition) -> Result<(), String> {
+        if !self.presentation.began() || self.turn.is_some() {
+            return Ok(());
         }
-    }
-    fn drain_committed<'a>(&'a mut self, cp: &'a Checkpoint, options: &'a Options) -> Drain<'a> {
-        Drain {
-            state: self,
-            cp,
-            options,
-            stage: DrainStage::CommittedStart,
+        let index = assistant_index(cp, position.round)?;
+        let (event, operation) = cp
+            .events
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, e)| match &e.kind {
+                EventKind::ModelResult {
+                    operation, round, ..
+                } if *round == position.round && operation.run == cp.run => Some((i, operation)),
+                _ => None,
+            })
+            .ok_or("turn result receipt is absent")?;
+        let (intent, _) = intent(cp, operation)?;
+        if index >= self.presentation.message_baseline() {
+            return Err("new tool round precedes its assistant MessageEnd".into());
         }
+        self.turn = Some(VisibleTurn::new(
+            cp,
+            operation.clone(),
+            position.round,
+            intent,
+            FinalSource::Message { index, event },
+            None,
+        )?);
+        Ok(())
     }
-}
 
-enum AfterOrdinary {
-    Committed,
-    ModelResultTools,
-}
+    fn notice(&mut self, notice: ContextNotice) -> Result<(), String> {
+        if self.context_notice.is_some() {
+            return Err("a second context notice precedes a model reservation".into());
+        }
+        self.context_notice = Some(notice);
+        Ok(())
+    }
 
-enum AfterTools {
-    Done,
-    Committed,
-    Intent {
-        emit_notice: bool,
-    },
-    OrdinaryBarrier {
-        through: usize,
-        after: AfterOrdinary,
-        emitted: bool,
-    },
-    OrdinaryNonAssistant {
-        index: usize,
-        through: usize,
-        after: AfterOrdinary,
-    },
-}
-
-enum ActiveTool<'a> {
-    Plan(ToolPlan),
-    Final {
-        position: ToolPosition,
-        cursor: ToolFinal<'a>,
-        record_end: bool,
-    },
-}
-
-enum ModelTarget {
-    Ordinary {
-        index: usize,
-        operation: OperationId,
+    fn retry(
+        &mut self,
+        cp: &Checkpoint,
+        operation: &OperationId,
         round: u64,
-        source: FinalSource,
-        through: usize,
-        after: AfterOrdinary,
-    },
-    Interrupted {
-        index: usize,
-        operation: OperationId,
-        source: FinalSource,
-    },
-}
-
-impl ModelTarget {
-    fn operation(&self) -> &OperationId {
-        match self {
-            Self::Ordinary { operation, .. } | Self::Interrupted { operation, .. } => operation,
+        delay_ms: u64,
+        message: &str,
+    ) -> Result<AgentEvent, String> {
+        self.end.retry(cp, round)?;
+        self.turn = None;
+        // ModelRetry has no attempt field. Count back to the original intent.
+        let mut attempt = 0;
+        for event in cp.events.records()[..self.event].iter().rev() {
+            match &event.kind {
+                EventKind::ModelIntent {
+                    operation: prior,
+                    round: r,
+                    ..
+                } if prior.run == operation.run && *r == round => break,
+                EventKind::ModelRetry {
+                    operation: prior,
+                    round: r,
+                    ..
+                } if prior.run == operation.run && *r == round => attempt += 1,
+                _ => {}
+            }
         }
-    }
-    fn source(&self) -> FinalSource {
-        match self {
-            Self::Ordinary { source, .. } | Self::Interrupted { source, .. } => *source,
-        }
+        Ok(AgentEvent::Retry {
+            attempt,
+            max_attempts: usize::try_from(cp.limits.model_retries)
+                .map_err(|_| "retry limit cannot be represented in an event")?,
+            delay_ms,
+            error_message: message.into(),
+        })
     }
 }
 
-/// Synchronous drain state machine over one immutable checkpoint observation.
-enum DrainStage<'a> {
-    CommittedStart,
-    Committed,
-    IntentBegin {
-        emit_notice: bool,
-    },
-    IntentNotice,
-    Ordinary {
-        through: usize,
-        after: AfterOrdinary,
-    },
-    OrdinaryNonAssistantBegin {
-        index: usize,
-        through: usize,
-        after: AfterOrdinary,
-    },
-    OrdinaryNonAssistantStart {
-        index: usize,
-        through: usize,
-        after: AfterOrdinary,
-    },
-    OrdinaryNonAssistantEnd {
-        index: usize,
-        through: usize,
-        after: AfterOrdinary,
-    },
-    OrdinaryNonAssistantRecord {
-        index: usize,
-        through: usize,
-        after: AfterOrdinary,
-    },
-    ModelStart(ModelTarget),
-    Model {
-        cursor: ModelFinal<'a>,
-        target: ModelTarget,
-        record_end: bool,
-    },
-    Tools {
-        active: Option<ActiveTool<'a>>,
-        after: AfterTools,
-    },
-    Done,
-}
-
-struct Drain<'a> {
-    state: &'a mut State,
+/// These streams borrow one snapshot. Each yield suspends the drain before
+/// the next selection, so a slow consumer cannot build a queue of payloads.
+#[derive(Clone, Copy)]
+struct Observation<'a> {
     cp: &'a Checkpoint,
     options: &'a Options,
-    stage: DrainStage<'a>,
 }
 
-impl Drain<'_> {
-    fn next_event(&mut self) -> Result<Option<AgentEvent>, String> {
-        loop {
-            match std::mem::replace(&mut self.stage, DrainStage::Done) {
-                DrainStage::Done => return Ok(None),
-                DrainStage::CommittedStart => {
-                    self.state
-                        .presentation
-                        .check(self.cp)
-                        .map_err(|e| e.to_string())?;
-                    self.stage = DrainStage::Committed;
+impl<'a> Observation<'a> {
+    fn catalog(self, state: &mut State) -> Result<(u64, Arc<ToolCatalog>), String> {
+        let round = state
+            .presentation
+            .current_round(self.cp)
+            .map_err(|e| e.to_string())?;
+        Ok((
+            round,
+            state.round_catalog(&self.options.lists, self.cp, round)?,
+        ))
+    }
+
+    fn frame(self, state: &mut State, frame: HostFrame) -> Result<Option<AgentEvent>, String> {
+        match frame {
+            HostFrame::Fault(error) => Err(error.to_string()),
+            HostFrame::Model { operation, event } => {
+                Ok(state.model.frame(self.cp, operation, event))
+            }
+            HostFrame::Tool { operation, output } => {
+                let (round, catalog) = self.catalog(state)?;
+                let mode = catalog.round_mode(self.cp, round, self.options.mode);
+                state
+                    .tool
+                    .progress(&mut state.presentation, self.cp, mode, &operation, output)
+            }
+        }
+    }
+
+    fn next_tool(self, state: &mut State) -> Result<Option<ToolPlan>, String> {
+        let (_, catalog) = self.catalog(state)?;
+        drain::next_tool(
+            &mut state.presentation,
+            self.cp,
+            &catalog,
+            self.options.mode,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn tools(self, state: &'a mut State) -> impl Stream<Item = Result<AgentEvent, String>> + 'a {
+        try_stream! {
+            let cp = self.cp;
+            while let Some(plan) = self.next_tool(state)? {
+                let position = match plan {
+                    ToolPlan::Start(p) | ToolPlan::Recovery(p) | ToolPlan::Final(p) => p,
+                };
+                state.resume_turn(cp, position)?;
+                if let Some(event) = state.begin_turn() {
+                    yield event;
                 }
-                DrainStage::Committed => {
-                    let Some(event) = self.cp.events.get(self.state.event) else {
-                        self.stage = DrainStage::Tools {
-                            active: None,
-                            after: AfterTools::Done,
+                match plan {
+                    ToolPlan::Start(p) => yield render_tool::start(cp, p)?,
+                    ToolPlan::Recovery(p) => yield render_tool::recovery(cp, p)?,
+                    ToolPlan::Final(p) => {
+                        let receipt = ToolFinal::new(cp, p)?;
+                        let message = receipt.message.clone();
+                        for event in receipt.events() {
+                            yield event;
+                        }
+                        // MessageEnd is the last event of a tool final.
+                        state.end.tool_ended(cp, p, message.clone())?;
+                        if let Some(turn) = &mut state.turn {
+                            turn.message_ended(cp, p, message)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn close_turn(
+        self,
+        state: &'a mut State,
+    ) -> impl Stream<Item = Result<AgentEvent, String>> + 'a {
+        try_stream! {
+            if state.turn.is_some() {
+                for await event in self.tools(state) {
+                    yield event?;
+                }
+                if let Some(event) = state.end_turn(self.cp)? {
+                    yield event;
+                }
+            }
+        }
+    }
+
+    fn model(
+        self,
+        state: &'a mut State,
+        operation: &'a OperationId,
+        round: Option<u64>,
+        source: FinalSource,
+    ) -> impl Stream<Item = Result<AgentEvent, String>> + 'a {
+        try_stream! {
+            let cp = self.cp;
+            if let Some(event) = state.begin_turn() {
+                yield event;
+            }
+            let receipt = state.model.committed(cp, operation, source, self.options.max_tokens)?;
+            for event in receipt.events() {
+                let ended = matches!(event, AgentEvent::MessageEnd { .. });
+                yield event;
+                if ended {
+                    let message = receipt.message.clone();
+                    match source {
+                        FinalSource::Message { index, .. } => {
+                            state.end.message_ended(cp, index, Some(message))?;
+                        }
+                        FinalSource::Interruption(index) => {
+                            state.end.interrupted_ended(cp, index, message)?;
+                        }
+                    }
+                }
+            }
+            let (intent, intent_round) = intent(cp, operation)?;
+            state.turn = Some(VisibleTurn::new(
+                cp,
+                operation.clone(),
+                round.unwrap_or(intent_round),
+                intent,
+                source,
+                Some(receipt.message),
+            )?);
+        }
+    }
+
+    fn ordinary(
+        self,
+        state: &'a mut State,
+        through: usize,
+        receipt: usize,
+    ) -> impl Stream<Item = Result<AgentEvent, String>> + 'a {
+        try_stream! {
+            let cp = self.cp;
+            loop {
+                match state.messages.next_through(cp, &state.presentation, through)? {
+                    MessagePlan::CaughtUp => break,
+                    MessagePlan::ToolBarrier(_) => {
+                        let mut emitted = false;
+                        for await event in self.tools(state) {
+                            yield event?;
+                            emitted = true;
+                        }
+                        if !emitted {
+                            Err("ordinary message is blocked by an unpresented tool result")?;
+                        }
+                    }
+                    MessagePlan::Message(index) if cp.messages[index].role == Role::Assistant => {
+                        // Only the active receipt can introduce this assistant.
+                        let (operation, round) = match &cp.events[receipt].kind {
+                            EventKind::ModelResult { operation, round, .. }
+                                if cp.messages[index].id == assistant_message_id(operation.run, *round) => {
+                                    (operation, *round)
+                                }
+                            _ => Err("assistant message has no committed result receipt")?,
                         };
-                        continue;
-                    };
-                    self.state.event += 1;
-                    if event.run != self.cp.run {
-                        self.stage = DrainStage::Committed;
-                        continue;
+                        let source = FinalSource::Message { index, event: receipt };
+                        for await event in self.model(state, operation, Some(round), source) {
+                            yield event?;
+                        }
                     }
-                    match &event.kind {
-                        EventKind::Applied { id, sequence } => {
-                            let message = self
-                                .cp
-                                .controls
-                                .records()
-                                .binary_search_by_key(sequence, |c| c.sequence)
-                                .ok()
-                                .and_then(|index| self.cp.controls.get(index))
-                                .filter(|c| &c.id == id)
-                                .and_then(|c| match &c.kind {
-                                    ControlKind::Steer(m)
-                                    | ControlKind::FollowUp(m)
-                                    | ControlKind::Observation(m) => Some(m),
-                                    _ => None,
-                                });
-                            if let Some(message) = message {
-                                let index = self
-                                    .cp
-                                    .messages
-                                    .iter()
-                                    .enumerate()
-                                    .skip(self.state.messages.position())
-                                    .find_map(|(i, m)| (m.id == message.id).then_some(i))
-                                    .ok_or("applied input is absent")?;
-                                self.stage = DrainStage::Ordinary {
-                                    through: index + 1,
-                                    after: AfterOrdinary::Committed,
-                                };
-                            } else {
-                                self.stage = DrainStage::Committed;
-                            }
+                    MessagePlan::Message(index) => {
+                        for await event in self.close_turn(state) {
+                            yield event?;
                         }
-                        EventKind::ModelIntent { .. } | EventKind::ContextIntent { .. } => {
-                            let emit_notice = matches!(event.kind, EventKind::ModelIntent { .. });
-                            if self.state.turn.is_some() {
-                                self.stage = DrainStage::Tools {
-                                    active: None,
-                                    after: AfterTools::Intent { emit_notice },
-                                };
-                            } else {
-                                self.stage = DrainStage::IntentBegin { emit_notice };
-                            }
+                        if let Some(event) = state.begin_turn() {
+                            yield event;
                         }
-                        EventKind::ModelResult { round, .. } => {
-                            let index = assistant(self.cp, *round)?.0;
-                            self.stage = DrainStage::Ordinary {
-                                through: index + 1,
-                                after: AfterOrdinary::ModelResultTools,
-                            };
-                        }
-                        EventKind::StreamResolved {
-                            model,
-                            resolution: StreamResolution::Keep,
-                            ..
-                        } => {
-                            if let Some(index) = self
-                                .cp
-                                .interrupted
-                                .iter()
-                                .rposition(|raw| &raw.operation == model)
-                            {
-                                let target = ModelTarget::Interrupted {
-                                    index,
-                                    operation: model.clone(),
-                                    source: FinalSource::Interruption(index),
-                                };
-                                self.stage = DrainStage::ModelStart(target);
-                                if let Some(event) = self.state.begin_turn() {
-                                    return Ok(Some(event));
-                                }
-                            } else {
-                                self.stage = DrainStage::Committed;
-                            }
-                        }
-                        EventKind::ModelRetry {
-                            operation,
-                            round,
-                            delay_ms,
-                            message,
-                            ..
-                        } => {
-                            self.state.end.retry(self.cp, *round)?;
-                            self.state.turn = None;
-                            // ModelRetry carries no attempt field. Count only this
-                            // attempt chain, stopping at its original ModelIntent.
-                            let attempt = self.cp.events.records()[..self.state.event]
-                                .iter()
-                                .rev()
-                                .take_while(|event| {
-                                    !matches!(
-                                        &event.kind,
-                                        EventKind::ModelIntent {
-                                            operation: prior,
-                                            round: r,
-                                            ..
-                                        } if prior.run == operation.run && r == round
-                                    )
-                                })
-                                .filter(|event| {
-                                    matches!(
-                                        &event.kind,
-                                        EventKind::ModelRetry {
-                                            operation: prior,
-                                            round: r,
-                                            ..
-                                        } if prior.run == operation.run && r == round
-                                    )
-                                })
-                                .count();
-                            let max_attempts = usize::try_from(self.cp.limits.model_retries)
-                                .map_err(|_| "retry limit cannot be represented in an event")?;
-                            self.stage = DrainStage::Committed;
-                            return Ok(Some(AgentEvent::Retry {
-                                attempt,
-                                max_attempts,
-                                delay_ms: *delay_ms,
-                                error_message: message.clone(),
-                            }));
-                        }
-                        EventKind::ContextResult {
-                            answer: sawyer_runtime::context::ContextAnswer::Compacted { .. },
-                            ..
-                        } => {
-                            let prompts = self.options.compaction.as_ref().ok_or(
-                                "committed compaction has no supplied presentation prompts",
-                            )?;
-                            if let Some(info) = crate::context::committed_compaction(
-                                event,
-                                self.cp,
-                                &prompts.borrowed(),
-                            )? {
-                                if self.state.context_notice.is_some() {
-                                    return Err(
-                                        "a second context notice precedes a model reservation"
-                                            .to_string(),
-                                    );
-                                }
-                                self.state.context_notice = Some(ContextNotice::Compacted {
-                                    before: info.tokens_before,
-                                    after: info.tokens_after,
-                                    omitted: info.omission.omitted_messages,
-                                    truncated: info.omission.truncated_items,
-                                });
-                            }
-                            self.stage = DrainStage::Committed;
-                        }
-                        EventKind::ContextFailed { reason, .. } => {
-                            if self.state.context_notice.is_some() {
-                                return Err("a second context notice precedes a model reservation"
-                                    .to_string());
-                            }
-                            self.state.context_notice = Some(ContextNotice::Failed(reason.clone()));
-                            self.stage = DrainStage::Committed;
-                        }
-                        _ => {
-                            self.stage = DrainStage::Committed;
-                        }
+                        let message = crate::projection::decode(&cp.messages[index])?;
+                        yield AgentEvent::MessageStart { message: message.clone() };
+                        yield AgentEvent::MessageEnd { message };
+                        state.end.message_ended(cp, index, None)?;
                     }
                 }
-                DrainStage::IntentBegin { emit_notice } => {
-                    self.stage = if emit_notice {
-                        DrainStage::IntentNotice
-                    } else {
-                        DrainStage::Committed
-                    };
-                    if let Some(event) = self.state.begin_turn() {
-                        return Ok(Some(event));
-                    }
+            }
+        }
+    }
+
+    fn applied(self, id: &Id, sequence: u64, from: usize) -> Result<Option<usize>, String> {
+        let controls = self.cp.controls.records();
+        let Some(control) = controls
+            .binary_search_by_key(&sequence, |c| c.sequence)
+            .ok()
+            .and_then(|index| controls.get(index))
+            .filter(|c| &c.id == id)
+        else {
+            return Ok(None);
+        };
+        let message = match &control.kind {
+            ControlKind::Steer(m) | ControlKind::FollowUp(m) | ControlKind::Observation(m) => m,
+            _ => return Ok(None),
+        };
+        let index = self
+            .cp
+            .messages
+            .iter()
+            .enumerate()
+            .skip(from)
+            .find_map(|(i, m)| (m.id == message.id).then_some(i))
+            .ok_or("applied input is absent")?;
+        Ok(Some(index + 1))
+    }
+
+    fn compaction(self, state: &mut State, event: &Event) -> Result<(), String> {
+        let prompts = self
+            .options
+            .compaction
+            .as_ref()
+            .ok_or("committed compaction has no supplied presentation prompts")?;
+        if let Some(info) =
+            crate::context::committed_compaction(event, self.cp, &prompts.borrowed())?
+        {
+            state.notice(ContextNotice::Compacted {
+                before: info.tokens_before,
+                after: info.tokens_after,
+                omitted: info.omission.omitted_messages,
+                truncated: info.omission.truncated_items,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn committed(
+        self,
+        state: &'a mut State,
+    ) -> impl Stream<Item = Result<AgentEvent, String>> + 'a {
+        try_stream! {
+            let cp = self.cp;
+            state.presentation.check(cp).map_err(|e| e.to_string())?;
+            while let Some(event) = cp.events.get(state.event) {
+                let receipt = state.event;
+                state.event += 1;
+                if event.run != cp.run {
+                    continue;
                 }
-                DrainStage::IntentNotice => {
-                    self.stage = DrainStage::Committed;
-                    if let Some(notice) = self.state.context_notice.take() {
-                        return Ok(Some(notice.event()));
-                    }
-                }
-                DrainStage::Ordinary { through, after } => {
-                    match self.state.messages.next_through(
-                        self.cp,
-                        &self.state.presentation,
-                        through,
-                    )? {
-                        MessagePlan::CaughtUp => {
-                            self.stage = match after {
-                                AfterOrdinary::Committed => DrainStage::Committed,
-                                AfterOrdinary::ModelResultTools => DrainStage::Tools {
-                                    active: None,
-                                    after: AfterTools::Committed,
-                                },
-                            };
-                        }
-                        MessagePlan::ToolBarrier(_) => {
-                            self.stage = DrainStage::Tools {
-                                active: None,
-                                after: AfterTools::OrdinaryBarrier {
-                                    through,
-                                    after,
-                                    emitted: false,
-                                },
-                            };
-                        }
-                        MessagePlan::Message(index) => {
-                            if self.cp.messages[index].role == Role::Assistant {
-                                // This stage runs for the active Applied or ModelResult
-                                // event. Do not scan historical events for its source.
-                                let receipt = self
-                                    .state
-                                    .event
-                                    .checked_sub(1)
-                                    .ok_or("assistant receipt cursor is absent")?;
-                                let (operation, round) = match &self.cp.events[receipt].kind {
-                                    EventKind::ModelResult {
-                                        operation, round, ..
-                                    } if self.cp.messages[index].id
-                                        == assistant_message_id(operation.run, *round) =>
-                                    {
-                                        (operation.clone(), *round)
-                                    }
-                                    _ => {
-                                        return Err(
-                                            "assistant message has no committed result receipt"
-                                                .to_string(),
-                                        );
-                                    }
-                                };
-                                let target = ModelTarget::Ordinary {
-                                    index,
-                                    operation,
-                                    round,
-                                    source: FinalSource::Message {
-                                        index,
-                                        event: receipt,
-                                    },
-                                    through,
-                                    after,
-                                };
-                                self.stage = DrainStage::ModelStart(target);
-                                if let Some(event) = self.state.begin_turn() {
-                                    return Ok(Some(event));
-                                }
-                            } else if self.state.turn.is_some() {
-                                self.stage = DrainStage::Tools {
-                                    active: None,
-                                    after: AfterTools::OrdinaryNonAssistant {
-                                        index,
-                                        through,
-                                        after,
-                                    },
-                                };
-                            } else {
-                                self.stage = DrainStage::OrdinaryNonAssistantBegin {
-                                    index,
-                                    through,
-                                    after,
-                                };
+                match &event.kind {
+                    EventKind::Applied { id, sequence } => {
+                        if let Some(end) = self.applied(id, *sequence, state.messages.position())? {
+                            for await event in self.ordinary(state, end, receipt) {
+                                yield event?;
                             }
                         }
                     }
-                }
-                DrainStage::OrdinaryNonAssistantBegin {
-                    index,
-                    through,
-                    after,
-                } => {
-                    self.stage = DrainStage::OrdinaryNonAssistantStart {
-                        index,
-                        through,
-                        after,
-                    };
-                    if let Some(event) = self.state.begin_turn() {
-                        return Ok(Some(event));
-                    }
-                }
-                DrainStage::OrdinaryNonAssistantStart {
-                    index,
-                    through,
-                    after,
-                } => {
-                    let message = crate::projection::decode(&self.cp.messages[index])?;
-                    self.stage = DrainStage::OrdinaryNonAssistantEnd {
-                        index,
-                        through,
-                        after,
-                    };
-                    return Ok(Some(AgentEvent::MessageStart { message }));
-                }
-                DrainStage::OrdinaryNonAssistantEnd {
-                    index,
-                    through,
-                    after,
-                } => {
-                    let message = crate::projection::decode(&self.cp.messages[index])?;
-                    self.stage = DrainStage::OrdinaryNonAssistantRecord {
-                        index,
-                        through,
-                        after,
-                    };
-                    return Ok(Some(AgentEvent::MessageEnd { message }));
-                }
-                DrainStage::OrdinaryNonAssistantRecord {
-                    index,
-                    through,
-                    after,
-                } => {
-                    self.state.end.message_ended(self.cp, index)?;
-                    self.stage = DrainStage::Ordinary { through, after };
-                }
-                DrainStage::ModelStart(target) => {
-                    let cursor = self.state.model.committed(
-                        self.cp,
-                        target.operation(),
-                        target.source(),
-                        self.options.max_tokens,
-                    )?;
-                    self.stage = DrainStage::Model {
-                        cursor,
-                        target,
-                        record_end: false,
-                    };
-                }
-                DrainStage::Model {
-                    mut cursor,
-                    target,
-                    record_end,
-                } => {
-                    if record_end {
-                        match &target {
-                            ModelTarget::Ordinary { index, .. } => {
-                                self.state.end.message_ended(self.cp, *index)?;
-                            }
-                            ModelTarget::Interrupted { index, .. } => {
-                                self.state.end.interrupted_ended(self.cp, *index)?;
+                    EventKind::ModelIntent { .. } | EventKind::ContextIntent { .. } => {
+                        for await event in self.close_turn(state) {
+                            yield event?;
+                        }
+                        if let Some(event) = state.begin_turn() {
+                            yield event;
+                        }
+                        if matches!(event.kind, EventKind::ModelIntent { .. }) {
+                            if let Some(notice) = state.context_notice.take() {
+                                yield notice.event();
                             }
                         }
                     }
-                    match cursor.next()? {
-                        Some(event) => {
-                            let ended = matches!(event, AgentEvent::MessageEnd { .. });
-                            self.stage = DrainStage::Model {
-                                cursor,
-                                target,
-                                record_end: ended,
-                            };
-                            return Ok(Some(event));
+                    EventKind::ModelResult { operation, round, .. } => {
+                        let index = assistant_index(cp, *round)?;
+                        intent(cp, operation)?;
+                        for await event in self.ordinary(state, index + 1, receipt) {
+                            yield event?;
                         }
-                        None => match target {
-                            ModelTarget::Ordinary {
-                                operation,
-                                round,
-                                source,
-                                through,
-                                after,
-                                ..
-                            } => {
-                                let intent_index = intent(self.cp, &operation)?.0;
-                                self.state.turn = Some(VisibleTurn::new(
-                                    self.cp,
-                                    operation,
-                                    round,
-                                    intent_index,
-                                    source,
-                                )?);
-                                self.stage = DrainStage::Ordinary { through, after };
+                        for await event in self.tools(state) {
+                            yield event?;
+                        }
+                    }
+                    EventKind::StreamResolved { model, resolution: StreamResolution::Keep, .. } => {
+                        if let Some(index) = cp.interrupted.iter().rposition(|raw| &raw.operation == model) {
+                            let source = FinalSource::Interruption(index);
+                            for await event in self.model(state, model, None, source) {
+                                yield event?;
                             }
-                            ModelTarget::Interrupted {
-                                operation, source, ..
-                            } => {
-                                let (intent_index, round) = intent(self.cp, &operation)?;
-                                self.state.turn = Some(VisibleTurn::new(
-                                    self.cp,
-                                    operation,
-                                    round,
-                                    intent_index,
-                                    source,
-                                )?);
-                                self.stage = DrainStage::Committed;
-                            }
-                        },
+                        }
+                    }
+                    EventKind::ModelRetry { operation, round, delay_ms, message, .. } => {
+                        yield state.retry(cp, operation, *round, *delay_ms, message)?;
+                    }
+                    EventKind::ContextResult { answer: ContextAnswer::Compacted { .. }, .. } => {
+                        self.compaction(state, event)?;
+                    }
+                    EventKind::ContextFailed { reason, .. } => {
+                        state.notice(ContextNotice::Failed(reason.clone()))?;
+                    }
+                    _ => {}
+                }
+            }
+            for await event in self.tools(state) {
+                yield event?;
+            }
+        }
+    }
+
+    fn failure(
+        self,
+        mut state: State,
+        error: String,
+        sink: &'a impl ProjectionSink,
+    ) -> impl Stream<Item = AgentEvent> + 'a {
+        stream! {
+            let cp = self.cp;
+            state.presentation.fail();
+            let mut projection_failed = false;
+            for await event in self.tools(&mut state) {
+                match event {
+                    Ok(event) => yield event,
+                    Err(error) => {
+                        projection_failed = true;
+                        sink.on_projection_error(&error);
+                        break;
                     }
                 }
-                DrainStage::Tools { active, mut after } => match active {
-                    None => {
-                        let round = self
-                            .state
-                            .presentation
-                            .current_round(self.cp)
-                            .map_err(|e| e.to_string())?;
-                        let catalog =
-                            self.state
-                                .round_catalog(&self.options.lists, self.cp, round)?;
-                        match drain::next_tool(
-                            &mut self.state.presentation,
-                            self.cp,
-                            &catalog,
-                            self.options.mode,
-                        )
-                        .map_err(|e| e.to_string())?
-                        {
-                            Some(plan) => {
-                                let position = match &plan {
-                                    ToolPlan::Start(p)
-                                    | ToolPlan::Final(p)
-                                    | ToolPlan::Recovery(p) => *p,
-                                };
-                                if self.state.presentation.began() && self.state.turn.is_none() {
-                                    let (index, event, operation, intent_index) =
-                                        assistant(self.cp, position.round)?;
-                                    if index >= self.state.presentation.message_baseline() {
-                                        return Err(
-                                            "new tool round precedes its assistant MessageEnd"
-                                                .to_string(),
-                                        );
-                                    }
-                                    self.state.turn = Some(VisibleTurn::new(
-                                        self.cp,
-                                        operation,
-                                        position.round,
-                                        intent_index,
-                                        FinalSource::Message { index, event },
-                                    )?);
-                                }
-                                if let Some(event) = self.state.begin_turn() {
-                                    if let AfterTools::OrdinaryBarrier { emitted, .. } = &mut after
-                                    {
-                                        *emitted = true;
-                                    }
-                                    self.stage = DrainStage::Tools {
-                                        active: Some(ActiveTool::Plan(plan)),
-                                        after,
-                                    };
-                                    return Ok(Some(event));
-                                }
-                                self.stage = DrainStage::Tools {
-                                    active: Some(ActiveTool::Plan(plan)),
-                                    after,
-                                };
-                            }
-                            None => match after {
-                                AfterTools::Done => return Ok(None),
-                                AfterTools::Committed => {
-                                    self.stage = DrainStage::Committed;
-                                }
-                                AfterTools::Intent { emit_notice } => {
-                                    self.stage = DrainStage::IntentBegin { emit_notice };
-                                    if let Some(event) = self.state.end_turn(self.cp)? {
-                                        return Ok(Some(event));
-                                    }
-                                }
-                                AfterTools::OrdinaryBarrier {
-                                    through,
-                                    after,
-                                    emitted,
-                                } => {
-                                    if !emitted {
-                                        return Err(
-                                            "ordinary message is blocked by an unpresented tool result"
-                                                .to_string(),
-                                        );
-                                    }
-                                    self.stage = DrainStage::Ordinary { through, after };
-                                }
-                                AfterTools::OrdinaryNonAssistant {
-                                    index,
-                                    through,
-                                    after,
-                                } => {
-                                    self.stage = DrainStage::OrdinaryNonAssistantBegin {
-                                        index,
-                                        through,
-                                        after,
-                                    };
-                                    if let Some(event) = self.state.end_turn(self.cp)? {
-                                        return Ok(Some(event));
-                                    }
-                                }
+            }
+            if let Some(notice) = state.context_notice.take() {
+                yield notice.event();
+            }
+            match state.end_turn(cp) {
+                Ok(Some(event)) => yield event,
+                Ok(None) => {}
+                Err(error) => {
+                    projection_failed = true;
+                    sink.on_projection_error(&error);
+                }
+            }
+            let reported = !projection_failed && state.presentation.report_error(cp)
+                .unwrap_or_else(|error| {
+                    sink.on_projection_error(&error.to_string());
+                    false
+                });
+            yield AgentEvent::RunError { error };
+            // A bad payload cannot satisfy the reducer's end guard. Still close
+            // a started invocation with only the messages that reached MessageEnd.
+            let mut close = state.presentation.began();
+            if reported {
+                match state.presentation.end(cp) {
+                    Ok(Some(began)) => close = began,
+                    Ok(None) => {}
+                    Err(error) => sink.on_projection_error(&error.to_string()),
+                }
+            }
+            if close {
+                let messages = state.end.messages(cp).unwrap_or_else(|error| {
+                    sink.on_projection_error(&error);
+                    Vec::new()
+                });
+                yield AgentEvent::AgentEnd { messages };
+            }
+        }
+    }
+
+    fn finish(
+        self,
+        mut state: State,
+        terminal: Option<Terminal>,
+    ) -> impl Stream<Item = AgentEvent> + 'a {
+        stream! {
+            let cp = self.cp;
+            if let Some(outcome) = terminal {
+                if let Some(notice) = state.context_notice.take() {
+                    yield notice.event();
+                }
+                match state.end_turn(cp) {
+                    Ok(Some(event)) => yield event,
+                    Ok(None) => {}
+                    Err(error) => yield AgentEvent::RunError { error },
+                }
+                match outcome {
+                    Terminal::Budget if cp.rounds >= cp.limits.rounds => {
+                        match usize::try_from(cp.limits.rounds) {
+                            Ok(max_turns) => yield AgentEvent::MaxTurns { max_turns },
+                            Err(_) => yield AgentEvent::RunError {
+                                error: "round limit cannot be represented in an event".into(),
                             },
                         }
                     }
-                    Some(ActiveTool::Plan(plan)) => match plan {
-                        ToolPlan::Start(position) => {
-                            let event = render_tool::start(self.cp, position)?;
-                            if let AfterTools::OrdinaryBarrier { emitted, .. } = &mut after {
-                                *emitted = true;
-                            }
-                            self.stage = DrainStage::Tools {
-                                active: None,
-                                after,
-                            };
-                            return Ok(Some(event));
-                        }
-                        ToolPlan::Recovery(position) => {
-                            let event = render_tool::recovery(self.cp, position)?;
-                            if let AfterTools::OrdinaryBarrier { emitted, .. } = &mut after {
-                                *emitted = true;
-                            }
-                            self.stage = DrainStage::Tools {
-                                active: None,
-                                after,
-                            };
-                            return Ok(Some(event));
-                        }
-                        ToolPlan::Final(position) => {
-                            let cursor = ToolFinal::new(self.cp, position)?;
-                            self.stage = DrainStage::Tools {
-                                active: Some(ActiveTool::Final {
-                                    position,
-                                    cursor,
-                                    record_end: false,
-                                }),
-                                after,
-                            };
-                        }
-                    },
-                    Some(ActiveTool::Final {
-                        position,
-                        mut cursor,
-                        record_end,
-                    }) => {
-                        if record_end {
-                            self.state.end.tool_ended(self.cp, position)?;
-                            if let Some(turn) = &mut self.state.turn {
-                                turn.message_ended(self.cp, position)?;
-                            }
-                        }
-                        match cursor.next()? {
-                            Some(event) => {
-                                let ended = matches!(event, AgentEvent::MessageEnd { .. });
-                                if let AfterTools::OrdinaryBarrier { emitted, .. } = &mut after {
-                                    *emitted = true;
-                                }
-                                self.stage = DrainStage::Tools {
-                                    active: Some(ActiveTool::Final {
-                                        position,
-                                        cursor,
-                                        record_end: ended,
-                                    }),
-                                    after,
-                                };
-                                return Ok(Some(event));
-                            }
-                            None => {
-                                self.stage = DrainStage::Tools {
-                                    active: None,
-                                    after,
-                                };
-                            }
-                        }
+                    Terminal::Failed(error) if !state.end.failure_shown() => {
+                        yield AgentEvent::RunError { error };
                     }
+                    _ => {}
+                }
+            }
+            match state.presentation.end(cp) {
+                Ok(Some(true)) => match state.end.messages(cp) {
+                    Ok(messages) => yield AgentEvent::AgentEnd { messages },
+                    Err(error) => yield AgentEvent::RunError { error },
                 },
+                Ok(_) => {}
+                Err(error) => yield AgentEvent::RunError { error: error.to_string() },
             }
         }
     }
 }
 
-/// Private until the typed Host and the full wire/allocation fixtures are in.
-/// Construction captures the actual owned runner even before the first poll.
+#[derive(Default)]
+struct Invocation {
+    state: Option<State>,
+    terminal: Option<Terminal>,
+}
+
+impl Invocation {
+    fn drive<'a>(
+        &'a mut self,
+        runner: &'a mut OwnedRunner,
+        options: &'a Options,
+        stats: &'a Diagnostics,
+    ) -> impl Stream<Item = Result<AgentEvent, String>> + 'a {
+        try_stream! {
+            loop {
+                let output = runner.next().await
+                    .ok_or("execution stream ended without a terminal result")?;
+                stats.snapshot_reads.store(runner.snapshot_reads(), Ordering::Relaxed);
+                match output {
+                    Output::Error(error) => Err(error.to_string())?,
+                    Output::Started { .. } => {
+                        let cp = runner.last_snapshot()
+                            .ok_or("runner start has no committed observation")?;
+                        options.lists.resolve(&cp.policy_revision)
+                            .ok_or(super::host::UNKNOWN_LIST)?;
+                        // Bind before AgentStart so a failed recovery still closes the invocation.
+                        let state = self.state.insert(State::bind(cp));
+                        if state.presentation.began() {
+                            yield AgentEvent::AgentStart;
+                        }
+                        let observation = Observation { cp, options };
+                        for await event in observation.tools(state) {
+                            yield event?;
+                        }
+                    }
+                    Output::Host(frame) => {
+                        let state = self.state.as_mut().ok_or("host frame precedes runner start")?;
+                        let cp = runner.last_snapshot().ok_or("host frame precedes runner start")?;
+                        let observation = Observation { cp, options };
+                        if let Some(event) = observation.frame(state, frame)? {
+                            yield event;
+                        }
+                    }
+                    Output::NoWork(reason) => {
+                        if reason == SuccessorBlock::Budget {
+                            yield AgentEvent::RunBlocked {
+                                reason: include_str!("../../prompts/execution-budget-exhausted.md")
+                                    .trim_end().into(),
+                            };
+                        }
+                        break;
+                    }
+                    Output::Runtime(_) | Output::Finished(_) => {
+                        let cp = runner.last_snapshot()
+                            .ok_or("runner output has no committed observation")?;
+                        let state = self.state.as_mut()
+                            .ok_or("committed output precedes runner start")?;
+                        let observation = Observation { cp, options };
+                        for await event in observation.committed(state) {
+                            yield event?;
+                        }
+                        if let Output::Finished(outcome) = output {
+                            self.terminal = Some(outcome);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The stream owns the runner even before the first poll.
 pub(super) fn run<H>(
     owner: Owner,
     host: Arc<H>,
@@ -955,124 +778,38 @@ where
         snapshot_reads: AtomicUsize::new(0),
     });
     let stats = diagnostics.clone();
-    let stream = AgentEventStream::new(async_stream::stream! {
-        let mut state:Option<State>=None;
-        let mut last=None;
-        let mut terminal=None;
-        let failure='run:loop {
-            let Some(output)=runner.next().await else {break Some("execution stream ended without a terminal result".to_string());};
-            stats.snapshot_reads.store(runner.snapshot_reads(),Ordering::Relaxed);
-            match output {
-                Output::Error(error)=>break Some(error.to_string()),
-                Output::Started{..}=>{
-                    let Some(cp)=runner.last_snapshot().cloned() else {break Some("runner start has no committed observation".into());};
-                    if options.lists.resolve(&cp.policy_revision).is_none() {
-                        break Some(super::host::UNKNOWN_LIST.into());
-                    }
-                    // Retain the bound observation before yielding anything.
-                    // A projection error during this initial recovery drain
-                    // must still close the AgentStart already seen by callers.
-                    let bound=state.insert(State::bind(&cp));
-                    last=Some(cp.clone());
-                    if bound.presentation.began(){yield AgentEvent::AgentStart;}
-                    {
-                        let mut drain = bound.drain_tools(&cp, &options);
-                        while let Some(event) = drain.next_event().transpose() {
-                            match event {
-                                Ok(event) => yield event,
-                                Err(e) => break 'run Some(e),
-                            }
-                        }
-                    }
-                }
-                Output::Host(frame)=>{
-                    let (Some(state),Some(cp))=(&mut state,&last) else {break Some("host frame precedes runner start".into());};
-                    match frame {
-                        HostFrame::Fault(error)=>break Some(error.to_string()),
-                        HostFrame::Model{operation,event}=>{if let Some(event)=state.model.frame(cp,operation,event){yield event;}},
-                        HostFrame::Tool{operation,output}=>{
-                            let round=match state.presentation.current_round(cp){Ok(round)=>round,Err(e)=>break Some(e.to_string())};
-                            let catalog=match state.round_catalog(&options.lists,cp,round){Ok(catalog)=>catalog,Err(e)=>break Some(e)};
-                            let mode=catalog.round_mode(cp,round,options.mode);
-                            match state.tool.progress(&mut state.presentation,cp,mode,&operation,output){Ok(Some(event))=>yield event,Ok(None)=>{},Err(e)=>break Some(e)}
-                        }
-                    }
-                }
-                Output::NoWork(reason)=>{
-                    if reason==SuccessorBlock::Budget {yield AgentEvent::RunBlocked{reason:include_str!("../../prompts/execution-budget-exhausted.md").trim_end().into()};}
-                    break None;
-                }
-                Output::Runtime(_)|Output::Finished(_)=>{
-                    let Some(cp)=runner.last_snapshot().cloned() else {break Some("runner output has no committed observation".into());};
-                    last=Some(cp.clone());
-                    let Some(state)=&mut state else {break Some("committed output precedes runner start".into());};
-                    {
-                        let mut drain = state.drain_committed(&cp, &options);
-                        while let Some(event) = drain.next_event().transpose() {
-                            match event {
-                                Ok(event) => yield event,
-                                Err(e) => break 'run Some(e),
-                            }
-                        }
-                    }
-                    if let Output::Finished(outcome)=output {terminal=Some(outcome);break None;}
+    let stream = AgentEventStream::new(stream! {
+        let mut invocation = Invocation::default();
+        let mut failure = None;
+        for await event in invocation.drive(&mut runner, &options, &stats) {
+            match event {
+                Ok(event) => yield event,
+                Err(error) => {
+                    failure = Some(error);
+                    break;
                 }
             }
-        };
-        // This also covers projection errors: release before failure flush.
+        }
+        // Keep the last committed snapshot but release ownership before any failure flush.
+        let last = runner.last_snapshot().cloned();
         drop(runner);
-        let (Some(mut state),Some(cp))=(state,last) else {if let Some(error)=failure {yield AgentEvent::RunError{error};}return;};
-        stats.counts.rejected_frames.store(state.model.rejected_frames()+state.tool.rejected_frames(),Ordering::Relaxed);
-        if failure.is_some(){state.presentation.fail();}
-        if let Some(error)=failure {
-            let mut projection_failed=false;
-            {
-                let mut drain = state.drain_tools(&cp, &options);
-                while let Some(event) = drain.next_event().transpose() {
-                    match event {
-                        Ok(event) => yield event,
-                        Err(error) => {
-                            projection_failed = true;
-                            sink.on_projection_error(&error);
-                            break;
-                        }
-                    }
-                }
-            }
-            if let Some(notice)=state.context_notice.take(){yield notice.event();}
-            match state.end_turn(&cp){Ok(Some(event))=>yield event,Ok(None)=>{},Err(error)=>{projection_failed=true;sink.on_projection_error(&error)}}
-            let modeled_failure=if projection_failed {false} else {
-                match state.presentation.report_error(&cp){Ok(reported)=>reported,Err(error)=>{sink.on_projection_error(&error.to_string());false}}
-            };
-            yield AgentEvent::RunError{error};
-            // Projectability is outside the reducer model. A fatal adapter
-            // closure cannot mark undecodable pending finals as presented, but
-            // must close the public invocation after its original RunError.
-            let close=if modeled_failure {
-                match state.presentation.end(&cp){Ok(Some(began))=>began,Ok(None)=>state.presentation.began(),Err(error)=>{sink.on_projection_error(&error.to_string());state.presentation.began()}}
-            } else {state.presentation.began()};
-            if close {
-                let messages=match state.end.messages(&cp){
-                    Ok(messages)=>messages,
-                    Err(error)=>{sink.on_projection_error(&error);Vec::new()},
-                };
-                yield AgentEvent::AgentEnd{messages};
+        let (Some(state), Some(cp)) = (invocation.state, last) else {
+            if let Some(error) = failure {
+                yield AgentEvent::RunError { error };
             }
             return;
-        } else if let Some(outcome)=terminal {
-            if let Some(notice)=state.context_notice.take(){yield notice.event();}
-            match state.end_turn(&cp){Ok(Some(event))=>yield event,Ok(None)=>{},Err(error)=>yield AgentEvent::RunError{error}}
-            if outcome==Terminal::Budget && cp.rounds >= cp.limits.rounds {
-                    match usize::try_from(cp.limits.rounds) {
-                        Ok(max_turns) => yield AgentEvent::MaxTurns{max_turns},
-                        Err(_) => yield AgentEvent::RunError{error:"round limit cannot be represented in an event".into()},
-                    }
+        };
+        let rejected = state.model.rejected_frames() + state.tool.rejected_frames();
+        stats.counts.rejected_frames.store(rejected, Ordering::Relaxed);
+        let observation = Observation { cp: &cp, options: &options };
+        if let Some(error) = failure {
+            for await event in observation.failure(state, error, &sink) {
+                yield event;
             }
-            if let Terminal::Failed(error)=outcome {if !state.end.failure_shown(){yield AgentEvent::RunError{error};}}
-        }
-        match state.presentation.end(&cp) {
-            Ok(Some(true))=>match state.end.messages(&cp){Ok(messages)=>yield AgentEvent::AgentEnd{messages},Err(error)=>yield AgentEvent::RunError{error}},
-            Ok(_)=>{},Err(error)=>yield AgentEvent::RunError{error: error.to_string()},
+        } else {
+            for await event in observation.finish(state, invocation.terminal) {
+                yield event;
+            }
         }
     });
     (stream, diagnostics)

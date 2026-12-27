@@ -14,6 +14,7 @@ use sawyer_runtime::{
 };
 use sawyer_runtime_interfaces::{AbortSignal, SimpleStreamOptions};
 use sawyer_runtime_messages::{AssistantMessage, Context, Message, Model, ThinkingLevel};
+use serde::Deserialize;
 
 /// Consumer policy and effects. Bounds and history come from the kernel request.
 pub struct Inputs<'a> {
@@ -168,12 +169,11 @@ pub fn committed_compaction(
     let [message] = summary.as_slice() else {
         return Err("committed compaction needs one summary message".into());
     };
-    let stored: StoredCompaction = serde_json::from_value(
+    let stored = StoredCompaction::deserialize(
         message
             .metadata
             .get(COMPACTION)
-            .ok_or("committed compaction metadata is absent")?
-            .clone(),
+            .ok_or("committed compaction metadata is absent")?,
     )
     .map_err(|e| e.to_string())?;
     let sawyer_runtime_messages::Message::User(sawyer_runtime_messages::UserMessage {

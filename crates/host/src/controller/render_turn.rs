@@ -1,22 +1,25 @@
 //! Per-turn visible positions. Results enter this cursor only after their
 //! MessageEnd was yielded, never merely because the reducer selected a final.
-//! Projection reads the saved committed observation; no result body is cached.
+//! The open turn shares decoded finals with AgentEnd until TurnEnd.
 use super::{
     presentation::ToolPosition,
     render_model::{committed_message, FinalSource},
-    render_tool::{completed_message, has_final},
+    render_tool::has_final,
 };
 use crate::events::AgentEvent;
 use sawyer_runtime::{
     checkpoint::Checkpoint,
     protocol::{EventKind, OperationId},
 };
+use sawyer_runtime_messages::{Message, ToolResultMessage};
+use std::sync::Arc;
 
 pub(super) struct VisibleTurn {
     operation: OperationId,
     round: u64,
     source: FinalSource,
-    results: Vec<ToolPosition>,
+    assistant: Option<Arc<Message>>,
+    results: Vec<(ToolPosition, Arc<ToolResultMessage>)>,
 }
 impl VisibleTurn {
     /// Bind an assistant source only after its committed final was emitted, or
@@ -29,19 +32,30 @@ impl VisibleTurn {
         round: u64,
         intent: usize,
         source: FinalSource,
+        assistant: Option<Arc<Message>>,
     ) -> Result<Self, String> {
         let Some(event) = cp.events.get(intent) else {
             return Err("turn model intent is absent".into());
         };
-        if !matches!(&event.kind, EventKind::ModelIntent { operation: expected, round: expected_round, .. } | EventKind::ModelRetry { operation: expected, round: expected_round, .. } if expected == &operation && *expected_round == round)
-        {
-            return Err("turn differs from its model intent".into());
+        match &event.kind {
+            EventKind::ModelIntent {
+                operation: expected,
+                round: expected_round,
+                ..
+            }
+            | EventKind::ModelRetry {
+                operation: expected,
+                round: expected_round,
+                ..
+            } if expected == &operation && *expected_round == round => {}
+            _ => return Err("turn differs from its model intent".into()),
         }
         committed_message(cp, &operation, source)?;
         Ok(Self {
             operation,
             round,
             source,
+            assistant,
             results: Vec::new(),
         })
     }
@@ -52,16 +66,17 @@ impl VisibleTurn {
         &mut self,
         cp: &Checkpoint,
         position: ToolPosition,
+        message: Arc<ToolResultMessage>,
     ) -> Result<(), String> {
         self.check(cp, position)?;
         if self
             .results
             .last()
-            .is_some_and(|p| p.index >= position.index)
+            .is_some_and(|(p, _)| p.index >= position.index)
         {
             return Err("turn results are not in presentation order".into());
         }
-        self.results.push(position);
+        self.results.push((position, message));
         Ok(())
     }
 
@@ -87,12 +102,15 @@ impl VisibleTurn {
     }
 
     pub(super) fn end(self, cp: &Checkpoint) -> Result<AgentEvent, String> {
-        let message =
-            crate::projection::display(committed_message(cp, &self.operation, self.source)?)?;
+        let raw = committed_message(cp, &self.operation, self.source)?;
+        let message = match &self.assistant {
+            Some(message) => message.as_ref().clone(),
+            None => crate::projection::display(raw)?,
+        };
         let mut tool_results = Vec::with_capacity(self.results.len());
-        for position in &self.results {
+        for (position, result) in &self.results {
             self.check(cp, *position)?;
-            tool_results.push(completed_message(&cp.tools[position.index])?);
+            tool_results.push(result.as_ref().clone());
         }
         Ok(AgentEvent::TurnEnd {
             message,

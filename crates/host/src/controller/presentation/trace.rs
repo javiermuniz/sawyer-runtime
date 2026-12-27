@@ -252,16 +252,16 @@ impl PresentationDriver {
             Publish(c:usize)=>{
                 let cp=self.facts.checkpoint();let mode=self.mode();
                 let at=self.observer.as_mut().unwrap().next_final(&cp,mode)?.unwrap();assert_eq!(at.index,c);
-                let mut cursor = render_tool::ToolFinal::new(&cp, at).unwrap();
-                let kind = match cursor.next().unwrap().unwrap() {
+                let mut cursor = render_tool::ToolFinal::new(&cp, at).unwrap().events();
+                let kind = match cursor.next().unwrap() {
                     AgentEvent::ToolExecutionSkipped { .. } => "skip",
                     AgentEvent::ToolExecutionEnd { .. } => "end",
                     other => panic!("unexpected tool final: {other:?}"),
                 };
                 self.emit(c as i64,kind);
-                assert!(matches!(cursor.next().unwrap(), Some(AgentEvent::MessageStart { .. })));
-                assert!(matches!(cursor.next().unwrap(), Some(AgentEvent::MessageEnd { .. })));
-                assert!(cursor.next().unwrap().is_none());
+                assert!(matches!(cursor.next(), Some(AgentEvent::MessageStart { .. })));
+                assert!(matches!(cursor.next(), Some(AgentEvent::MessageEnd { .. })));
+                assert!(cursor.next().is_none());
                 self.emit(c as i64,"message");
             },
             ReportError=>{

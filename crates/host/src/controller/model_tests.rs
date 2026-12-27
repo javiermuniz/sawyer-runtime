@@ -591,7 +591,7 @@ fn assert_length_call_policy(policy: TruncatedCalls) -> serde_json::Value {
         )
         .unwrap();
     let mut surface = ModelSurface::default();
-    let mut cursor = surface
+    let final_message = surface
         .committed(
             &cp,
             &operation,
@@ -603,7 +603,7 @@ fn assert_length_call_policy(policy: TruncatedCalls) -> serde_json::Value {
         )
         .unwrap();
     let mut events = vec![];
-    while let Some(e) = cursor.next().unwrap() {
+    for e in final_message.events() {
         events.push(serde_json::to_value(e).unwrap());
     }
     assert_eq!(events[1]["message"]["stopReason"], "length");
