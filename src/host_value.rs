@@ -9,7 +9,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::{borrow::Cow, io};
 
-#[derive(Clone, Debug)]
+/// Equality compares the stored representation. Use [`Self::same_content`] to read pinned text.
+#[derive(Clone, Debug, PartialEq)]
 pub enum NamespaceRecord {
     Json(Record<Value>),
     Pinned(PinnedText),
@@ -27,19 +28,14 @@ impl NamespaceRecord {
             _ => false,
         }
     }
-    fn equals_json(&self, value: &Value) -> bool {
-        match self {
-            Self::Json(v) => **v == *value,
-            Self::Pinned(p) => value.as_str().is_some_and(|s| p.matches(s)),
-        }
-    }
-}
-impl PartialEq for NamespaceRecord {
-    fn eq(&self, other: &Self) -> bool {
+    /// Compare logical values across storage formats. Return any read or digest error.
+    pub fn same_content(&self, other: &Self) -> io::Result<bool> {
         match (self, other) {
-            (Self::Json(a), Self::Json(b)) => a == b,
-            (Self::Pinned(a), Self::Pinned(b)) => a == b,
-            (Self::Json(a), b) | (b, Self::Json(a)) => b.equals_json(a),
+            (Self::Json(a), Self::Json(b)) => Ok(a == b),
+            (Self::Pinned(a), Self::Pinned(b)) => a.same_content(b),
+            (Self::Json(a), Self::Pinned(b)) | (Self::Pinned(b), Self::Json(a)) => {
+                a.as_str().map_or(Ok(false), |s| b.matches_io(s))
+            }
         }
     }
 }
@@ -206,12 +202,9 @@ impl PartialEq<Value> for HostValue {
             (Self::Other(value), other) => **value == *other,
             (Self::Object(object), Value::Object(other)) => {
                 object.len() == other.len()
-                    && other.iter().all(|(key, value)| {
-                        object
-                            .records()
-                            .get(key)
-                            .is_some_and(|r| r.equals_json(value))
-                    })
+                    && other
+                        .iter()
+                        .all(|(key, value)| object.get_inline(key) == Some(value))
             }
             _ => false,
         }

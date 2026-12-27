@@ -128,11 +128,16 @@ impl Inner {
             return;
         };
         for (key, record) in records.records() {
-            // Equality checks every decoded byte and the digest on the same handle.
-            if matches!(record, NamespaceRecord::Pinned(_))
-                && self.profile.pin_text_namespace(key)
-                && host.records().get(key) == Some(record)
+            if !matches!(record, NamespaceRecord::Pinned(_))
+                || !self.profile.pin_text_namespace(key)
             {
+                continue;
+            }
+            let Some(inline) = host.records().get(key) else {
+                continue;
+            };
+            // Pinning is optional. A read error leaves the validated inline value intact.
+            if let Ok(true) = inline.same_content(record) {
                 host.insert_shared(key.clone(), record.clone());
             }
         }

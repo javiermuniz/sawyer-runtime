@@ -39,7 +39,7 @@ impl Host for ControllerHost {
     fn delay(&self, milliseconds: u64) -> Self::Delay {
         (self.delay)(milliseconds)
     }
-    fn perform(&self, effect: Effect, snapshot: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, snapshot: Arc<Checkpoint>) -> Self::Operation {
         match effect {
             // The request has the tools and the system text of one list:
             // the list that the policy revision of its snapshot names.

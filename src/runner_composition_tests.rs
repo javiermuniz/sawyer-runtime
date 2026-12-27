@@ -230,11 +230,13 @@ fn check(runtime: &Runtime, owner: &Owner, saved: &Saved, effect: Effect, comple
     let mut expected = before.clone();
     let result = apply_completion(&mut expected, op.clone(), completion.clone());
     let expected_effect = match result {
-        Ok(Some(action)) => Ok(action),
-        Ok(None) => expected.advance_action(owner.token()),
+        Ok((_, Some(action))) => Ok(action),
+        Ok((_, None)) => expected.advance_action(owner.token()),
         Err(error) => Err(error),
     };
-    let actual = owner.complete_and_advance_action(|cp| apply_completion(cp, op, completion));
+    let actual = owner
+        .complete_and_advance_action(|cp| apply_completion(cp, op, completion))
+        .map(|(_, action)| action);
     assert_eq!(
         actual.as_ref().map_err(ToString::to_string),
         expected_effect.as_ref().map_err(ToString::to_string)
@@ -345,6 +347,7 @@ fn check_case(case: u8, text: &str) {
                     apply_completion(cp, op, Completion::Model(Err(failure(true, case != 15))))
                 })
                 .unwrap()
+                .1
                 .unwrap();
             let resolution = Effect::from(resolution);
             assert!(matches!(resolution, Effect::ResolveStream { .. }));
@@ -593,7 +596,7 @@ impl super::Host for Scripted {
     fn delay(&self, _: u64) -> Self::Delay {
         futures::future::ready(())
     }
-    fn perform(&self, effect: Effect, snapshot: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, snapshot: Arc<Checkpoint>) -> Self::Operation {
         let observed = self.observed.lock().unwrap();
         let events = snapshot.events.to_vec();
         let later = observed
@@ -793,7 +796,7 @@ impl super::Host for ParallelHost {
     fn delay(&self, _: u64) -> Self::Delay {
         futures::future::ready(())
     }
-    fn perform(&self, effect: Effect, _: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, _: Arc<Checkpoint>) -> Self::Operation {
         use futures::{stream, StreamExt};
         let completion = match &effect {
             Effect::Model { .. } => Completion::Model(Ok(answer(2, "parallel"))),
@@ -883,7 +886,7 @@ fn live_authorization_eof_releases_the_host_before_its_only_receipt() {
         fn delay(&self, _: u64) -> Self::Delay {
             unreachable!()
         }
-        fn perform(&self, _: Effect, _: Checkpoint) -> Self::Operation {
+        fn perform(&self, _: Effect, _: Arc<Checkpoint>) -> Self::Operation {
             let resource = self.0.clone();
             futures::stream::poll_fn(move |_| {
                 assert_eq!(Arc::strong_count(&resource), 3);
@@ -901,7 +904,7 @@ fn live_authorization_eof_releases_the_host_before_its_only_receipt() {
     let mut stream = Box::pin(super::perform_operation(
         host.clone(),
         effect,
-        runtime.snapshot().unwrap(),
+        runtime.snapshot_shared().unwrap(),
         0,
         None,
     ));
@@ -974,7 +977,7 @@ fn completed_operation_releases_progress_and_host_stream_before_receipt_delivery
         fn delay(&self, _: u64) -> Self::Delay {
             futures::future::ready(())
         }
-        fn perform(&self, _: Effect, _: Checkpoint) -> Operation {
+        fn perform(&self, _: Effect, _: Arc<Checkpoint>) -> Operation {
             Operation {
                 frames: [
                     Frame::Output(()),
@@ -1018,8 +1021,13 @@ fn completed_operation_releases_progress_and_host_stream_before_receipt_delivery
             life: life.clone(),
             result: result.clone(),
         });
-        let operation =
-            super::perform_operation(host, effect.clone(), runtime.snapshot().unwrap(), 0, None);
+        let operation = super::perform_operation(
+            host,
+            effect.clone(),
+            runtime.snapshot_shared().unwrap(),
+            0,
+            None,
+        );
         let mut operation = Box::pin(operation);
         block_on(async {
             assert!(matches!(

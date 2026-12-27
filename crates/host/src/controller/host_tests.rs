@@ -1164,7 +1164,7 @@ impl Host for InvalidAuthorize {
     fn delay(&self, n: u64) -> Self::Delay {
         self.0.delay(n)
     }
-    fn perform(&self, mut effect: Effect, cp: Checkpoint) -> Self::Operation {
+    fn perform(&self, mut effect: Effect, cp: Arc<Checkpoint>) -> Self::Operation {
         if let Effect::Authorize { call, .. } = &mut effect {
             call.arguments = Arguments::Invalid {
                 raw: "bad".into(),

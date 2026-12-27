@@ -167,7 +167,7 @@ fn merged(explicit: StreamOptions, generated: SimpleStreamOptions) -> SimpleStre
 }
 pub(crate) fn perform(
     inputs: Arc<Inputs>,
-    snapshot: Checkpoint,
+    snapshot: Arc<Checkpoint>,
     request: ContextRequest,
     clock: Clock,
 ) -> BoxStream<'static, Frame<HostFrame>> {

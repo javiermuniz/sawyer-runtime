@@ -1,4 +1,4 @@
-//! Imported source provenance and its projection. No filesystem access.
+//! Imported source provenance and its projection. Pinned sources use the open file.
 use super::*;
 use crate::session::legacy::{LegacyDocument, LegacyFacts};
 
@@ -111,6 +111,20 @@ pub(super) fn validate_open(cp: &Checkpoint) -> Result<(), ArchiveError> {
     Ok(())
 }
 
+/// Read pinned bytes only when the stored representations differ.
+pub(super) fn same_record_content(
+    old: Option<&NamespaceRecord>,
+    new: Option<&NamespaceRecord>,
+) -> Result<bool, ArchiveError> {
+    if old == new {
+        return Ok(true);
+    }
+    match (old, new) {
+        (Some(a), Some(b)) => a.same_content(b).map_err(|e| invalid(e.to_string())),
+        _ => Ok(false),
+    }
+}
+
 pub(super) fn validate_commit_hosts(
     before: Option<&sawyer_runtime::host_value::HostValue>,
     after: &Checkpoint,
@@ -133,7 +147,7 @@ pub(super) fn validate_commit_hosts(
     let old_record = source_record_from_host(before);
     let new_record = source_record(after);
     // No later installation, removal or mutation of source provenance.
-    if old_record != new_record {
+    if !same_record_content(old_record, new_record)? {
         return Err(invalid("legacy source changed"));
     }
     let old = seed_from_host(before)?;

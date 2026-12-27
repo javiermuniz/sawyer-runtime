@@ -18,7 +18,7 @@ impl Host for MixedHost {
     fn delay(&self, n: u64) -> Self::Delay {
         self.inner.delay(n)
     }
-    fn perform(&self, effect: Effect, cp: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, cp: Arc<Checkpoint>) -> Self::Operation {
         match effect {
             Effect::Execute(d) if d.grant.call.id.0 == "call:0" => {
                 let gate = self.gate.lock().unwrap().take().unwrap();

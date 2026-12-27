@@ -44,7 +44,11 @@ impl Host for Script {
     fn delay(&self, _: u64) -> BoxFuture<'static, ()> {
         Box::pin(async {})
     }
-    fn perform(&self, effect: Effect, snapshot: Checkpoint) -> BoxStream<'static, Frame<String>> {
+    fn perform(
+        &self,
+        effect: Effect,
+        snapshot: Arc<Checkpoint>,
+    ) -> BoxStream<'static, Frame<String>> {
         let completion = match effect {
             Effect::Model { round, .. } => {
                 let content = if round == 1 {
@@ -308,9 +312,13 @@ impl Host for PartialScript {
     fn delay(&self, _: u64) -> Self::Delay {
         Box::pin(async {})
     }
-    fn perform(&self, effect: Effect, snapshot: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, snapshot: Arc<Checkpoint>) -> Self::Operation {
         let completion = match effect {
             Effect::Model { .. } if snapshot.interrupted.is_empty() => {
+                assert!(Arc::ptr_eq(
+                    &snapshot,
+                    &self.runtime.snapshot_shared().unwrap()
+                ));
                 self.calls.lock().unwrap().push("partial model");
                 let partial = Message {
                     id: Id("partial".into()),
@@ -321,8 +329,8 @@ impl Host for PartialScript {
                 self.runtime
                     .admit(AdmittedControl {
                         id: Id("steer".into()),
-                        lane: snapshot.lane,
-                        scope: snapshot.scope,
+                        lane: snapshot.lane.clone(),
+                        scope: snapshot.scope.clone(),
                         principal: "operator".into(),
                         kind: ControlKind::Steer(Message {
                             id: Id("redirect".into()),
@@ -410,7 +418,7 @@ impl Host for HangingModel {
     fn delay(&self, _: u64) -> Self::Delay {
         Box::pin(async {})
     }
-    fn perform(&self, effect: Effect, _: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, _: Arc<Checkpoint>) -> Self::Operation {
         assert!(matches!(
             effect,
             Effect::Model { .. } | Effect::PrepareContext(_)
@@ -555,7 +563,7 @@ impl Host for Interruptible {
     fn delay(&self, _: u64) -> Self::Delay {
         Box::pin(futures::future::pending())
     }
-    fn perform(&self, effect: Effect, _: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, _: Arc<Checkpoint>) -> Self::Operation {
         match effect {
             Effect::Model { .. } => {
                 *self.calls.lock().unwrap() += 1;
@@ -749,7 +757,7 @@ impl Host for Controlled {
     fn delay(&self, _: u64) -> Self::Delay {
         Box::pin(async {})
     }
-    fn perform(&self, effect: Effect, _: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, _: Arc<Checkpoint>) -> Self::Operation {
         match effect {
             Effect::Model { .. } => match self.model.lock().unwrap().take() {
                 Some(receiver) => Box::pin(stream::once(async move {
@@ -1051,7 +1059,7 @@ impl Host for ApprovalGate {
     fn delay(&self, milliseconds: u64) -> Self::Delay {
         self.script.delay(milliseconds)
     }
-    fn perform(&self, effect: Effect, snapshot: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, snapshot: Arc<Checkpoint>) -> Self::Operation {
         if let Effect::Authorize { operation, .. } = effect {
             let (send, receive) = futures::channel::oneshot::channel();
             self.calls.lock().unwrap().push((operation, send));

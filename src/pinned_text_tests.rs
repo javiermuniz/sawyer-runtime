@@ -41,10 +41,16 @@ proptest! {
         prop_assert_eq!(&streamed, &text);
         let single = write_range(&mut file, std::slice::from_ref(&text));
         let end = file.stream_position().unwrap();
-        prop_assert_eq!(&p,&single);
+        prop_assert_eq!(p == single, parts.len() == 1);
+        prop_assert!(p.same_content(&single).unwrap());
         let host = host(p.clone());
         let value = json!({"branch":text,"policy": true});
-        prop_assert!(host == value);
+        prop_assert!(host != value);
+        let pinned = &host.as_object().unwrap().records()["branch"];
+        let inline = NamespaceRecord::from(value["branch"].clone());
+        prop_assert!(pinned != &inline);
+        prop_assert!(pinned.same_content(&inline).unwrap());
+        prop_assert!(inline.same_content(pinned).unwrap());
         prop_assert_eq!(serde_json::to_value(&host).unwrap(), value);
         prop_assert_eq!(host.read_text("branch").unwrap().unwrap(), text.as_str());
 
@@ -82,6 +88,9 @@ fn platform_read_after_path_replacement_uses_the_original_file() {
 fn platform_damaged_archive_refuses_reads_and_inline_edits() {
     let mut file = NamedTempFile::new().unwrap();
     let p = write_range(&mut file, &["b".into()]);
+    let same = write_range(&mut file, &["b".into()]);
+    let other = write_range(&mut file, &["x".into()]);
+    assert!(!p.same_content(&other).unwrap());
     let mut host = host(p.clone());
     assert_eq!(host.read_text("branch").unwrap().unwrap(), "b");
     // Change valid text without changing its length, shape, or file identity.
@@ -90,6 +99,14 @@ fn platform_damaged_archive_refuses_reads_and_inline_edits() {
     assert!(host.inline("branch").is_err());
     assert!(host.inline_mut("branch").is_err());
     assert!(host.as_object().unwrap().records().contains_key("branch"));
+    assert_eq!(p, same);
+    assert_ne!(p, other);
+    assert!(p.same_content(&same).is_err());
+    assert!(p.same_content(&other).is_err());
+    let record = &host.as_object().unwrap().records()["branch"];
+    let inline = NamespaceRecord::from(json!("b"));
+    assert_ne!(record, &inline);
+    assert!(record.same_content(&inline).is_err());
     assert!(host.read_text("branch").is_err());
     assert!(serde_json::to_value(&host).is_err());
     assert!(p.decoded_reader().read_to_end(&mut Vec::new()).is_err());
@@ -115,7 +132,16 @@ fn platform_rebinding_does_not_read_or_copy_the_range() {
     let patch = CheckpointDelta::between(&before, &after).unwrap();
     let bytes = serde_json::to_vec(&patch).unwrap();
     let plain: CheckpointDelta = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(plain.apply(&before).unwrap(), after);
+    let decoded = plain.apply(&before).unwrap();
+    let inline = &decoded.host.as_object().unwrap().records()["new"];
+    assert!(inline.same_content(&record).unwrap());
+    let mut expected = after.clone();
+    expected
+        .host
+        .as_object_mut()
+        .unwrap()
+        .insert("new".into(), json!("sealed"));
+    assert_eq!(decoded, expected);
     // A failed external read cannot break record sharing or a pure rebind.
     file.as_file().set_len(0).unwrap();
     let restored = patch.apply(&before).unwrap();

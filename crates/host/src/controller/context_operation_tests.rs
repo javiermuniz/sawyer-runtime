@@ -203,7 +203,7 @@ fn common_options() -> StreamOptions {
 }
 fn run_summary(inputs: Arc<Inputs>) -> Vec<Frame<HostFrame>> {
     let (cp, request) = prepared_request();
-    block_on(perform(inputs, cp, request, Arc::new(|| 123)).collect())
+    block_on(perform(inputs, Arc::new(cp), request, Arc::new(|| 123)).collect())
 }
 
 #[test]
@@ -221,8 +221,9 @@ fn three_consecutive_failures_disable_only_automatic_summaries() {
         }
         request.overflow = overflow;
         cp.context.as_mut().unwrap().active = Some(request.clone());
-        let frames =
-            block_on(perform(inputs.clone(), cp, request, Arc::new(|| 123)).collect::<Vec<_>>());
+        let frames = block_on(
+            perform(inputs.clone(), Arc::new(cp), request, Arc::new(|| 123)).collect::<Vec<_>>(),
+        );
         let Frame::Complete(c) = frames.into_iter().next().unwrap() else {
             panic!("missing completion")
         };
@@ -289,7 +290,7 @@ fn summary_request_oracle_separates_main_options_and_keeps_generated_budget() {
                         Arc::new(ToolCatalog::new([]).unwrap()),
                         request.operation,
                         1,
-                        cp,
+                        Arc::new(cp),
                     )
                     .collect::<Vec<_>>(),
                 );
@@ -360,7 +361,7 @@ fn both_migrated_invalid_histories_support_next_turn_and_compaction() {
                 Arc::new(ToolCatalog::new([]).unwrap()),
                 operation,
                 round,
-                cp.clone(),
+                Arc::new(cp.clone()),
             )
             .collect::<Vec<_>>(),
         );
@@ -484,7 +485,12 @@ fn unpolled_summary_makes_no_request_and_failed_summary_cannot_poison_next_opera
         let model = model_inputs(provider.clone(), false, 1000, StreamOptions::default());
         let inputs = configured(model.clone(), StreamOptions::default());
         let (cp, request) = prepared_request();
-        drop(perform(inputs.clone(), cp, request, Arc::new(|| 123)));
+        drop(perform(
+            inputs.clone(),
+            Arc::new(cp),
+            request,
+            Arc::new(|| 123),
+        ));
         assert!(provider.requests.lock().unwrap().is_empty());
         *provider.response.lock().unwrap() = response;
         assert!(
@@ -498,7 +504,7 @@ fn unpolled_summary_makes_no_request_and_failed_summary_cannot_poison_next_opera
                 Arc::new(ToolCatalog::new([]).unwrap()),
                 request.operation,
                 1,
-                cp,
+                Arc::new(cp),
             )
             .collect::<Vec<_>>(),
         );
@@ -524,7 +530,7 @@ impl Host for HostFixture {
     fn delay(&self, _: u64) -> Self::Delay {
         futures::future::ready(())
     }
-    fn perform(&self, effect: Effect, cp: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, cp: Arc<Checkpoint>) -> Self::Operation {
         match effect {
             Effect::PrepareContext(request) => {
                 perform(self.context.clone(), cp, request, Arc::new(|| 123))

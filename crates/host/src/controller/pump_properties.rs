@@ -17,7 +17,7 @@ impl Host for FailureDuringFlush {
     fn delay(&self, n: u64) -> Self::Delay {
         self.inner.delay(n)
     }
-    fn perform(&self, effect: Effect, cp: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, cp: Arc<Checkpoint>) -> Self::Operation {
         if let Effect::Execute(dispatch) = &effect {
             if dispatch.grant.call.id.0 == "call:0" {
                 return stream::iter([Frame::complete(Completion::Tool(ToolOutcome::Completed {
@@ -151,7 +151,7 @@ impl Host for StaleFrames {
     fn delay(&self, n: u64) -> Self::Delay {
         self.0.delay(n)
     }
-    fn perform(&self, effect: Effect, cp: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, cp: Arc<Checkpoint>) -> Self::Operation {
         let mut source = self.0.perform(effect, cp);
         Box::pin(async_stream::stream! {
             while let Some(frame) = source.next().await {

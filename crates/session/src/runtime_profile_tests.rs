@@ -346,7 +346,7 @@ fn native_profile_import_preserve_reopen_and_invalid_commit_leave_equal_bytes() 
     drop(runtime);
     drop(repo);
     let reopened = selected(root.path(), &source, false).unwrap();
-    assert_eq!(reopened.runtime().unwrap().snapshot().unwrap(), after);
+    crate::assert_same_checkpoint(&reopened.runtime().unwrap().snapshot().unwrap(), &after);
 }
 #[test]
 fn platform_open_rejects_changed_pinned_legacy_with_equal_seed_facts() {
@@ -804,7 +804,7 @@ fn replay_validation_refuses_old_seed_or_bad_shape_without_writing() {
         assert_eq!(fs::read(&path).unwrap(), bytes);
         // Opening a Runtime performs its own recovery commit. Compare bytes
         // before that legitimate write, then compare recovered checkpoint data.
-        assert_eq!(reopened.runtime().unwrap().snapshot().unwrap(), expected);
+        crate::assert_same_checkpoint(&reopened.runtime().unwrap().snapshot().unwrap(), &expected);
     }
 }
 
@@ -1099,7 +1099,7 @@ fn platform_preserving_clear_appends_when_preview_stays_empty() {
     drop(runtime);
     drop(repo);
     let reopened = selected(root.path(), &source, false).unwrap();
-    assert_eq!(reopened.runtime().unwrap().snapshot().unwrap(), expected);
+    crate::assert_same_checkpoint(&reopened.runtime().unwrap().snapshot().unwrap(), &expected);
     assert_eq!(archive::index(&expected).unwrap().branches.len(), 1);
 }
 
@@ -1175,7 +1175,7 @@ fn native_first_text_after_clear_replaces_with_archive_then_ordinary_write_appen
     drop(runtime);
     drop(repo);
     let reopened = selected(root.path(), &source, false).unwrap();
-    assert_eq!(&*reopened.read_checkpoint().unwrap().unwrap(), &expected);
+    crate::assert_same_checkpoint(&reopened.read_checkpoint().unwrap().unwrap(), &expected);
     assert_eq!(archive::read_branch(&expected, &namespace).unwrap(), kept);
 }
 

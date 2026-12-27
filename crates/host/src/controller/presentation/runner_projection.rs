@@ -77,7 +77,7 @@ impl Host for ScriptHost {
     fn delay(&self, _: u64) -> Self::Delay {
         futures::future::ready(())
     }
-    fn perform(&self, effect: Effect, _snapshot: Checkpoint) -> Self::Operation {
+    fn perform(&self, effect: Effect, _snapshot: Arc<Checkpoint>) -> Self::Operation {
         let mut frames = Vec::new();
         match effect {
             Effect::Model {
@@ -699,7 +699,7 @@ impl Host for PendingHost {
     fn delay(&self, _: u64) -> Self::Delay {
         futures::future::ready(())
     }
-    fn perform(&self, _: Effect, _: Checkpoint) -> Self::Operation {
+    fn perform(&self, _: Effect, _: Arc<Checkpoint>) -> Self::Operation {
         self.0.fetch_add(1, Ordering::SeqCst);
         PendingOperation(self.0.clone())
     }

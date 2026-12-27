@@ -317,7 +317,7 @@ impl ListDriver {
     }
     /// The controller sends the model request of the checkpoint.
     fn request(&mut self) -> Result {
-        let s = self.runtime().snapshot()?;
+        let s = self.runtime().snapshot_shared()?;
         let Phase::Model {
             operation,
             round,
@@ -412,7 +412,11 @@ impl ListDriver {
         };
         *self.policy.next.lock().unwrap() = (kind, exclusive);
         let (operation, revision) = (operation.clone(), policy_revision.clone());
-        let frames = block_on(self.host.perform(effect, committed).collect::<Vec<_>>());
+        let frames = block_on(
+            self.host
+                .perform(effect, Arc::new(committed))
+                .collect::<Vec<_>>(),
+        );
         let answer = frames.into_iter().find_map(|frame| match frame {
             Frame::Complete(completion) => match *completion {
                 Completion::Authorization(answer) => Some(answer),
@@ -447,7 +451,7 @@ impl ListDriver {
     fn seal(&mut self, parent: usize) -> Result {
         // Seal changes no checkpoint. Create streams for pending entries
         // now, but let BeginNested poll them only after the seal.
-        let session = self.runtime().snapshot()?;
+        let session = self.runtime().snapshot_shared()?;
         let operation = &self.nested.dispatches[&parent].operation;
         for (call, record) in session.nested.iter().enumerate() {
             let NestedState::Running(dispatch) = &record.state else {
@@ -482,7 +486,7 @@ impl ListDriver {
     /// controller starts the tool, or it gives the result of a call that
     /// did not run.
     fn begin(&mut self, nested: bool, call: usize) -> Result {
-        let session = self.runtime().snapshot()?;
+        let session = self.runtime().snapshot_shared()?;
         let dispatch = if nested {
             let Some(NestedState::Running(dispatch)) = session.nested.get(call).map(|n| &n.state)
             else {

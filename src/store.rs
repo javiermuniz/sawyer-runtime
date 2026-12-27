@@ -1,13 +1,14 @@
 //! Transaction boundary shared by admission, dispatch, completion and recovery.
 use crate::{
     checkpoint::{Checkpoint, Effect, NextAction, OperationEffect, Phase},
+    delta::CheckpointDelta,
     protocol::*,
 };
 use futures::task::AtomicWaker;
 use std::collections::BTreeSet;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex, Weak,
+    Arc, Mutex, MutexGuard, Weak,
 };
 
 /// A host store commits atomically and durably before returning success. A
@@ -123,10 +124,6 @@ impl<S: Store> Store for MeteredStore<S> {
     }
 }
 
-fn commit_store(store: &mut dyn Store, checkpoint: &Arc<Checkpoint>) -> Result<(), Error> {
-    store.commit_shared(checkpoint)
-}
-
 /// Exclusive host-opened lane file. Explicit unlock matters on Unix: a child
 /// between fork and exec can temporarily retain the same open-file description.
 /// Closing only our descriptor would leave its lock alive until the child exits.
@@ -154,19 +151,10 @@ struct Inner {
     fenced: bool,
 }
 
-impl Inner {
-    fn validate_access(&mut self) -> Result<(), Error> {
-        if self.fenced {
-            return Err(Error::Storage(
-                "runtime access failed; reopen required".into(),
-            ));
-        }
-        if let Err(error) = self.store.validate_access() {
-            self.fenced = true;
-            return Err(error);
-        }
-        Ok(())
-    }
+enum Commit<'a> {
+    IfChanged,
+    Delete(Id),
+    Deliver(&'a Mutex<BTreeSet<Id>>, Id),
 }
 
 struct Shared {
@@ -177,15 +165,87 @@ struct Shared {
 }
 
 impl Shared {
-    fn validate_access(&self, inner: &mut Inner) -> Result<(), Error> {
-        let was_fenced = inner.fenced;
-        let result = inner.validate_access();
-        if !was_fenced && inner.fenced {
-            self.revision.fetch_add(1, Ordering::SeqCst);
-            self.notify();
+    fn lock(&self) -> Result<MutexGuard<'_, Inner>, Error> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| Error::Storage("poisoned lane".into()))?;
+        if inner.fenced {
+            return Err(Error::Storage(
+                "runtime access failed; reopen required".into(),
+            ));
         }
-        result
+        if let Err(error) = inner.store.validate_access() {
+            inner.fenced = true;
+            self.publish(inner);
+            return Err(error);
+        }
+        Ok(inner)
     }
+
+    // A fence must also wake the owner. This revision is not a durable receipt.
+    fn publish(&self, inner: MutexGuard<'_, Inner>) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        drop(inner);
+        self.notify();
+    }
+
+    fn transaction<'a, T>(
+        &self,
+        edit: impl FnOnce(
+            &Checkpoint,
+            &mut Checkpoint,
+            Durability,
+        ) -> Result<(T, Option<Commit<'a>>), Error>,
+    ) -> Result<T, Error> {
+        let mut inner = self.lock()?;
+        let mut next = (*inner.checkpoint).clone();
+        let (result, commit) = edit(&inner.checkpoint, &mut next, inner.store.durability())?;
+        let Some(commit) = commit else {
+            drop(inner);
+            return Ok(result);
+        };
+        if matches!(commit, Commit::IfChanged) && next == *inner.checkpoint {
+            drop(inner);
+            return Ok(result);
+        }
+        next.validate()?;
+        let next = Arc::new(next);
+        let saved = match commit {
+            Commit::Delete(cancel_id) => {
+                if !next
+                    .controls
+                    .iter()
+                    .any(|c| c.id == cancel_id && matches!(c.kind, ControlKind::Cancel))
+                {
+                    return Err(Error::Operation(
+                        "deletion has no Cancel disposition".into(),
+                    ));
+                }
+                inner.store.commit_delete(&next, &cancel_id)
+            }
+            Commit::Deliver(receipts, id) => {
+                // Lock the lane before the receipts. Never grant permission on a failed commit.
+                let mut receipts = receipts
+                    .lock()
+                    .map_err(|_| Error::Storage("poisoned child receipts".into()))?;
+                inner.store.commit_shared(&next).map(|()| {
+                    receipts.insert(id);
+                })
+            }
+            Commit::IfChanged => inner.store.commit_shared(&next),
+        };
+        if let Err(error) = saved {
+            inner.fenced = true;
+            self.publish(inner);
+            return Err(error);
+        }
+        let previous = std::mem::replace(&mut inner.checkpoint, next);
+        self.publish(inner);
+        drop(previous);
+        Ok(result)
+    }
+
     fn notify(&self) {
         let active: Vec<_> = {
             let mut registered = self.wakers.lock().unwrap_or_else(|e| e.into_inner());
@@ -246,7 +306,7 @@ impl Runtime {
             if let Some(keep) = keep {
                 Arc::make_mut(&mut checkpoint).retain_tool_rounds(&keep);
             }
-            commit_store(store.as_mut(), &checkpoint)?;
+            store.commit_shared(&checkpoint)?;
         } else {
             store.validate_access()?;
         }
@@ -269,13 +329,13 @@ impl Runtime {
 
     /// An immutable view of the exact allocation held by the store and runtime.
     pub fn snapshot_shared(&self) -> Result<Arc<Checkpoint>, Error> {
-        let mut inner = self
-            .0
-            .inner
-            .lock()
-            .map_err(|_| Error::Storage("poisoned lane".into()))?;
-        self.0.validate_access(&mut inner)?;
-        Ok(inner.checkpoint.clone())
+        Ok(self.0.lock()?.checkpoint.clone())
+    }
+
+    /// Pair authorization checks with the exact revision of their snapshot.
+    pub(crate) fn snapshot_with_revision(&self) -> Result<(Arc<Checkpoint>, u64), Error> {
+        let inner = self.0.lock()?;
+        Ok((inner.checkpoint.clone(), self.revision()))
     }
 
     pub fn transaction<T>(
@@ -290,34 +350,8 @@ impl Runtime {
         &self,
         f: impl FnOnce(&mut Checkpoint, Durability) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let mut inner = self
-            .0
-            .inner
-            .lock()
-            .map_err(|_| Error::Storage("poisoned lane".into()))?;
-        self.0.validate_access(&mut inner)?;
-        let durability = inner.store.durability();
-        let mut next = (*inner.checkpoint).clone();
-        let result = f(&mut next, durability)?;
-        next.validate()?;
-        if next != *inner.checkpoint {
-            let next = Arc::new(next);
-            if let Err(error) = commit_store(inner.store.as_mut(), &next) {
-                inner.fenced = true;
-                // This volatile revision is a wake, never a durable receipt.
-                // The owner must abandon waits on this unusable handle so the
-                // host can reopen under its lease without waiting for a tool.
-                self.0.revision.fetch_add(1, Ordering::SeqCst);
-                drop(inner);
-                self.0.notify();
-                return Err(error);
-            }
-            inner.checkpoint = next;
-            self.0.revision.fetch_add(1, Ordering::SeqCst);
-            drop(inner);
-            self.0.notify();
-        }
-        Ok(result)
+        self.0
+            .transaction(|_, next, durability| Ok((f(next, durability)?, Some(Commit::IfChanged))))
     }
 
     /// Commit a typed delete tombstone certified by a Cancel control in one transaction.
@@ -325,38 +359,10 @@ impl Runtime {
         &self,
         f: impl FnOnce(&mut Checkpoint, Durability) -> Result<(Receipt, Id), Error>,
     ) -> Result<Receipt, Error> {
-        let mut inner = self
-            .0
-            .inner
-            .lock()
-            .map_err(|_| Error::Storage("poisoned lane".into()))?;
-        self.0.validate_access(&mut inner)?;
-        let durability = inner.store.durability();
-        let mut next = (*inner.checkpoint).clone();
-        let (receipt, cancel_id) = f(&mut next, durability)?;
-        next.validate()?;
-        if !next
-            .controls
-            .iter()
-            .any(|c| c.id == cancel_id && matches!(c.kind, ControlKind::Cancel))
-        {
-            return Err(Error::Operation(
-                "deletion has no Cancel disposition".into(),
-            ));
-        }
-        let next = Arc::new(next);
-        if let Err(error) = inner.store.commit_delete(&next, &cancel_id) {
-            inner.fenced = true;
-            self.0.revision.fetch_add(1, Ordering::SeqCst);
-            drop(inner);
-            self.0.notify();
-            return Err(error);
-        }
-        inner.checkpoint = next;
-        self.0.revision.fetch_add(1, Ordering::SeqCst);
-        drop(inner);
-        self.0.notify();
-        Ok(receipt)
+        self.0.transaction(|_, next, durability| {
+            let (receipt, cancel_id) = f(next, durability)?;
+            Ok((receipt, Some(Commit::Delete(cancel_id))))
+        })
     }
 
     pub fn admit(&self, control: AdmittedControl) -> Result<Receipt, Error> {
@@ -366,13 +372,7 @@ impl Runtime {
     /// Host transactions that combine admission with their own durable facts
     /// must report the actual store contract, rather than mint stronger receipts.
     pub fn durability(&self) -> Result<Durability, Error> {
-        let mut inner = self
-            .0
-            .inner
-            .lock()
-            .map_err(|_| Error::Storage("poisoned lane".into()))?;
-        self.0.validate_access(&mut inner)?;
-        Ok(inner.store.durability())
+        Ok(self.0.lock()?.store.durability())
     }
 
     pub fn dismiss_control(&self, request: AdmittedDismissal) -> Result<DismissalRecord, Error> {
@@ -500,49 +500,19 @@ impl ChildContinuations {
         prepare: impl FnOnce(&mut Checkpoint) -> Result<Option<AdmittedControl>, Error>,
     ) -> Result<Option<Receipt>, Error> {
         let shared = self.runtime.upgrade().ok_or(Error::StaleOwner)?;
-        let mut inner = shared
-            .inner
-            .lock()
-            .map_err(|_| Error::Storage("poisoned lane".into()))?;
-        shared.validate_access(&mut inner)?;
-        let durability = inner.store.durability();
-        let mut next = (*inner.checkpoint).clone();
-        let Some(control) = prepare(&mut next)? else {
-            return Ok(None);
-        };
-        if !matches!(control.kind, ControlKind::Observation(_))
-            || next.controls.iter().any(|c| c.id == control.id)
-        {
-            return Err(Error::Admission);
-        }
-        let receipt = next.admit(control, durability)?;
-        next.validate()?;
-        // Acquire in lane -> receipts order. Update receipts after commit succeeds
-        // and drop both guards before notifying waiters.
-        let mut receipts = self
-            .receipts
-            .lock()
-            .map_err(|_| Error::Storage("poisoned child receipts".into()))?;
-        if next != *inner.checkpoint {
-            let next = Arc::new(next);
-            if let Err(error) = commit_store(inner.store.as_mut(), &next) {
-                inner.fenced = true;
-                shared.revision.fetch_add(1, Ordering::SeqCst);
-                drop(receipts);
-                drop(inner);
-                shared.notify();
-                return Err(error);
+        shared.transaction(|_, next, durability| {
+            let Some(control) = prepare(next)? else {
+                return Ok((None, None));
+            };
+            if !matches!(control.kind, ControlKind::Observation(_))
+                || next.controls.iter().any(|c| c.id == control.id)
+            {
+                return Err(Error::Admission);
             }
-            inner.checkpoint = next;
-            receipts.insert(receipt.id.clone());
-            shared.revision.fetch_add(1, Ordering::SeqCst);
-            drop(receipts);
-            drop(inner);
-            shared.notify();
-        } else {
-            receipts.insert(receipt.id.clone());
-        }
-        Ok(Some(receipt))
+            let receipt = next.admit(control, durability)?;
+            let commit = Commit::Deliver(&self.receipts, receipt.id.clone());
+            Ok((Some(receipt), Some(commit)))
+        })
     }
 
     /// The predictor and the subsequent claim recheck the same eligible ids.
@@ -645,35 +615,35 @@ impl Owner {
         &self,
         complete: impl FnOnce(&mut Checkpoint) -> Result<Option<Effect>, Error>,
     ) -> Result<Effect, Error> {
-        self.complete_and_advance_action(|state| {
-            complete(state).map(|effect| effect.map(NextAction::from))
-        })
-        .map(Effect::from)
+        self.complete_and_advance_action(|state| Ok(((), complete(state)?.map(NextAction::from))))
+            .map(|((), action)| Effect::from(action))
     }
 
     /// Commit one completion and reserve the next typed [`NextAction`] atomically.
-    pub fn complete_and_advance_action(
+    /// Return the closure value only after the transaction succeeds.
+    pub fn complete_and_advance_action<T>(
         &self,
-        complete: impl FnOnce(&mut Checkpoint) -> Result<Option<NextAction>, Error>,
-    ) -> Result<NextAction, Error> {
-        self.runtime.transaction(|state| {
+        complete: impl FnOnce(&mut Checkpoint) -> Result<(T, Option<NextAction>), Error>,
+    ) -> Result<(T, NextAction), Error> {
+        self.runtime.0.transaction(|before, state, _| {
             if !state.owns(&self.token) {
                 return Err(Error::StaleOwner);
             }
-            if let Some(action) = complete(state)? {
-                return Ok(Ok(action));
+            let (value, reserved) = complete(state)?;
+            if let Some(action) = reserved {
+                return Ok((Ok((value, action)), Some(Commit::IfChanged)));
             }
-            // Advancing can pair results, apply controls, and then fail to
-            // reserve a ticket. Keep only the known completion in that case.
-            let mut next = state.clone();
-            let result = self.advance_checkpoint(&mut next).and_then(|action| {
-                next.validate()?;
-                Ok(action)
+            // Save only the completion changes. Rebuild the completion only if
+            // reservation or validation fails after pairing results or applying controls.
+            let completion = CheckpointDelta::between(before, state)?;
+            let result = self.advance_checkpoint(state).and_then(|action| {
+                state.validate()?;
+                Ok((value, action))
             });
-            if result.is_ok() {
-                *state = next;
+            if result.is_err() {
+                *state = completion.apply(before)?;
             }
-            Ok(result)
+            Ok((result, Some(Commit::IfChanged)))
         })?
     }
 
@@ -703,9 +673,8 @@ impl Owner {
                     resolution: StreamResolution::Keep,
                     ..
                 }) => {
-                    next = self.complete_and_advance_action(|state| {
-                        state.stream_resolved(&operation)?;
-                        Ok(None)
+                    (_, next) = self.complete_and_advance_action(|state| {
+                        Ok((state.stream_resolved(&operation)?, None))
                     })?;
                 }
                 NextAction::Perform(OperationEffect::ResolveStream {
