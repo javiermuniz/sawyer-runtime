@@ -141,16 +141,20 @@ impl McpTool {
 }
 
 fn call_events(call: Call<CallToolResult>, abort: AbortWait) -> impl Stream<Item = ToolEvent> {
-    stream::unfold(Some((call, abort)), |active| async move {
+    stream::unfold(Some((call, Some(abort))), |active| async move {
         let (mut call, mut abort) = active?;
-        let event = tokio::select! {
-            biased;
-            _ = &mut abort => {
-                // Register cancellation first. A previously selected result still wins.
-                call.abort();
-                call.next().await
-            }
-            event = call.next() => event,
+        let event = match &mut abort {
+            Some(wait) => tokio::select! {
+                biased;
+                _ = wait => {
+                    // Register cancellation once. A previously selected result still wins.
+                    abort = None;
+                    call.abort();
+                    call.next().await
+                }
+                event = call.next() => event,
+            },
+            None => call.next().await,
         };
         let terminal = match event {
             Some(Event::Progress(progress)) => {
