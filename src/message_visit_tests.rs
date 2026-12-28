@@ -23,9 +23,9 @@ fn all_locations() -> Checkpoint {
     );
     cp.configure_context(vec![message("pinned")], 1).unwrap();
     for (index, kind) in [
-        ControlKind::Steer(message("steer")),
-        ControlKind::FollowUp(message("followup")),
-        ControlKind::Observation(message("observation")),
+        ControlKind::Steer(message("steer").into()),
+        ControlKind::FollowUp(message("followup").into()),
+        ControlKind::Observation(message("observation").into()),
     ]
     .into_iter()
     .enumerate()

@@ -1,64 +1,31 @@
-//! Sealed branch arrays are inside chunked JSON text. Feed the decoded
-//! reader directly to serde so even a long branch needs only one live row.
+//! Stream sealed branches from chunked JSON. Frame each message directly in
+//! the buffer that the large payload decoder can reuse for its strings.
 use super::*;
 use crate::session::{self, SessionEntry};
-use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use std::{fmt, io::BufRead};
-
-// Capture one array element while serde checks its JSON boundaries. Place
-// the recorder after buffering, so read-ahead never enters the next row.
-type Capture = std::cell::RefCell<Option<Vec<u8>>>;
-
-struct Input<'a, R> {
-    reader: R,
-    capture: &'a Capture,
-}
-
-impl<R: std::io::Read> std::io::Read for Input<'_, R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.reader.read(buf)?;
-        if let Some(raw) = self.capture.borrow_mut().as_mut() {
-            if raw.len() == raw.capacity() && raw.len() >= 64 * 1024 {
-                raw.try_reserve_exact(raw.len() / 4)
-                    .map_err(std::io::Error::other)?;
-            }
-            raw.extend_from_slice(&buf[..n]);
-        }
-        Ok(n)
-    }
-}
+use serde::de::{DeserializeOwned, IgnoredAny};
+use std::io::{self, BufRead, BufReader, Read};
 
 pub(super) fn stream(plan: &plan::Plan, output: &mut Output<'_>) -> Result<(), CodecError> {
     for entry in &plan.index.branches {
         output.branch = BranchIdentity::Archive(entry.namespace.clone());
         let text = &plan.archives[&entry.namespace];
         let legacy = plan.legacy.as_ref();
-        // On imported branches the seed length follows the messages on disk.
-        // Read only that field before deciding which replay rows to skip.
+        // Only imports need a preliminary scan. The index has no seed length,
+        // and tree.legacy follows messages. Skip all other fields without
+        // retaining the replay prefix or emitting it twice.
         #[derive(Deserialize)]
         struct Metadata {
             tree: plan::Tree,
         }
         let seed = if legacy.is_some() {
-            serde_json::from_reader::<_, Metadata>(text.decoded_reader())?
+            serde_json::from_reader::<_, Metadata>(BufReader::new(text.decoded_reader()))?
                 .tree
                 .legacy
         } else {
             None
         };
         output.start(seed.as_ref(), legacy, None, entry.messages)?;
-        let capture = Capture::default();
-        let input = Input {
-            reader: std::io::BufReader::new(text.decoded_reader()),
-            capture: &capture,
-        };
-        let mut de = serde_json::Deserializer::from_reader(input);
-        de.deserialize_map(Branch {
-            entry,
-            output,
-            capture: &capture,
-        })?;
-        de.end()?;
+        BranchReader(text.decoded_reader()).branch(entry, output)?;
     }
     Ok(())
 }
@@ -120,170 +87,264 @@ impl Output<'_> {
     }
 }
 
-struct Branch<'a, 'b> {
-    entry: &'a archive::ArchiveSummary,
-    output: &'a mut Output<'b>,
-    capture: &'a Capture,
+// A JSON number needs one byte of lookahead. Stop before the field
+// delimiter so the next object read still sees it.
+struct Number<'a, R>(&'a mut R);
+
+impl<R: BufRead> Read for Number<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let bytes = self.0.fill_buf()?;
+        let bytes = &bytes[..bytes.len().min(out.len())];
+        let n = bytes
+            .iter()
+            .position(|b| matches!(b, b',' | b'}'))
+            .unwrap_or(bytes.len());
+        out[..n].copy_from_slice(&bytes[..n]);
+        self.0.consume(n);
+        Ok(n)
+    }
 }
 
-impl<'de> Visitor<'de> for Branch<'_, '_> {
-    type Value = ();
+struct BranchReader<R>(R);
 
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a sealed Sawyer branch")
+impl<R: BufRead> BranchReader<R> {
+    fn peek(&mut self) -> Result<Option<u8>, CodecError> {
+        loop {
+            let next = self.0.fill_buf()?.first().copied();
+            if !matches!(next, Some(b' ' | b'\t' | b'\r' | b'\n')) {
+                return Ok(next);
+            }
+            self.0.consume(1);
+        }
     }
 
-    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
+    fn delimiter(&mut self, byte: u8) -> Result<(), CodecError> {
+        if self.peek()? != Some(byte) {
+            return Err(CodecError::format("invalid sealed branch delimiter"));
+        }
+        self.0.consume(1);
+        Ok(())
+    }
+
+    fn value<T: DeserializeOwned>(&mut self) -> Result<T, CodecError> {
+        if matches!(self.peek()?, Some(b'-' | b'0'..=b'9')) {
+            return Ok(serde_json::from_reader(Number(&mut self.0))?);
+        }
+        Ok(T::deserialize(&mut serde_json::Deserializer::from_reader(
+            &mut self.0,
+        ))?)
+    }
+
+    fn object(
+        &mut self,
+        mut field: impl FnMut(&mut Self, &str) -> Result<(), CodecError>,
+    ) -> Result<(), CodecError> {
+        self.delimiter(b'{')?;
+        let mut first = true;
+        while self.peek()? != Some(b'}') {
+            if !first {
+                self.delimiter(b',')?;
+            }
+            first = false;
+            let key = self.value::<String>()?;
+            self.delimiter(b':')?;
+            field(self, &key)?;
+        }
+        self.delimiter(b'}')
+    }
+
+    fn branch(
+        &mut self,
+        entry: &archive::ArchiveSummary,
+        output: &mut Output<'_>,
+    ) -> Result<(), CodecError> {
         let mut messages = None;
         let mut version = None;
         let mut epoch = None;
         let mut run = None;
-
-        while let Some(key) = map.next_key::<String>()? {
-            match key.as_str() {
-                "version" => version = Some(map.next_value::<u32>()?),
-                "epoch" => epoch = Some(map.next_value::<u64>()?),
-                "run" => run = Some(map.next_value::<u64>()?),
+        self.object(|reader, key| {
+            match key {
+                "version" => version = Some(reader.value::<u32>()?),
+                "epoch" => epoch = Some(reader.value::<u64>()?),
+                "run" => run = Some(reader.value::<u64>()?),
                 "messages" if messages.is_none() => {
-                    messages = Some(map.next_value_seed(Messages {
-                        output: self.output,
-                        capture: self.capture,
-                        summary: false,
-                    })?)
+                    messages = Some(reader.messages(output, false)?)
                 }
-                "messages" => return Err(M::Error::duplicate_field("messages")),
-                "context" => {
-                    map.next_value_seed(Summary {
-                        output: self.output,
-                        capture: self.capture,
-                        field: "durable",
-                    })?;
-                }
+                "messages" => return Err(CodecError::format("duplicate field `messages`")),
+                "context" => reader.summary(output, "durable")?,
                 _ => {
-                    map.next_value::<IgnoredAny>()?;
+                    reader.value::<IgnoredAny>()?;
                 }
             }
-        }
-        if !version.is_some_and(|v| (archive::OLDEST_VERSION..=archive::VERSION).contains(&v))
-            || messages != Some(self.entry.messages)
-            || epoch != Some(self.entry.epoch)
-            || run != Some(self.entry.run)
+            Ok(())
+        })?;
+        // Read to EOF to check the pinned text digest.
+        if self.peek()?.is_some()
+            || !version.is_some_and(|v| (archive::OLDEST_VERSION..=archive::VERSION).contains(&v))
+            || messages != Some(entry.messages)
+            || epoch != Some(entry.epoch)
+            || run != Some(entry.run)
         {
-            return Err(M::Error::custom("invalid sealed branch or archive index"));
+            return Err(CodecError::format("invalid sealed branch or archive index"));
         }
         Ok(())
     }
-}
 
-// Descend through context.durable.summary without retaining either the
-// transient view or a collection of summary messages.
-struct Summary<'a, 'b> {
-    output: &'a mut Output<'b>,
-    capture: &'a Capture,
-    field: &'static str,
-}
-
-impl<'de> DeserializeSeed<'de> for Summary<'_, '_> {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<(), D::Error> {
-        de.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Summary<'_, '_> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("optional archived context")
-    }
-
-    fn visit_unit<E: Error>(self) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
-        while let Some(key) = map.next_key::<String>()? {
-            if key != self.field {
-                map.next_value::<IgnoredAny>()?;
+    fn summary(&mut self, output: &mut Output<'_>, field: &str) -> Result<(), CodecError> {
+        if self.peek()? == Some(b'n') {
+            return self.value::<()>();
+        }
+        self.object(|reader, key| {
+            if key != field {
+                reader.value::<IgnoredAny>()?;
             } else if key == "durable" {
-                map.next_value_seed(Summary {
-                    output: self.output,
-                    capture: self.capture,
-                    field: "summary",
-                })?;
+                reader.summary(output, "summary")?;
             } else {
-                map.next_value_seed(Messages {
-                    output: self.output,
-                    capture: self.capture,
-                    summary: true,
-                })?;
+                reader.messages(output, true)?;
             }
-        }
-        Ok(())
-    }
-}
-
-struct Messages<'a, 'b> {
-    output: &'a mut Output<'b>,
-    capture: &'a Capture,
-    summary: bool,
-}
-
-impl<'de> DeserializeSeed<'de> for Messages<'_, '_> {
-    type Value = usize;
-
-    fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<usize, D::Error> {
-        de.deserialize_seq(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Messages<'_, '_> {
-    type Value = usize;
-
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a sequence of branch messages")
+            Ok(())
+        })
     }
 
-    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<usize, S::Error> {
+    fn messages(&mut self, output: &mut Output<'_>, summary: bool) -> Result<usize, CodecError> {
+        self.delimiter(b'[')?;
         let mut count = 0;
         let mut raw = Vec::new();
-        loop {
-            raw.clear();
-            self.capture.replace(Some(raw));
-            let element = seq.next_element::<IgnoredAny>()?;
-            raw = self
-                .capture
-                .take()
-                .ok_or_else(|| S::Error::custom("missing message capture"))?;
-            if element.is_none() {
-                break;
-            }
-            // The sequence parser consumes the comma before each subsequent object.
+        while self.peek()? != Some(b']') {
             if count != 0 {
-                let comma = raw
-                    .iter()
-                    .position(|b| !b.is_ascii_whitespace())
-                    .filter(|&i| raw[i] == b',')
-                    .ok_or_else(|| S::Error::custom("missing archive separator"))?;
-                raw.drain(..=comma);
+                self.delimiter(b',')?;
             }
-            let message = match file_codec::project_large_message(&mut raw, join_result)
-                .map_err(S::Error::custom)?
-            {
+            self.row(&mut raw)?;
+            let message = match file_codec::project_large_message(&mut raw, join_result)? {
                 Some((None, message)) => message,
-                Some((Some(_), _)) => return Err(S::Error::custom("indexed archive message")),
-                None => serde_json::from_slice::<Stored>(&raw)
-                    .map_err(S::Error::custom)?
-                    .into_message(),
+                Some((Some(_), _)) => return Err(CodecError::format("indexed archive message")),
+                None => serde_json::from_slice::<Stored>(&raw)?.into_message(),
             };
-            if self.summary || count >= self.output.seed_len {
-                self.output
-                    .stored(message, self.summary)
-                    .map_err(S::Error::custom)?;
+            if summary || count >= output.seed_len {
+                output.stored(message, summary)?;
             }
             count += 1;
         }
+        self.delimiter(b']')?;
         Ok(count)
+    }
+
+    // Find only the end of the row. The typed decoder checks the JSON.
+    // Quotes and escapes can cross any number of decoded chunk boundaries.
+    fn row(&mut self, raw: &mut Vec<u8>) -> Result<(), CodecError> {
+        if !matches!(self.peek()?, Some(b'{' | b'[')) {
+            return Err(CodecError::format("expected an archive message"));
+        }
+        raw.clear();
+        let mut depth = 0usize;
+        let mut quoted = false;
+        let mut escaped = false;
+        loop {
+            let bytes = self.0.fill_buf()?;
+            if bytes.is_empty() {
+                return Err(CodecError::Truncated("unterminated archive message"));
+            }
+            let mut n = bytes.len();
+            for (i, &byte) in bytes.iter().enumerate() {
+                match byte {
+                    _ if escaped => escaped = false,
+                    b'\\' if quoted => escaped = true,
+                    b'"' => quoted = !quoted,
+                    _ if quoted => (),
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            n = i + 1;
+                            break;
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            if n > raw.capacity() - raw.len() {
+                raw.try_reserve_exact(n.max(raw.capacity() / 4))
+                    .map_err(|e| CodecError::Allocation(e.to_string()))?;
+            }
+            raw.extend_from_slice(&bytes[..n]);
+            self.0.consume(n);
+            if depth == 0 {
+                return Ok(());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn extract(json: &str, count: usize, chunk: usize) -> Result<Vec<Event>, CodecError> {
+        let entry = archive::ArchiveSummary {
+            namespace: "branch".into(),
+            run: 32,
+            epoch: 11,
+            leaf_ordinal: None,
+            messages: count,
+            records: 0,
+            pending_inputs: 0,
+        };
+        let mut events = Vec::new();
+        let mut output = Output {
+            id: "session",
+            branch: BranchIdentity::Archive(entry.namespace.clone()),
+            seq: 0,
+            seed_len: 0,
+            emit: &mut |event| {
+                events.push(event);
+                Ok(())
+            },
+        };
+        BranchReader(BufReader::with_capacity(chunk, json.as_bytes()))
+            .branch(&entry, &mut output)?;
+        Ok(events)
+    }
+
+    #[test]
+    fn archive_framing_handles_every_escape_boundary() -> Result<(), CodecError> {
+        let text = "🦀\"},] [\\\\\"\n";
+        let row =
+            serde_json::json!({"id":"a", "role":"User", "content":[{"Text":text}], "metadata":{}});
+        let branch = format!(
+            r#" {{"version":{},"run":32 , "ignored":-1.5e3,
+            "messages":[ {row} , {row} ], "context":{{"view":{{"summary":[{row}]}},
+            "durable":{{"summary":[{row}]}}}},"epoch":11}} "#,
+            archive::VERSION
+        );
+        for chunk in 1..=32 {
+            let events = extract(&branch, 2, chunk)?;
+            assert_eq!(events.len(), 3);
+            for (i, event) in events.iter().enumerate() {
+                assert_eq!(event.seq, i);
+                assert_eq!(event.text, text);
+            }
+            assert_eq!(events[2].kind, Kind::CompactionSummary);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn archive_framing_rejects_invalid_rows_delimiters_and_trailing_data() {
+        let row = r#"{"id":"a","role":"User","content":[],"metadata":{}}"#;
+        let prefix = format!(
+            r#"{{"version":{},"run":32,"epoch":11,"messages":"#,
+            archive::VERSION
+        );
+        for suffix in [
+            format!("[{row} {row}]}}"),
+            format!("[{row},{row},]}}"),
+            format!("[{row},{row}]}} null"),
+            format!("[{row},{row}],}}"),
+            format!("[{row},{row}],\"messages\":[]}}"),
+            format!("[{row},{}]}}", &row[..row.len() - 1]),
+            format!("[{row},{}]}}", row.replace("\"a\"", r#""\q""#)),
+        ] {
+            assert!(extract(&format!("{prefix}{suffix}"), 2, 1).is_err());
+        }
     }
 }

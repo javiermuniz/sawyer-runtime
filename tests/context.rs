@@ -49,7 +49,7 @@ fn control(id: &str) -> AdmittedControl {
         lane: Id("lane".into()),
         scope: "scope".into(),
         principal: "operator".into(),
-        kind: ControlKind::Steer(msg(Role::User, id)),
+        kind: ControlKind::Steer(msg(Role::User, id).into()),
     }
 }
 fn failure() -> ModelFailure {

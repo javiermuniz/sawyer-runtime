@@ -31,13 +31,12 @@ fn fixture(flags: [(bool, bool); 8]) -> (Checkpoint, Vec<Id>) {
         let id = Id(format!("control-{index}"));
         let (applied, mut closed) = flags.get(index).copied().unwrap_or((false, false));
         let kind = match index {
-            0 | 8 => ControlKind::Steer(message(&id.0)),
-            1 | 9 => ControlKind::FollowUp(message(&id.0)),
-            2 => ControlKind::Observation(sawyer_runtime::input::external(
-                id.clone(),
-                "agent".into(),
-                "observation".into(),
-            )),
+            0 | 8 => ControlKind::Steer(message(&id.0).into()),
+            1 | 9 => ControlKind::FollowUp(message(&id.0).into()),
+            2 => ControlKind::Observation(
+                sawyer_runtime::input::external(id.clone(), "agent".into(), "observation".into())
+                    .into(),
+            ),
             3 => ControlKind::Retry(json!({"model":"fixture"})),
             4 => {
                 // An actionable erased receipt is invalid in every checkpoint.

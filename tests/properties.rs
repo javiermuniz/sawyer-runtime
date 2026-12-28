@@ -116,7 +116,7 @@ proptest! {
         let Effect::Model {operation,..}=s.advance(&owner).unwrap() else {panic!("model")};
         for (i,steer) in kinds.iter().enumerate() {
             let m=message(i,Role::User,vec![Content::Text(i.to_string())]);
-            let c=AdmittedControl {id:Id(i.to_string()),lane:s.lane.clone(),scope:s.scope.clone(),principal:"operator".into(),kind:if *steer {ControlKind::Steer(m)} else {ControlKind::FollowUp(m)}};
+            let c=AdmittedControl {id:Id(i.to_string()),lane:s.lane.clone(),scope:s.scope.clone(),principal:"operator".into(),kind:if *steer {ControlKind::Steer(m.into())} else {ControlKind::FollowUp(m.into())}};
             let accepted=s.admit(c.clone(),Durability::Volatile).unwrap();
             prop_assert_eq!(s.admit(c,Durability::Volatile).unwrap(),accepted);
         }

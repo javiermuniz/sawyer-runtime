@@ -149,12 +149,15 @@ impl Fixture {
         ));
     }
     pub(super) fn successor(&mut self) {
-        self.admit(ControlKind::Steer(Message {
-            id: Id(format!("input-{}", self.cp.run)),
-            role: Role::User,
-            content: vec![Content::Text("next".into())],
-            metadata: Default::default(),
-        }));
+        self.admit(ControlKind::Steer(
+            Message {
+                id: Id(format!("input-{}", self.cp.run)),
+                role: Role::User,
+                content: vec![Content::Text("next".into())],
+                metadata: Default::default(),
+            }
+            .into(),
+        ));
         assert!(self.cp.start_successor(&mut self.owner).unwrap());
     }
 }

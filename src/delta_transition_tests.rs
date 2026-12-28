@@ -183,7 +183,7 @@ fn exercise(text: &str, batch: usize) -> BTreeSet<String> {
                 ..Default::default()
             })
         });
-        t.admit(ControlKind::Steer(message(Role::User, text)));
+        t.admit(ControlKind::Steer(message(Role::User, text).into()));
         let mut owner = t.step(Checkpoint::claim_owner);
         t.step(|cp| {
             cp.configure_run_limits(
@@ -260,10 +260,9 @@ fn exercise(text: &str, batch: usize) -> BTreeSet<String> {
         }
         t.close(&owner);
         if mode == 1 {
-            t.admit(ControlKind::FollowUp(message(
-                Role::User,
-                "continue after unknown",
-            )));
+            t.admit(ControlKind::FollowUp(
+                message(Role::User, "continue after unknown").into(),
+            ));
             owner = t.step(Checkpoint::claim_owner);
             assert!(t.step(|cp| cp.start_successor(&mut owner)));
             let model = t.model(&owner);
@@ -285,7 +284,7 @@ fn exercise(text: &str, batch: usize) -> BTreeSet<String> {
     }
     // Preserve a partial reply and its pending projection, then Stop and clear.
     let mut t = Trace::new();
-    t.admit(ControlKind::Steer(message(Role::User, text)));
+    t.admit(ControlKind::Steer(message(Role::User, text).into()));
     let owner = t.step(Checkpoint::claim_owner);
     let model = t.model(&owner);
     let Some(Effect::ResolveStream { operation, .. }) = t.step(|cp| {
@@ -350,7 +349,9 @@ proptest! {
 #[test]
 fn nested_call_steps_restore_through_the_stored_delta() {
     let mut t = Trace::new();
-    t.admit(ControlKind::Steer(message(Role::User, "run the script")));
+    t.admit(ControlKind::Steer(
+        message(Role::User, "run the script").into(),
+    ));
     let owner = t.step(Checkpoint::claim_owner);
     t.step(|cp| {
         cp.configure_run_limits(

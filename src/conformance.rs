@@ -84,7 +84,7 @@ pub fn interrupted_context(partial: Message) -> Result<Checkpoint, Error> {
             lane: s.lane.clone(),
             scope: s.scope.clone(),
             principal: "operator".into(),
-            kind: ControlKind::Steer(user("redirect")),
+            kind: ControlKind::Steer(user("redirect").into()),
         },
         Durability::Volatile,
     )?;
@@ -139,14 +139,17 @@ pub fn steering(encode: impl Fn(&Value) -> Result<Message, Error>) -> Result<Che
                     lane: state.lane.clone(),
                     principal: "operator".into(),
                     scope: state.scope.clone(),
-                    kind: ControlKind::Steer(Message {
-                        id: Id("steering".into()),
-                        role: Role::User,
-                        content: vec![Content::Text(
-                            fixture["steering"].as_str().unwrap_or_default().into(),
-                        )],
-                        metadata: Default::default(),
-                    }),
+                    kind: ControlKind::Steer(
+                        Message {
+                            id: Id("steering".into()),
+                            role: Role::User,
+                            content: vec![Content::Text(
+                                fixture["steering"].as_str().unwrap_or_default().into(),
+                            )],
+                            metadata: Default::default(),
+                        }
+                        .into(),
+                    ),
                 },
                 Durability::Volatile,
             )?;
@@ -239,9 +242,9 @@ fn steering_bypasses_follow_up(
             principal: "operator".into(),
             scope: s.scope.clone(),
             kind: if steer {
-                ControlKind::Steer(message)
+                ControlKind::Steer(message.into())
             } else {
-                ControlKind::FollowUp(message)
+                ControlKind::FollowUp(message.into())
             },
         };
         let first = s.admit(control.clone(), Durability::Volatile)?;

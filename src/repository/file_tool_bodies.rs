@@ -4,6 +4,7 @@
 use super::*;
 use crate::{
     checkpoint::{ToolRecord, ToolState},
+    delta::{ContextPatch, RecordPatch},
     protocol::*,
     records::Record,
 };
@@ -86,24 +87,58 @@ fn has_body(message: &Message) -> bool {
             .any(|part| matches!(part, Content::ToolCall(_) | Content::ToolResult { .. }))
 }
 
-// Do not clone a delta for ordinary commits that have no body to replace.
-pub(super) fn needed(delta: &CheckpointDelta) -> bool {
-    let messages = |patch: &Option<crate::delta::RecordPatch<Message>>| {
-        patch
-            .as_ref()
-            .is_some_and(|p| p.replacements.iter().any(|(_, m)| has_body(m)))
+// Only sections with tool bodies need replacement rows. All other sections
+// stay in the source, including host patches and applied input links.
+pub(super) struct MappedRows {
+    pub tools: Option<RecordPatch<ToolRecord>>,
+    pub events: Option<RecordPatch<Event>>,
+    pub messages: Option<RecordPatch<Message>>,
+    pub model_request: Option<RecordPatch<Message>>,
+}
+
+impl MappedRows {
+    pub fn apply(self, target: &mut CheckpointDelta) {
+        if self.tools.is_some() {
+            target.tools = self.tools;
+        }
+        if self.events.is_some() {
+            target.events = self.events;
+        }
+        if self.messages.is_some() {
+            target.messages = self.messages;
+        }
+        if let (Some(rows), Some(ContextPatch::Update { model_request, .. })) =
+            (self.model_request, &mut target.context)
+        {
+            *model_request = Some(rows);
+        }
+    }
+}
+
+fn map_patch<'a, T>(
+    source: &'a Option<RecordPatch<T>>,
+    mut map: impl FnMut(&'a T) -> Result<Option<T>, CodecError>,
+) -> Result<Option<RecordPatch<T>>, CodecError> {
+    let Some(source) = source else {
+        return Ok(None);
     };
-    delta
-        .tools
-        .as_ref()
-        .is_some_and(|p| !p.replacements.is_empty())
-        || messages(&delta.messages)
-        || matches!(&delta.context,Some(crate::delta::ContextPatch::Update{model_request,..}) if messages(model_request))
-        || delta.events.as_ref().is_some_and(|p| {
-            p.replacements
-                .iter()
-                .any(|(_, event)| matches!(event.kind, EventKind::RecoveryRequired { .. }))
-        })
+    // Allocate on the first change. Share unchanged records in mixed patches.
+    let mut replacements = Vec::new();
+    for (row, (index, old)) in source.replacements.iter().enumerate() {
+        if let Some(new) = map(old)? {
+            if replacements.is_empty() {
+                replacements.reserve_exact(source.replacements.len());
+                replacements.extend_from_slice(&source.replacements[..row]);
+            }
+            replacements.push((*index, new.into()));
+        } else if !replacements.is_empty() {
+            replacements.push((*index, old.clone()));
+        }
+    }
+    Ok((!replacements.is_empty()).then_some(RecordPatch {
+        length: source.length,
+        replacements,
+    }))
 }
 
 pub(super) struct Encoder<'a> {
@@ -338,49 +373,26 @@ impl<'a> Projected<'a> {
 
 // The same traversal writes and expands indexes. Never clone a body to remove it.
 pub(super) trait Map<'a> {
-    fn delta(&mut self, source: &'a CheckpointDelta) -> Result<CheckpointDelta, CodecError> {
-        use crate::delta::ContextPatch;
-        let mut mapped = source.clone();
-        if let (Some(from), Some(to)) = (&source.tools, &mut mapped.tools) {
-            for ((_, old), (_, new)) in from.replacements.iter().zip(&mut to.replacements) {
-                *new = self.tool(old)?.into();
-            }
-        }
-        if let (Some(from), Some(to)) = (&source.events, &mut mapped.events) {
-            for ((_, old), (_, new)) in from.replacements.iter().zip(&mut to.replacements) {
-                if matches!(old.kind, EventKind::RecoveryRequired { .. }) {
-                    *new = self.event(old)?.into();
-                }
-            }
-        }
-        self.messages(&source.messages, &mut mapped.messages)?;
-        if let (
-            Some(ContextPatch::Update {
-                model_request: from,
-                ..
-            }),
-            Some(ContextPatch::Update {
-                model_request: to, ..
-            }),
-        ) = (&source.context, &mut mapped.context)
-        {
-            self.messages(from, to)?;
-        }
-        Ok(mapped)
-    }
-    fn messages(
-        &mut self,
-        source: &'a Option<crate::delta::RecordPatch<Message>>,
-        target: &mut Option<crate::delta::RecordPatch<Message>>,
-    ) -> Result<(), CodecError> {
-        if let (Some(from), Some(to)) = (source, target) {
-            for ((_, old), (_, new)) in from.replacements.iter().zip(&mut to.replacements) {
-                if has_body(old) {
-                    *new = self.message(old)?.into();
-                }
-            }
-        }
-        Ok(())
+    fn map_rows(&mut self, source: &'a CheckpointDelta) -> Result<MappedRows, CodecError> {
+        // This order determines the indexes in the wire table.
+        let tools = map_patch(&source.tools, |t| self.tool(t).map(Some))?;
+        let events = map_patch(&source.events, |e| {
+            matches!(e.kind, EventKind::RecoveryRequired { .. })
+                .then(|| self.event(e))
+                .transpose()
+        })?;
+        let mut message = |m: &'a Message| has_body(m).then(|| self.message(m)).transpose();
+        let messages = map_patch(&source.messages, &mut message)?;
+        let model_request = match &source.context {
+            Some(ContextPatch::Update { model_request, .. }) => map_patch(model_request, message)?,
+            _ => None,
+        };
+        Ok(MappedRows {
+            tools,
+            events,
+            messages,
+            model_request,
+        })
     }
     fn arguments(&mut self, args: &'a Arguments) -> Result<Arguments, CodecError>;
     fn result(&mut self, value: &'a Value) -> Result<Value, CodecError>;

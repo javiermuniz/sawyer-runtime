@@ -52,12 +52,15 @@ fn pending(image: bool) -> (Checkpoint, OwnerToken) {
             lane: cp.lane.clone(),
             scope: cp.scope.clone(),
             principal: "person".into(),
-            kind: ControlKind::Steer(Message {
-                id: Id("message".into()),
-                role: Role::User,
-                content: vec![part],
-                metadata: Default::default(),
-            }),
+            kind: ControlKind::Steer(
+                Message {
+                    id: Id("message".into()),
+                    role: Role::User,
+                    content: vec![part],
+                    metadata: Default::default(),
+                }
+                .into(),
+            ),
         },
         Durability::RestartSafe,
     )

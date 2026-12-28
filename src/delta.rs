@@ -713,7 +713,7 @@ mod tests {
                 lane: cp.lane.clone(),
                 scope: cp.scope.clone(),
                 principal: "user".into(),
-                kind: ControlKind::Steer(message(Role::User, "redirect")),
+                kind: ControlKind::Steer(message(Role::User, "redirect").into()),
             },
             Durability::RestartSafe,
         )

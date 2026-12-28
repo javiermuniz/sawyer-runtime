@@ -1,7 +1,7 @@
 //! Read the already authenticated prefix again for the selected rows.
 //! The codec expands cross-frame tool references using its round cache.
 use super::*;
-use std::io::{Read, Seek};
+use std::io::Seek;
 
 pub(super) fn stream(
     mut file: &File,
@@ -10,8 +10,6 @@ pub(super) fn stream(
     plan: &plan::Plan,
     output: &mut Output<'_>,
 ) -> Result<(), CodecError> {
-    let start = plan.resume.unwrap_or(output.seed_len);
-    let mut next = start;
     let summaries = if plan.resume.is_some() {
         &[][..]
     } else {
@@ -20,30 +18,32 @@ pub(super) fn stream(
     if plan.resume.is_some() {
         output.seq += plan.summaries.len();
     }
-    let mut summary = 0;
+    let mut rows = Rows {
+        messages: &plan.messages,
+        summaries,
+        summary_at: plan.summary_at.max(output.seed_len),
+        next: plan.resume.unwrap_or(output.seed_len),
+        summary: 0,
+        revision: 0,
+        row: 0,
+        output,
+    };
     // Ordinals normally follow wire order. A replacement can put a lower
     // ordinal in a later frame. Rewind at each inversion instead of retaining
     // the intervening payloads in memory.
-    while next < plan.messages.len() || summary < summaries.len() {
-        let before = (next, summary);
+    while rows.next < rows.messages.len() || rows.summary < summaries.len() {
+        let before = (rows.next, rows.summary);
         file.rewind()?;
-        let rows = Rows {
-            messages: &plan.messages,
-            summaries,
-            summary_at: plan.summary_at.max(output.seed_len),
-            next,
-            summary,
-            revision: 0,
-            row: 0,
-            output,
-        };
-        let result = file_codec::project(
-            file.take(position.valid_bytes as u64),
+        file_codec::replay(
+            file,
             &profile.format(),
-            Replay(Some(rows)),
+            position,
+            &mut rows,
+            |rows, revision| {
+                rows.revision = revision;
+            },
         )?;
-        (next, summary) = result.output;
-        if result.position != position || result.torn || before == (next, summary) {
+        if before == (rows.next, rows.summary) {
             return Err(CodecError::format(
                 "session prefix changed during extraction",
             ));
@@ -97,7 +97,7 @@ impl Rows<'_, '_> {
     }
 }
 
-impl RecordVisitor for Rows<'_, '_> {
+impl RecordVisitor for &mut Rows<'_, '_> {
     fn section_action(&mut self, slot: Slot, _: usize) -> Result<VisitAction, ProjectionError> {
         self.row = 0;
         let origin = match slot {
@@ -144,44 +144,5 @@ impl RecordVisitor for Rows<'_, '_> {
                 Ok((None, message.into_message()))
             }
         })
-    }
-}
-
-// Transfer the callback into the current record visitor and take it back
-// when the record ends. Only bytes certified by the first pass reach it.
-struct Replay<'a, 'b>(Option<Rows<'a, 'b>>);
-
-impl<'a, 'b> Projection for Replay<'a, 'b> {
-    type Snapshot = Rows<'a, 'b>;
-    type Delta = Rows<'a, 'b>;
-    type Output = (usize, usize);
-
-    fn begin_snapshot(
-        &mut self,
-        meta: &SnapshotMeta<'_>,
-    ) -> Result<Self::Snapshot, ProjectionError> {
-        let mut rows = self.0.take().ok_or("missing row reader")?;
-        rows.revision = meta.revision;
-        Ok(rows)
-    }
-
-    fn apply_snapshot(&mut self, rows: Self::Snapshot) -> Result<(), ProjectionError> {
-        self.0 = Some(rows);
-        Ok(())
-    }
-
-    fn begin_delta(&mut self, _: &DeltaMeta<'_>) -> Result<Self::Delta, ProjectionError> {
-        let mut rows = self.0.take().ok_or("missing row reader")?;
-        rows.revision += 1;
-        Ok(rows)
-    }
-
-    fn apply_delta(&mut self, rows: Self::Delta, _: u64) -> Result<(), ProjectionError> {
-        self.apply_snapshot(rows)
-    }
-
-    fn finish(self) -> Result<Self::Output, ProjectionError> {
-        let rows = self.0.ok_or("missing row reader")?;
-        Ok((rows.next, rows.summary))
     }
 }

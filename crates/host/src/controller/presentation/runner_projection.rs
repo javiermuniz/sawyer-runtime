@@ -482,12 +482,15 @@ fn run_case(case: Case, n: usize, parallel: bool) -> BTreeSet<&'static str> {
                     lane: cp.lane.clone(),
                     scope: cp.scope.clone(),
                     principal: "test".into(),
-                    kind: ControlKind::Steer(Message {
-                        id: Id("input".into()),
-                        role: Role::User,
-                        content: vec![Content::Text("next".into())],
-                        metadata: Default::default(),
-                    }),
+                    kind: ControlKind::Steer(
+                        Message {
+                            id: Id("input".into()),
+                            role: Role::User,
+                            content: vec![Content::Text("next".into())],
+                            metadata: Default::default(),
+                        }
+                        .into(),
+                    ),
                 })
                 .unwrap();
         }

@@ -7,6 +7,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+mod authorization;
+mod calls;
+mod controls;
+mod log;
+mod model;
+mod schedule;
+
+pub(crate) use calls::open_dispatches;
+use log::EventLog;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Phase {
     Ready,
@@ -231,7 +241,6 @@ pub(crate) enum Next {
     Prepared(Grant),
     Running(Dispatch),
     Suppressed(SuppressionCause),
-    Uncertain(Dispatch, String),
     /// The known result that the tool gave.
     Known(ToolOutcome),
 }
@@ -242,7 +251,6 @@ pub(crate) enum Next {
 pub(crate) trait CallRecord: Clone {
     /// The records of this kind in the checkpoint.
     fn of(checkpoint: &Checkpoint) -> &Records<Self>;
-    fn of_mut(checkpoint: &mut Checkpoint) -> &mut Records<Self>;
     fn round(&self) -> u64;
     fn epoch(&self) -> u64;
     fn call(&self) -> &Call;
@@ -254,6 +262,8 @@ pub(crate) trait CallRecord: Clone {
     /// Move the dispatch of an unknown result to a different lane.
     fn move_to(&mut self, lane: &Id);
     fn step(&self) -> Step<'_>;
+    /// Keep the dispatch in the record and return one copy for its recovery event.
+    fn mark_uncertain(&mut self, reason: &str) -> Option<Dispatch>;
     fn put(&mut self, next: Next);
 }
 
@@ -289,9 +299,6 @@ macro_rules! call_record {
             fn of(checkpoint: &Checkpoint) -> &Records<Self> {
                 &checkpoint.$list
             }
-            fn of_mut(checkpoint: &mut Checkpoint) -> &mut Records<Self> {
-                &mut checkpoint.$list
-            }
             fn round(&self) -> u64 {
                 self.round
             }
@@ -320,6 +327,21 @@ macro_rules! call_record {
             fn step(&self) -> Step<'_> {
                 self.state.step()
             }
+            fn mark_uncertain(&mut self, reason: &str) -> Option<Dispatch> {
+                match std::mem::replace(&mut self.state, $state::Pending) {
+                    $state::Running(dispatch) => {
+                        self.state = $state::Uncertain {
+                            dispatch: dispatch.clone(),
+                            reason: reason.into(),
+                        };
+                        Some(dispatch)
+                    }
+                    other => {
+                        self.state = other;
+                        None
+                    }
+                }
+            }
             fn put(&mut self, next: Next) {
                 let known: fn(ToolOutcome) -> $state = $known;
                 self.state = match next {
@@ -338,7 +360,6 @@ macro_rules! call_record {
                         $state::Running(dispatch)
                     }
                     Next::Suppressed(cause) => $state::Suppressed(cause),
-                    Next::Uncertain(dispatch, reason) => $state::Uncertain { dispatch, reason },
                     Next::Known(outcome) => known(outcome),
                 };
             }
@@ -1156,14 +1177,11 @@ impl Checkpoint {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn event(&mut self, kind: EventKind) {
-        self.next_event = self.next_event.saturating_add(1);
-        self.events.push(Event {
-            sequence: self.next_event,
-            run: self.run,
-            epoch: self.epoch,
-            kind,
-        });
+        self.events
+            .log(&mut self.next_event, self.run, self.epoch)
+            .push(kind);
     }
 
     pub fn claim_owner(&mut self) -> Result<OwnerToken, Error> {
@@ -1197,19 +1215,6 @@ impl Checkpoint {
             && operation.owner == self.owner_generation
             && operation.sequence > 0
             && operation.sequence <= self.next_operation
-    }
-
-    pub(crate) fn fresh_operation(&mut self) -> Result<OperationId, Error> {
-        self.next_operation = self
-            .next_operation
-            .checked_add(1)
-            .ok_or_else(|| Error::Operation("operation identity exhausted".into()))?;
-        Ok(OperationId {
-            lane: self.lane.clone(),
-            owner: self.owner_generation,
-            run: self.run,
-            sequence: self.next_operation,
-        })
     }
 
     pub fn release_owner(&mut self, owner: &OwnerToken) -> Result<(), Error> {
@@ -1259,12 +1264,7 @@ impl Checkpoint {
             .controls
             .iter()
             .filter(|c| !c.applied && !c.closed)
-            .filter_map(|c| match &c.kind {
-                ControlKind::Observation(m) | ControlKind::Steer(m) | ControlKind::FollowUp(m) => {
-                    Some(m)
-                }
-                _ => None,
-            });
+            .filter_map(|c| c.kind.message().map(std::ops::Deref::deref));
         if self
             .messages
             .iter()
@@ -1398,10 +1398,11 @@ impl Checkpoint {
             kind: c.kind,
             applied: false,
         });
+        let mut log = self.events.log(&mut self.next_event, self.run, self.epoch);
         if closed {
-            self.event(EventKind::ControlClosed { id: c.id.clone() });
+            log.push(EventKind::ControlClosed { id: c.id.clone() });
         } else {
-            self.event(EventKind::Accepted {
+            log.push(EventKind::Accepted {
                 id: c.id.clone(),
                 run,
                 sequence,
@@ -1489,152 +1490,21 @@ impl Checkpoint {
                 durability,
             },
         };
-        self.event(EventKind::ControlDismissed(record.clone()));
+        self.events
+            .log(&mut self.next_event, self.run, self.epoch)
+            .push(EventKind::ControlDismissed(record.clone()));
         Ok(record)
     }
 
-    fn apply_suspension(&mut self) {
-        for index in 0..self.controls.len() {
-            let c = &self.controls[index];
-            if c.run != self.run || c.applied || c.closed {
-                continue;
-            }
-            match c.kind {
-                ControlKind::Pause => self.paused = true,
-                ControlKind::Resume => self.paused = false,
-                ControlKind::Cancel => self.cancel_requested = true,
-                _ => continue,
-            }
-            let id = c.id.clone();
-            let sequence = c.sequence;
-            self.controls[index].applied = true;
-            self.event(EventKind::Applied { id, sequence });
-        }
-    }
-
-    // Logical JSON and older native images contain both bodies. A message ID
-    // is not unique. Share only after a full comparison at an input turn.
-    pub(crate) fn share_applied_inputs(&mut self) {
-        let mut turns = std::collections::BTreeMap::<_, Vec<usize>>::new();
-        for &i in &self.input_turns {
-            if let Some(m) = self
-                .messages
-                .records()
-                .get(i)
-                .filter(|m| m.input_owner().is_none())
-            {
-                turns.entry(m.id.clone()).or_default().push(i);
-            }
-        }
-        if turns.is_empty() {
-            return;
-        }
-        for control in self.controls.records() {
-            let Some(input) = control.applied_input() else {
-                continue;
-            };
-            let Some(indices) = turns.get_mut(&input.id) else {
-                continue;
-            };
-            if let Some(pos) = indices
-                .iter()
-                .position(|&i| self.messages.records()[i] == input)
-            {
-                self.messages
-                    .replace_shared(indices.swap_remove(pos), input);
-            }
-        }
-    }
-
-    fn apply_controls(
-        &mut self,
-        finishing: bool,
-        one_follow_up: bool,
-        released_follow_ups: &BTreeSet<Id>,
-        child_receipts: &BTreeSet<Id>,
-    ) {
-        let follow_up_limit = if one_follow_up {
-            1
-        } else {
-            self.execution_policy
-                .follow_up_batch
-                .map_or(usize::MAX, |limit| limit.get())
-        };
-        let mut follow_ups = 0usize;
-        let steering_pending = self.controls.iter().any(|c| {
-            c.run == self.run && !c.applied && !c.closed && matches!(c.kind, ControlKind::Steer(_))
-        });
-        let message_pending = steering_pending
-            || (finishing
-                && self.controls.iter().any(|c| {
-                    c.run == self.run
-                        && !c.applied
-                        && !c.closed
-                        && matches!(c.kind, ControlKind::FollowUp(_))
-                }));
-        let message_pending = message_pending
-            || self.controls.iter().any(|c| {
-                c.run == self.run
-                    && !c.applied
-                    && !c.closed
-                    && matches!(c.kind, ControlKind::Observation(_))
-                    && (self.execution_policy.observation_continuation
-                        || child_receipts.contains(&c.id))
-            });
-        if self.paused
-            || self.cancel_requested
-            || self.rounds >= self.limits.rounds
-            || self.dispatched >= self.limits.tools
-            || self.model_attempts_exhausted(self.rounds.saturating_add(1))
-        {
-            return;
-        }
-        // Project a kept partial before the selected input. Under chat policy
-        // an external input supplies the following user-role message.
-        // Strict observations alone cannot consume the slot; retries bypass
-        // this fresh-context boundary and keep their frozen request.
-        let observations_allowed = message_pending || self.pending_interruption.is_none();
-        if message_pending {
-            self.append_pending_interruption();
-        }
-        for index in 0..self.controls.len() {
-            let c = &self.controls[index];
-            if c.run != self.run || c.applied || c.closed {
-                continue;
-            }
-            match &c.kind {
-                ControlKind::Retry(_) if finishing => {}
-                ControlKind::Steer(_) => {}
-                ControlKind::FollowUp(_) if released_follow_ups.contains(&c.id) => {}
-                ControlKind::FollowUp(_)
-                    if finishing && !steering_pending && follow_ups < follow_up_limit =>
-                {
-                    follow_ups += 1;
-                }
-                ControlKind::Observation(_)
-                    if observations_allowed && (!finishing || message_pending) => {}
-                _ => continue,
-            }
-            let id = c.id.clone();
-            let sequence = c.sequence;
-            self.controls[index].applied = true;
-            if let Some(message) = self.controls.records()[index].applied_input() {
-                self.input_turns.push(self.messages.len());
-                self.messages.replace_shared(self.messages.len(), message);
-            }
-            self.event(EventKind::Applied { id, sequence });
-        }
-    }
-
-    fn model_attempts_exhausted(&self, round: u64) -> bool {
-        self.model_budget.as_ref().is_some_and(|budget| {
-            budget.round == round && budget.attempts_started >= self.total_attempt_allowance()
-        })
+    fn model_attempts_exhausted(budget: &Option<ModelBudget>, round: u64, allowance: u64) -> bool {
+        budget
+            .as_ref()
+            .is_some_and(|budget| budget.round == round && budget.attempts_started >= allowance)
     }
 
     // Called in the same transaction as the intent, after its budget check.
-    fn charge_model_attempt(&mut self, round: u64, retry: bool) -> u32 {
-        let budget = self.model_budget.get_or_insert(ModelBudget {
+    fn charge_model_attempt(budget: &mut Option<ModelBudget>, round: u64, retry: bool) -> u32 {
+        let budget = budget.get_or_insert(ModelBudget {
             round,
             attempts_started: 0,
             transient_retries_used: 0,
@@ -1655,96 +1525,31 @@ impl Checkpoint {
 
     pub(crate) fn budget_exhausted(&mut self, reason: BudgetReason) -> NextAction {
         self.budget_reason = Some(reason.clone());
-        self.event(EventKind::BudgetExhausted { reason });
+        self.events
+            .log(&mut self.next_event, self.run, self.epoch)
+            .push(EventKind::BudgetExhausted { reason });
         self.terminal(Terminal::Budget)
-    }
-
-    fn append_pending_interruption(&mut self) {
-        if let Some(pending) = self.pending_interruption.take() {
-            if let Some(message) = pending.into_inner().message {
-                self.messages.push(message);
-            }
-        }
-    }
-
-    pub(crate) fn terminal(&mut self, outcome: Terminal) -> NextAction {
-        if outcome == Terminal::Cancelled {
-            self.append_pending_interruption();
-        }
-        let mut transferred = Vec::new();
-        let mut closed = Vec::new();
-        for c in self
-            .controls
-            .select_mut(|c| c.run == self.run && !c.applied && !c.closed)
-        {
-            if !c.run_bound
-                && matches!(
-                    c.kind,
-                    ControlKind::Steer(_)
-                        | ControlKind::FollowUp(_)
-                        | ControlKind::Observation(_)
-                        | ControlKind::Retry(_)
-                )
-            {
-                c.run = self.run + 1;
-                transferred.push(c.id.clone());
-            } else {
-                c.closed = true;
-                closed.push(c.id.clone());
-            }
-        }
-        for id in transferred {
-            self.event(EventKind::Transferred {
-                id,
-                from: self.run,
-                to: self.run + 1,
-            });
-        }
-        for id in closed {
-            self.event(EventKind::ControlClosed { id });
-        }
-        if outcome == Terminal::Budget {
-            self.budget_blocked = true;
-        }
-        self.retry_context = false;
-        self.phase = Phase::Terminal(outcome.clone());
-        self.event(EventKind::Finished(outcome.clone()));
-        NextAction::Finished(outcome)
     }
 
     /// Invalidate unreserved work at the accepted control barrier.
     pub fn suppress_stale(&mut self) {
         // All calls from one model response have its reservation epoch.
         let mut cached = None;
-        self.suppress_stale_of::<ToolRecord>(&mut cached);
-        // A call that runs keeps its reservation. Its nested calls with no
-        // dispatch reservation are behind the same barrier.
-        self.suppress_stale_of::<NestedRecord>(&mut cached);
-    }
-
-    fn suppress_stale_of<R: CallRecord>(&mut self, cached: &mut Option<(u64, SuppressionCause)>) {
-        for i in 0..R::of(self).len() {
-            let record = &R::of(self)[i];
-            if record.round() != self.rounds || !self.is_stale_suppressible(record) {
-                continue;
+        let mut cause = |epoch| {
+            let entry = cached.get_or_insert_with(|| {
+                (epoch, Self::barrier_cause(&self.controls, self.run, epoch))
+            });
+            if entry.0 != epoch {
+                *entry = (epoch, Self::barrier_cause(&self.controls, self.run, epoch));
             }
-            let epoch = record.epoch();
-            let (seen, cause) = cached.get_or_insert_with(|| (epoch, self.barrier_cause(epoch)));
-            if *seen != epoch {
-                *seen = epoch;
-                *cause = self.barrier_cause(epoch);
-            }
-            let cause = cause.clone();
-            self.suppress::<R>(i, cause);
-        }
-    }
-
-    /// The identity of the call that made the call at `index`. The events
-    /// of a nested call carry it as their `parent`.
-    fn caller<R: CallRecord>(&self, index: usize) -> Option<Id> {
-        R::of(self)[index]
-            .parent()
-            .and_then(|parent| self.parent_call(parent))
+            entry.1.clone()
+        };
+        let mut log = self.events.log(&mut self.next_event, self.run, self.epoch);
+        log.suppress_stale_of(&mut self.tools, self.rounds, &mut cause, |_| None);
+        // A running parent keeps its reservation. The same barrier applies to its unstarted calls.
+        log.suppress_stale_of(&mut self.nested, self.rounds, &mut cause, |nested| {
+            self.tools.parent_call(&nested.parent)
+        });
     }
 
     /// A call takes a step only in the current round and epoch. A nested
@@ -1761,35 +1566,13 @@ impl Checkpoint {
     /// and then the nested calls. A nested call has an effect of its own, so
     /// each reader of the unknown results reads both lists here.
     pub fn open_dispatches(&self) -> impl Iterator<Item = OpenDispatch<'_>> {
-        fn of<'a, R: CallRecord + 'a>(
-            checkpoint: &'a Checkpoint,
-        ) -> impl Iterator<Item = OpenDispatch<'a>> {
-            R::of(checkpoint).iter().filter_map(|record| {
-                let (dispatch, unknown) = match record.step() {
-                    Step::Running(dispatch) => (dispatch, None),
-                    Step::Uncertain(dispatch, reason) => (dispatch, Some(reason)),
-                    _ => return None,
-                };
-                Some(OpenDispatch {
-                    dispatch,
-                    unknown,
-                    parent: record.parent(),
-                })
-            })
-        }
-        of::<ToolRecord>(self).chain(of::<NestedRecord>(self))
+        open_dispatches(&self.tools, &self.nested)
     }
 
     /// Each call with an unknown result, in the order of
     /// [`Self::open_dispatches`]. A nested call names the call that made it.
     pub fn unknown_calls(&self) -> impl Iterator<Item = UnknownRecord> + '_ {
-        self.open_dispatches().filter_map(|open| {
-            Some(UnknownRecord {
-                dispatch: open.dispatch.clone(),
-                reason: open.unknown?.into(),
-                parent: open.parent.and_then(|parent| self.parent_call(parent)),
-            })
-        })
+        calls::unknown_calls(&self.tools, &self.nested)
     }
 
     /// The record that runs with this dispatch, if each field of the record
@@ -1827,20 +1610,13 @@ impl Checkpoint {
         self.nested
             .iter()
             .find(|nested| nested.authorization.as_ref() == Some(authorization))
-            .map(|nested| self.parent_call(&nested.parent))
+            .map(|nested| self.tools.parent_call(&nested.parent))
     }
 
     /// The call of the model with this dispatch reservation. A nested call
     /// names the call that made it with this operation.
     pub fn model_call(&self, dispatch: &OperationId) -> Option<&ToolRecord> {
-        self.tools
-            .iter()
-            .find(|tool| tool.execution.as_ref() == Some(dispatch))
-    }
-
-    /// The identity of the call with this dispatch reservation.
-    fn parent_call(&self, parent: &OperationId) -> Option<Id> {
-        self.model_call(parent).map(|tool| tool.call.id.clone())
+        self.tools.model_call(dispatch)
     }
 
     /// An earlier nested call of this dispatch has an unknown result.
@@ -1855,12 +1631,14 @@ impl Checkpoint {
 
     /// Suppress each nested call of this dispatch that has no reservation.
     fn suppress_unstarted_nested(&mut self, parent: &OperationId, cause: &SuppressionCause) {
-        for index in 0..self.nested.len() {
-            let nested = &self.nested[index];
-            if nested.parent == *parent && nested.state.is_unstarted() {
-                self.suppress::<NestedRecord>(index, cause.clone());
-            }
-        }
+        self.events
+            .log(&mut self.next_event, self.run, self.epoch)
+            .suppress_unstarted_nested(
+                self.nested.records_mut().iter_mut(),
+                parent,
+                self.tools.parent_call(parent),
+                cause,
+            );
     }
 
     /// Whether each nested call of this dispatch has an end: none can
@@ -2032,14 +1810,14 @@ impl Checkpoint {
         })
     }
 
-    fn barrier_cause(&self, epoch: u64) -> SuppressionCause {
+    fn barrier_cause(controls: &Records<ControlRecord>, run: u64, epoch: u64) -> SuppressionCause {
         // Match the first crossing. Later controls must not relabel earlier work.
         let next = epoch.checked_add(1);
-        self.controls
+        controls
             .iter()
             .rev()
             .find_map(|control| {
-                if control.admission_run != self.run
+                if control.admission_run != run
                     || control.barrier_epoch.is_none()
                     || control.barrier_epoch != next
                 {
@@ -2052,18 +1830,6 @@ impl Checkpoint {
                 }
             })
             .unwrap_or_else(|| SuppressionCause::Legacy(String::new()))
-    }
-
-    fn suppress<R: CallRecord>(&mut self, index: usize, reason: SuppressionCause) {
-        let parent = self.caller::<R>(index);
-        let record = &mut R::of_mut(self)[index];
-        let call = record.call().id.clone();
-        record.put(Next::Suppressed(reason.clone()));
-        self.event(EventKind::Suppressed {
-            call,
-            reason,
-            parent,
-        });
     }
 
     /// Select one effect. Persist the resulting intent before performing it.
@@ -2368,112 +2134,6 @@ impl Checkpoint {
         self.authorize_effect::<ToolRecord>(owner, index)
     }
 
-    /// One pass of the scheduler over the calls of one kind in the round.
-    fn schedule<R: CallRecord>(&mut self, owner: &OwnerToken) -> Result<Pass, Error> {
-        for index in 0..R::of(self).len() {
-            if self.paused || self.cancel_requested {
-                break;
-            }
-            if R::of(self)[index].round() != self.rounds {
-                continue;
-            }
-            if let Some(effect) = self.authorize_effect::<R>(owner, index)? {
-                return Ok(Pass::Perform(Box::new(effect)));
-            }
-            if matches!(R::of(self)[index].step(), Step::Prepared(_))
-                && self.dispatched >= self.limits.tools
-            {
-                self.suppress::<R>(index, SuppressionCause::Budget);
-                return Ok(Pass::Again);
-            }
-            if let Some(effect) = self.reserve_effect::<R>(owner, index)? {
-                return Ok(Pass::Perform(Box::new(effect)));
-            }
-        }
-        Ok(Pass::Idle)
-    }
-
-    /// The authorization-intent transition for the call at `index`.
-    fn authorize_effect<R: CallRecord>(
-        &mut self,
-        owner: &OwnerToken,
-        index: usize,
-    ) -> Result<Option<OperationEffect>, Error> {
-        if !self.owns(owner) {
-            return Err(Error::StaleOwner);
-        }
-        if self.phase != Phase::Tools || self.paused || self.cancel_requested {
-            return Ok(None);
-        }
-        let Some(record) = R::of(self).get(index) else {
-            return Ok(None);
-        };
-        if !matches!(record.step(), Step::Pending) || !self.may_step(record) {
-            return Ok(None);
-        }
-        let (round, epoch, call) = (record.round(), record.epoch(), record.call().clone());
-        let operation = self.fresh_operation()?;
-        R::of_mut(self)[index].put(Next::Authorizing(operation.clone()));
-        let parent = self.caller::<R>(index);
-        self.event(EventKind::AuthorizationIntent {
-            operation: operation.clone(),
-            call: call.id.clone(),
-            policy_revision: self.policy_revision.clone(),
-            parent,
-        });
-        Ok(Some(OperationEffect::Authorize {
-            operation,
-            policy_revision: self.policy_revision.clone(),
-            run: self.run,
-            round,
-            epoch,
-            scope: self.scope.clone(),
-            call,
-        }))
-    }
-
-    /// The dispatch reservation for the call at `index`.
-    fn reserve_effect<R: CallRecord>(
-        &mut self,
-        owner: &OwnerToken,
-        index: usize,
-    ) -> Result<Option<OperationEffect>, Error> {
-        if !self.owns(owner) {
-            return Err(Error::StaleOwner);
-        }
-        if self.phase != Phase::Tools
-            || self.paused
-            || self.cancel_requested
-            || self.dispatched >= self.limits.tools
-        {
-            return Ok(None);
-        }
-        let Some(record) = R::of(self).get(index) else {
-            return Ok(None);
-        };
-        let Step::Prepared(grant) = record.step() else {
-            return Ok(None);
-        };
-        if !self.may_step(record) || !self.may_start::<R>(index, grant) {
-            return Ok(None);
-        }
-        let grant = grant.clone();
-        let dispatch = Dispatch {
-            operation: self.fresh_operation()?,
-            grant,
-        };
-        R::of_mut(self)[index].put(Next::Running(dispatch.clone()));
-        self.dispatched += 1;
-        let parent = self.caller::<R>(index);
-        self.event(EventKind::ToolIntent {
-            operation: dispatch.operation.clone(),
-            round: dispatch.grant.round,
-            call: dispatch.grant.call.id.clone(),
-            parent,
-        });
-        Ok(Some(OperationEffect::Execute(dispatch)))
-    }
-
     /// Reserve exactly one external effect after all earlier barriers. This is
     /// the same transition used by advance, not a second scheduler for tests.
     ///
@@ -2598,7 +2258,6 @@ impl Checkpoint {
         }
         self.apply_suspension();
         let finishing = self.phase == Phase::Finishing || self.retry_context;
-        let before = self.messages.len();
         if self.cancel_requested {
             return Ok(self.terminal(Terminal::Cancelled));
         }
@@ -2611,11 +2270,7 @@ impl Checkpoint {
                 && !c.closed
                 && self.continuation_input(c, child_receipts)
         });
-        if finishing
-            && before == self.messages.len()
-            && !continuation_pending
-            && !self.retry_context
-        {
+        if finishing && !continuation_pending && !self.retry_context {
             return Ok(self.terminal(Terminal::Completed));
         }
         if self.rounds >= self.limits.rounds {
@@ -2628,7 +2283,8 @@ impl Checkpoint {
             .rounds
             .checked_add(1)
             .ok_or_else(|| Error::Operation("model rounds exhausted".into()))?;
-        if self.model_attempts_exhausted(round) {
+        if Self::model_attempts_exhausted(&self.model_budget, round, self.total_attempt_allowance())
+        {
             return Ok(self.budget_exhausted(BudgetReason::ModelAttempts));
         }
         if self.context.as_ref().is_some_and(|c| !c.prepared) {
@@ -2645,19 +2301,21 @@ impl Checkpoint {
             context.freeze(&self.messages);
         }
         self.rounds = round;
-        let attempt = self.charge_model_attempt(round, false);
-        let operation = self.fresh_operation()?;
+        let attempt = Self::charge_model_attempt(&mut self.model_budget, round, false);
+        let operation = owner.allocate(&mut self.next_operation)?;
         self.phase = Phase::Model {
             operation: operation.clone(),
             round: self.rounds,
             epoch: self.epoch,
             attempt,
         };
-        self.event(EventKind::ModelIntent {
-            operation: operation.clone(),
-            round: self.rounds,
-            attempt,
-        });
+        self.events
+            .log(&mut self.next_event, self.run, self.epoch)
+            .push(EventKind::ModelIntent {
+                operation: operation.clone(),
+                round: self.rounds,
+                attempt,
+            });
         Ok(NextAction::Perform(OperationEffect::Model {
             operation,
             run: self.run,
@@ -2665,524 +2323,6 @@ impl Checkpoint {
             epoch: self.epoch,
             attempt,
         }))
-    }
-
-    pub fn model_result(
-        &mut self,
-        operation: &OperationId,
-        result: ModelResult,
-    ) -> Result<(), Error> {
-        let (round, epoch) = match &self.phase {
-            Phase::Model {
-                operation: expected,
-                round,
-                epoch,
-                ..
-            } if self.current_operation(operation) && operation == expected => (*round, *epoch),
-            _ => return Ok(()),
-        };
-        if result.message.role != Role::Assistant {
-            return Err(Error::Operation("model result identity/role".into()));
-        }
-        let mut ids = BTreeSet::new();
-        let calls: Vec<_> = result
-            .message
-            .content
-            .iter()
-            .filter_map(|c| match c {
-                Content::ToolCall(call) => Some(call.clone()),
-                _ => None,
-            })
-            .collect();
-        // Invalid identities cannot be paired safely; reject the entire response.
-        if calls
-            .iter()
-            .any(|c| c.id.0.is_empty() || !ids.insert(c.id.clone()))
-        {
-            return Err(Error::Operation("missing or duplicate tool call ID".into()));
-        }
-        if let Some(context) = &mut self.context {
-            context.accepted_model(self.messages.len());
-        }
-        self.pending_interruption = None;
-        self.messages.push(result.message);
-        self.model_budget = None;
-        self.event(EventKind::ModelResult {
-            operation: operation.clone(),
-            round,
-            usage: result.usage,
-        });
-        self.phase = if calls.is_empty() {
-            Phase::Finishing
-        } else {
-            Phase::Tools
-        };
-        for call in calls {
-            let defect = if result.truncated {
-                Some(SuppressionCause::Truncated)
-            } else if let Arguments::Invalid { reason, .. } = &call.arguments {
-                Some(SuppressionCause::InvalidArguments(reason.clone()))
-            } else {
-                None
-            };
-            self.tools.push(ToolRecord {
-                round,
-                epoch,
-                call,
-                state: ToolState::Pending,
-                authorization: None,
-                execution: None,
-                paired: false,
-                held: None,
-            });
-            if let Some(cause) = defect {
-                self.suppress::<ToolRecord>(self.tools.len() - 1, cause);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn model_failure(
-        &mut self,
-        operation: &OperationId,
-        failure: ModelFailure,
-    ) -> Result<Option<Effect>, Error> {
-        self.model_failure_action(operation, failure)
-            .map(|action| action.map(Effect::from))
-    }
-
-    /// Record a model failure and return the next action, if any.
-    pub fn model_failure_action(
-        &mut self,
-        operation: &OperationId,
-        failure: ModelFailure,
-    ) -> Result<Option<NextAction>, Error> {
-        let (round, epoch, attempt) = match &self.phase {
-            Phase::Model {
-                operation: expected,
-                round,
-                epoch,
-                attempt,
-            } if self.current_operation(operation) && operation == expected => {
-                (*round, *epoch, *attempt)
-            }
-            _ => return Ok(None),
-        };
-        if failure
-            .partial
-            .as_ref()
-            .is_some_and(|m| m.role != Role::Assistant)
-        {
-            return Err(Error::Operation(
-                "partial model response must be assistant content".into(),
-            ));
-        }
-        self.phase = Phase::ModelFailed {
-            model: operation.clone(),
-            round,
-            epoch,
-            attempt,
-            failure: failure.into(),
-            resolved: false,
-            chosen_resolution: None,
-            resolving: None,
-        };
-        self.settle_model_failure()
-    }
-
-    fn settle_model_failure(&mut self) -> Result<Option<NextAction>, Error> {
-        enum Decision {
-            Wait,
-            Resolve {
-                model: OperationId,
-                resolution: StreamResolution,
-                partial: Option<Message>,
-            },
-            Fail(String),
-            ReturnToReady,
-            Retry {
-                round: u64,
-                epoch: u64,
-                retry_after_ms: u64,
-                message: String,
-            },
-        }
-        let decision = {
-            let Phase::ModelFailed {
-                model,
-                round,
-                epoch,
-                attempt,
-                failure,
-                resolved,
-                chosen_resolution,
-                resolving,
-            } = &self.phase
-            else {
-                return Ok(None);
-            };
-            if resolving.is_some() {
-                Decision::Wait
-            } else if failure.output_started && !*resolved {
-                let resolution = if let Some(chosen) = chosen_resolution {
-                    Some(chosen.clone())
-                } else if failure.partial.is_some()
-                    && (self.cancel_requested
-                        || self.controls.iter().any(|c| {
-                            c.run == self.run
-                                && !c.applied
-                                && !c.closed
-                                && matches!(c.kind, ControlKind::Steer(_))
-                        }))
-                {
-                    // Steering can refer to the text already shown. Keep it before
-                    // replanning; ordinary follow-ups/mail retain failover Reset.
-                    // A resolution chosen before this control remains immutable.
-                    Some(StreamResolution::Keep)
-                } else if failure.reset_supported {
-                    Some(StreamResolution::Reset)
-                } else if failure.partial.is_some() {
-                    Some(StreamResolution::Keep)
-                } else {
-                    None
-                };
-                match resolution {
-                    Some(resolution) => Decision::Resolve {
-                        model: model.clone(),
-                        resolution,
-                        partial: failure.partial.clone(),
-                    },
-                    None => Decision::Fail(failure.message.clone()),
-                }
-            } else if *epoch != self.epoch
-                || self.paused
-                || self.cancel_requested
-                || self
-                    .context
-                    .as_ref()
-                    .is_some_and(|c| c.needs_overflow || !c.prepared)
-            {
-                // Resolve visible output before allowing a control or retry to launch
-                // another model. Reset/preservation is acknowledged by the real host.
-                Decision::ReturnToReady
-            } else if failure.transient && *attempt < self.limits.model_retries {
-                Decision::Retry {
-                    round: *round,
-                    epoch: *epoch,
-                    retry_after_ms: failure.retry_after_ms,
-                    message: failure.message.clone(),
-                }
-            } else {
-                Decision::Fail(failure.message.clone())
-            }
-        };
-        match decision {
-            Decision::Wait => Ok(Some(NextAction::Wait)),
-            Decision::Resolve {
-                model,
-                resolution,
-                partial,
-            } => {
-                let operation = self.fresh_operation()?;
-                if let Phase::ModelFailed {
-                    chosen_resolution,
-                    resolving,
-                    ..
-                } = &mut self.phase
-                {
-                    *chosen_resolution = Some(resolution.clone());
-                    *resolving = Some((operation.clone(), resolution.clone()));
-                }
-                self.event(EventKind::StreamResolutionIntent {
-                    operation: operation.clone(),
-                    model: model.clone(),
-                    resolution: resolution.clone(),
-                });
-                Ok(Some(NextAction::Perform(OperationEffect::ResolveStream {
-                    operation,
-                    model,
-                    resolution,
-                    partial,
-                })))
-            }
-            Decision::ReturnToReady => {
-                self.phase = Phase::Ready;
-                self.rounds = self.rounds.saturating_sub(1);
-                Ok(None)
-            }
-            Decision::Retry {
-                round,
-                epoch,
-                retry_after_ms,
-                message,
-            } => {
-                if self.model_attempts_exhausted(round) {
-                    return Ok(Some(self.budget_exhausted(BudgetReason::ModelAttempts)));
-                }
-                let attempt = self.charge_model_attempt(round, true);
-                let delay_ms = self
-                    .execution_policy
-                    .backoff
-                    .delay_ms(attempt, retry_after_ms);
-                let operation = self.fresh_operation()?;
-                self.phase = Phase::Model {
-                    operation: operation.clone(),
-                    round,
-                    epoch,
-                    attempt,
-                };
-                self.event(EventKind::ModelRetry {
-                    operation: operation.clone(),
-                    round,
-                    delay_ms,
-                    reset_partial: false,
-                    message,
-                });
-                Ok(Some(NextAction::Perform(OperationEffect::Model {
-                    operation,
-                    run: self.run,
-                    round,
-                    epoch,
-                    attempt,
-                })))
-            }
-            Decision::Fail(message) => Ok(Some(self.terminal(Terminal::Failed(message)))),
-        }
-    }
-
-    /// The host completed the presentation boundary identified by this ticket.
-    /// A repeated or old-owner answer cannot resolve a replacement boundary.
-    pub fn stream_resolved(&mut self, operation: &OperationId) -> Result<bool, Error> {
-        let (model, resolution, partial) = match &self.phase {
-            Phase::ModelFailed {
-                model,
-                failure,
-                resolving: Some((expected, resolution)),
-                ..
-            } if self.current_operation(operation) && operation == expected => {
-                let partial =
-                    if *resolution == StreamResolution::Keep {
-                        Some(failure.partial.clone().ok_or_else(|| {
-                            Error::Operation("missing interrupted content".into())
-                        })?)
-                    } else {
-                        None
-                    };
-                (model.clone(), resolution.clone(), partial)
-            }
-            _ => return Ok(false),
-        };
-        if let Some(message) = partial {
-            self.pending_interruption = Some(
-                PendingInterruption {
-                    operation: model.clone(),
-                    message: crate::interrupted::projection(&model, &message)?,
-                }
-                .into(),
-            );
-            self.interrupted.push(InterruptedModel {
-                operation: model.clone(),
-                message_count: self.messages.len(),
-                message,
-            });
-        }
-        if let Phase::ModelFailed {
-            resolved,
-            resolving,
-            ..
-        } = &mut self.phase
-        {
-            *resolved = true;
-            *resolving = None;
-        }
-        self.event(EventKind::StreamResolved {
-            operation: operation.clone(),
-            model,
-            resolution,
-        });
-        Ok(true)
-    }
-
-    /// The call of one kind that still waits for the answer to this
-    /// authorization.
-    fn authorization_index<R: CallRecord>(
-        &self,
-        operation: &OperationId,
-        policy_revision: &str,
-    ) -> Option<usize> {
-        if !self.current_operation(operation) || policy_revision != self.policy_revision {
-            return None;
-        }
-        R::of(self).iter().position(|record| {
-            record.authorization() == Some(operation)
-                && matches!(record.step(), Step::Authorizing | Step::WaitingApproval)
-                && self.may_step(record)
-        })
-    }
-
-    /// The call that still waits for the answer to this authorization: a
-    /// call of the model, or a nested call.
-    fn awaiting(&self, operation: &OperationId, policy_revision: &str) -> Option<Awaiting> {
-        self.authorization_index::<ToolRecord>(operation, policy_revision)
-            .map(Awaiting::Tool)
-            .or_else(|| {
-                self.authorization_index::<NestedRecord>(operation, policy_revision)
-                    .map(Awaiting::Nested)
-            })
-    }
-
-    /// Whether an answer to this authorization can still change a call.
-    pub(crate) fn authorization_live(
-        &self,
-        operation: &OperationId,
-        policy_revision: &str,
-    ) -> bool {
-        self.awaiting(operation, policy_revision).is_some()
-    }
-
-    /// Hosts must commit this transition before making any decision using the
-    /// new policy. A policy change unknown to the kernel cannot fence a grant.
-    pub fn change_policy_revision(&mut self, revision: String) -> Result<bool, Error> {
-        self.validate()?;
-        if revision.is_empty() {
-            return Err(Error::Operation("empty policy revision".into()));
-        }
-        if revision == self.policy_revision {
-            return Ok(false);
-        }
-        self.policy_revision = revision.clone();
-        self.forget_authorizations::<ToolRecord>();
-        self.forget_authorizations::<NestedRecord>();
-        self.event(EventKind::PolicyChanged { revision });
-        Ok(true)
-    }
-
-    /// An authorization answer from before this commit does not bind a call.
-    /// Each call with no dispatch reservation asks again.
-    fn forget_authorizations<R: CallRecord>(&mut self) {
-        for record in R::of_mut(self).select_mut(|record| {
-            matches!(
-                record.step(),
-                Step::Authorizing | Step::WaitingApproval | Step::Prepared(_)
-            )
-        }) {
-            record.put(Next::Pending);
-        }
-    }
-
-    pub fn authorize(&mut self, grant: Grant) -> Result<bool, Error> {
-        match self.awaiting(&grant.authorization, &grant.policy_revision) {
-            Some(Awaiting::Tool(index)) => self.grant::<ToolRecord>(index, grant),
-            Some(Awaiting::Nested(index)) => self.grant::<NestedRecord>(index, grant),
-            None => Ok(false),
-        }
-    }
-
-    fn grant<R: CallRecord>(&mut self, index: usize, grant: Grant) -> Result<bool, Error> {
-        let record = &R::of(self)[index];
-        if grant.run != self.run
-            || grant.round != record.round()
-            || grant.epoch != record.epoch()
-            || grant.scope != self.scope
-            || grant.call != *record.call()
-        {
-            return Err(Error::Operation(
-                "authorization does not bind this operation".into(),
-            ));
-        }
-        // An exclusive nested call of a parallel parent gets its grant, as
-        // each call does. Its dispatch waits for the other calls of the
-        // round: see `round_allows`.
-        self.event(EventKind::AuthorizationAnswered {
-            operation: grant.authorization.clone(),
-            policy_revision: grant.policy_revision.clone(),
-            answer: AuthorizationAnswer::Granted,
-        });
-        R::of_mut(self)[index].put(Next::Prepared(grant));
-        Ok(true)
-    }
-
-    pub fn deny(
-        &mut self,
-        operation: &OperationId,
-        policy_revision: &str,
-        reason: String,
-    ) -> Result<bool, Error> {
-        self.refuse(
-            operation,
-            policy_revision,
-            SuppressionCause::PolicyDenied(reason),
-        )
-    }
-
-    /// Settle a current authorization without granting execution authority.
-    pub fn refuse(
-        &mut self,
-        operation: &OperationId,
-        policy_revision: &str,
-        reason: SuppressionCause,
-    ) -> Result<bool, Error> {
-        let Some(awaiting) = self.awaiting(operation, policy_revision) else {
-            return Ok(false);
-        };
-        let answer = match &reason {
-            SuppressionCause::PolicyDenied(_) => AuthorizationAnswer::Denied,
-            SuppressionCause::UnknownTool(_)
-            | SuppressionCause::ToolWithheld(_)
-            | SuppressionCause::InvalidParameters(_)
-            | SuppressionCause::CheckFailed(_)
-            | SuppressionCause::AuthorizationUnavailable => AuthorizationAnswer::Refused,
-            _ => {
-                return Err(Error::Operation(
-                    "invalid authorization refusal cause".into(),
-                ))
-            }
-        };
-        self.event(EventKind::AuthorizationAnswered {
-            operation: operation.clone(),
-            policy_revision: policy_revision.into(),
-            answer,
-        });
-        match awaiting {
-            Awaiting::Tool(index) => self.suppress::<ToolRecord>(index, reason),
-            Awaiting::Nested(index) => self.suppress::<NestedRecord>(index, reason),
-        }
-        Ok(true)
-    }
-
-    pub fn wait_approval(
-        &mut self,
-        operation: &OperationId,
-        policy_revision: &str,
-    ) -> Result<bool, Error> {
-        let waits = match self.awaiting(operation, policy_revision) {
-            Some(Awaiting::Tool(index)) => self.wait::<ToolRecord>(index),
-            Some(Awaiting::Nested(index)) => self.wait::<NestedRecord>(index),
-            None => None,
-        };
-        let Some((call, parent)) = waits else {
-            return Ok(false);
-        };
-        self.event(EventKind::AuthorizationAnswered {
-            operation: operation.clone(),
-            policy_revision: policy_revision.into(),
-            answer: AuthorizationAnswer::Waiting,
-        });
-        self.event(EventKind::ApprovalWaiting { call, parent });
-        Ok(true)
-    }
-
-    /// The call at `index` waits for a person. The answer is the identity
-    /// of the call and of the call that made it, or nothing if the call
-    /// waits already.
-    fn wait<R: CallRecord>(&mut self, index: usize) -> Option<(Id, Option<Id>)> {
-        if matches!(R::of(self)[index].step(), Step::WaitingApproval) {
-            return None;
-        }
-        let record = &mut R::of_mut(self)[index];
-        record.put(Next::WaitingApproval);
-        let call = record.call().id.clone();
-        Some((call, self.caller::<R>(index)))
     }
 
     pub fn tool_result(
@@ -3227,8 +2367,11 @@ impl Checkpoint {
             }
             (outcome, _) => (outcome, None),
         };
-        self.tools[index].held = held;
-        self.end::<ToolRecord>(index, dispatch, outcome);
+        let tool = &mut self.tools[index];
+        tool.held = held;
+        self.events
+            .log(&mut self.next_event, self.run, self.epoch)
+            .end(tool, dispatch, outcome, None);
         Ok((true, None))
     }
 
@@ -3244,31 +2387,6 @@ impl Checkpoint {
         R::of(self).iter().position(
             |record| matches!(record.step(), Step::Uncertain(original, _) if original == dispatch),
         )
-    }
-
-    /// The end of the dispatch of the call at `index`: the state and the
-    /// events. Each unknown result has a recovery event, so a reader of the
-    /// events sees the end of each call.
-    fn end<R: CallRecord>(&mut self, index: usize, dispatch: &Dispatch, outcome: ToolOutcome) {
-        let parent = self.caller::<R>(index);
-        let record = &mut R::of_mut(self)[index];
-        match outcome {
-            ToolOutcome::Uncertain { reason } => {
-                record.put(Next::Uncertain(dispatch.clone(), reason.clone()));
-                self.record_uncertainty(dispatch.clone(), reason, parent.clone());
-            }
-            known => record.put(Next::Known(known)),
-        }
-        self.result_event(dispatch, parent);
-    }
-
-    fn result_event(&mut self, dispatch: &Dispatch, parent: Option<Id>) {
-        self.event(EventKind::ToolResult {
-            operation: dispatch.operation.clone(),
-            round: dispatch.grant.round,
-            call: dispatch.grant.call.id.clone(),
-            parent,
-        });
     }
 
     /// The receipt of a nested call. The record does not keep the result
@@ -3288,22 +2406,31 @@ impl Checkpoint {
         let Some(index) = self.running_index::<NestedRecord>(dispatch) else {
             return Ok((false, None));
         };
-        let parent = self.nested[index].parent.clone();
+        let (before, [record, after @ ..]) = self.nested.records_mut().split_at_mut(index) else {
+            return Ok((false, None));
+        };
+        let parent = self.tools.parent_call(&record.parent);
+        let mut log = self.events.log(&mut self.next_event, self.run, self.epoch);
         match outcome {
             ToolOutcome::Completed { value, error, .. } => {
-                self.nested[index].state = nested_receipt(error);
-                self.result_event(dispatch, self.parent_call(&parent));
+                record.state = nested_receipt(error);
+                log.result_event(dispatch, parent);
                 return Ok((true, Some(value)));
             }
             ToolOutcome::NotRun { value, code } => {
-                self.nested[index].state = NestedState::NotRun(code);
-                self.result_event(dispatch, self.parent_call(&parent));
+                record.state = NestedState::NotRun(code);
+                log.result_event(dispatch, parent);
                 return Ok((true, Some(value)));
             }
             ToolOutcome::Uncertain { .. } => {}
         }
-        self.end::<NestedRecord>(index, dispatch, outcome);
-        self.suppress_unstarted_nested(&parent, &SuppressionCause::NestedUnknown);
+        log.end(&mut **record, dispatch, outcome, parent.clone());
+        log.suppress_unstarted_nested(
+            before.iter_mut().chain(after),
+            &record.parent,
+            parent,
+            &SuppressionCause::NestedUnknown,
+        );
         Ok((true, None))
     }
 
@@ -3336,7 +2463,7 @@ impl Checkpoint {
         if !self.current_operation(&parent.operation) || self.phase != Phase::Tools {
             return Ok(ended);
         }
-        let Some(tool) = self.model_call(&parent.operation) else {
+        let Some(tool) = self.tools.model_call(&parent.operation) else {
             // The caller is a nested call. It runs, so "the parent ended" is
             // not the cause. A nested call makes no nested call.
             let nested = self.nested.iter().any(|nested| {
@@ -3354,7 +2481,11 @@ impl Checkpoint {
             return Ok(ended);
         }
         if tool.epoch != self.epoch {
-            return Ok(NestedAdmission::Refused(self.barrier_cause(tool.epoch)));
+            return Ok(NestedAdmission::Refused(Self::barrier_cause(
+                &self.controls,
+                self.run,
+                tool.epoch,
+            )));
         }
         if self.nested_unknown_reason(&parent.operation).is_some() {
             return Ok(NestedAdmission::Refused(SuppressionCause::NestedUnknown));
@@ -3365,7 +2496,7 @@ impl Checkpoint {
         }
         // The number is the position, unless that identity is in use. A model
         // can give a call the identity `a.1` beside a call `a`.
-        let mut number = self.siblings(&parent.operation).count();
+        let mut number = made;
         let id = loop {
             number = number
                 .checked_add(1)
@@ -3383,11 +2514,10 @@ impl Checkpoint {
             }
             _ => None,
         };
-        let (round, epoch, parent_id) = (tool.round, tool.epoch, tool.call.id.clone());
-        self.nested.push(NestedRecord {
+        let mut nested = NestedRecord {
             parent: parent.operation.clone(),
-            round,
-            epoch,
+            round: tool.round,
+            epoch: tool.epoch,
             call: Call {
                 id: id.clone(),
                 name,
@@ -3397,14 +2527,16 @@ impl Checkpoint {
             state: NestedState::Pending,
             authorization: None,
             execution: None,
-        });
-        self.event(EventKind::NestedCall {
-            parent: parent_id,
+        };
+        let mut log = self.events.log(&mut self.next_event, self.run, self.epoch);
+        log.push(EventKind::NestedCall {
+            parent: tool.call.id.clone(),
             call: id.clone(),
         });
         if let Some(cause) = defect {
-            self.suppress::<NestedRecord>(self.nested.len() - 1, cause);
+            log.suppress(&mut nested, cause, Some(tool.call.id.clone()));
         }
+        self.nested.push(nested);
         Ok(NestedAdmission::Recorded(id))
     }
 
@@ -3447,17 +2579,6 @@ impl Checkpoint {
     pub fn closed_nested(&self, parent: &Dispatch) -> Option<Vec<NestedSummary>> {
         (self.runs_with(parent) && self.nested_closed(&parent.operation))
             .then(|| nested_list(&self.nested, &parent.operation))
-    }
-
-    /// The event for an unknown result. `parent` is the call that made
-    /// this call, for a nested call.
-    fn record_uncertainty(&mut self, dispatch: Dispatch, reason: String, parent: Option<Id>) {
-        self.event(EventKind::RecoveryRequired {
-            call: dispatch.grant.call.id.clone(),
-            dispatch: Box::new(dispatch),
-            reason,
-            parent,
-        });
     }
 
     fn append_tool_results(&mut self) {
@@ -3575,38 +2696,17 @@ impl Checkpoint {
         // A nested call is not replayed. One that ran has an unknown result.
         // One with no dispatch reservation ended with its parent call: a call
         // that ran gets an unknown result below, and no restart continues it.
-        for index in 0..self.nested.len() {
-            if self.nested[index].state.is_unstarted() {
-                self.suppress::<NestedRecord>(index, SuppressionCause::ParentEnded);
-            }
+        let mut log = self.events.log(&mut self.next_event, self.run, self.epoch);
+        for nested in self.nested.select_mut(|n| n.state.is_unstarted()) {
+            let parent = self.tools.parent_call(&nested.parent);
+            log.suppress(nested, SuppressionCause::ParentEnded, parent);
         }
-        // The event stream closes each nested call that ran.
-        self.lose_running::<NestedRecord>();
-        for tool in self.tools.select_mut(|tool| {
-            matches!(
-                tool.state,
-                ToolState::Authorizing | ToolState::WaitingApproval | ToolState::Prepared(_)
-            )
-        }) {
-            tool.put(Next::Pending);
-        }
-        self.lose_running::<ToolRecord>();
+        log.lose_running(&mut self.nested, |nested| {
+            self.tools.parent_call(&nested.parent)
+        });
+        Self::forget_authorizations(&mut self.tools);
+        log.lose_running(&mut self.tools, |_| None);
         Ok(())
-    }
-
-    /// A restart does not replay a dispatch. Each call of one kind that ran
-    /// has an unknown result.
-    fn lose_running<R: CallRecord>(&mut self) {
-        let reason = "restart after dispatch intent without durable result";
-        for index in 0..R::of(self).len() {
-            let Step::Running(dispatch) = R::of(self)[index].step() else {
-                continue;
-            };
-            let dispatch = dispatch.clone();
-            let parent = self.caller::<R>(index);
-            R::of_mut(self)[index].put(Next::Uncertain(dispatch.clone(), reason.into()));
-            self.record_uncertainty(dispatch, reason.into(), parent);
-        }
     }
 
     /// Reconciliation supplies a known result, never silently schedules a replay.
@@ -3727,7 +2827,9 @@ impl Checkpoint {
         if let Some(context) = &mut self.context {
             context.reset_budget();
         }
-        self.event(EventKind::BudgetRenewed(renewal));
+        self.events
+            .log(&mut self.next_event, self.run, self.epoch)
+            .push(EventKind::BudgetRenewed(renewal));
         Ok(true)
     }
 
@@ -3845,8 +2947,8 @@ impl Checkpoint {
         }
         // A nested call has an effect of its own. The archive keeps the
         // identity of each one with an unknown result, after its parent.
-        let unknown: Vec<_> = self.unknown_calls().collect();
-        self.unknown_archive.extend(unknown);
+        self.unknown_archive
+            .extend(calls::unknown_calls(&self.tools, &self.nested));
         if self.execution_policy.successor.fresh_budget {
             self.budget_blocked = false;
         }
@@ -3864,19 +2966,13 @@ impl Checkpoint {
         self.tools.clear();
         self.nested.clear();
         self.retry_context = false;
-        for index in 0..self.controls.len() {
-            let control = &self.controls[index];
-            if control.run == self.run
-                && !control.applied
-                && !control.closed
-                && matches!(control.kind, ControlKind::Retry(_))
-            {
-                let id = control.id.clone();
-                let sequence = control.sequence;
-                self.controls[index].applied = true;
-                self.retry_context = true;
-                self.event(EventKind::Applied { id, sequence });
-            }
+        let mut log = self.events.log(&mut self.next_event, self.run, self.epoch);
+        for control in self
+            .controls
+            .select_mut(|c| c.pending_in(self.run) && matches!(c.kind, ControlKind::Retry(_)))
+        {
+            self.retry_context = true;
+            log.apply(control);
         }
         // retry_context supplies the message-free continuation in request_model;
         // every successor can use the same phase.
@@ -4192,12 +3288,15 @@ mod has_ready_effect_tests {
         pause(
             &mut steered,
             "steer",
-            ControlKind::Steer(Message {
-                id: Id("steer".into()),
-                role: Role::User,
-                content: vec![],
-                metadata: Default::default(),
-            }),
+            ControlKind::Steer(
+                Message {
+                    id: Id("steer".into()),
+                    role: Role::User,
+                    content: vec![],
+                    metadata: Default::default(),
+                }
+                .into(),
+            ),
         );
         assert_matches_advance(&steered, &owner, "nested behind a steer barrier");
         let mut cancelled = cp.clone();

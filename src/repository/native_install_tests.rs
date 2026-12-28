@@ -306,12 +306,15 @@ fn admit(cp: &mut Checkpoint, id: &str) {
             lane: cp.lane.clone(),
             scope: cp.scope.clone(),
             principal: "foreign".into(),
-            kind: ControlKind::Steer(Message {
-                id: Id(id.into()),
-                role: Role::User,
-                content: vec![Content::Text(id.into())],
-                metadata: Default::default(),
-            }),
+            kind: ControlKind::Steer(
+                Message {
+                    id: Id(id.into()),
+                    role: Role::User,
+                    content: vec![Content::Text(id.into())],
+                    metadata: Default::default(),
+                }
+                .into(),
+            ),
         },
         Durability::Volatile,
     )

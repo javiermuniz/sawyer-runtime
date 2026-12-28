@@ -61,10 +61,13 @@ fn imported_closed_lane_has_no_execution_and_starts_at_run_one() {
     let mut owner = runtime.claim().unwrap();
     assert!(!owner.start_successor().unwrap());
     let mut input = control("new-user");
-    input.kind = ControlKind::FollowUp(Message {
-        id: Id("new-user".into()),
-        ..message
-    });
+    input.kind = ControlKind::FollowUp(
+        Message {
+            id: Id("new-user".into()),
+            ..message
+        }
+        .into(),
+    );
     let receipt = runtime.admit(input).unwrap();
     assert_eq!(
         (receipt.admission_run, receipt.run, receipt.sequence),

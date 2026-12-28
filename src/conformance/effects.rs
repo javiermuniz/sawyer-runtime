@@ -765,8 +765,8 @@ impl<const PROJECT_OBSERVATIONS: bool> Driver for EffectsDriver<PROJECT_OBSERVAT
             init(reset:bool)=>{let counts=self.counts.clone();*self=Self::new(reset,self.chat);self.counts=counts;},
             Pause=>self.admit(&format!("pause:{}",self.runtime.snapshot()?.controls.len()),ControlKind::Pause)?,
             Resume=>self.admit(&format!("resume:{}",self.runtime.snapshot()?.controls.len()),ControlKind::Resume)?,
-            Steer=>self.admit("steer",ControlKind::Steer(Message {role:Role::User,..message("steer",vec![])}))?,
-            Observation=>self.admit("mail",ControlKind::Observation(crate::input::external(Id("mail".into()), "agent".into(), "untrusted mail".into())))?,
+            Steer=>self.admit("steer",ControlKind::Steer(Message {role:Role::User,..message("steer",vec![])}.into()))?,
+            Observation=>self.admit("mail",ControlKind::Observation(crate::input::external(Id("mail".into()), "agent".into(), "untrusted mail".into()).into()))?,
             Cancel=>self.admit(&format!("cancel:{}",self.runtime.snapshot()?.run),ControlKind::Cancel)?,
             ModelIntent=>self.advance()?,
             ModelDispatch=>{self.world.wire.insert(self.current()?);},
@@ -983,10 +983,13 @@ mod tests {
         d.fail(model, true)?;
         d.admit(
             "steer",
-            ControlKind::Steer(Message {
-                role: Role::User,
-                ..message("steer", vec![])
-            }),
+            ControlKind::Steer(
+                Message {
+                    role: Role::User,
+                    ..message("steer", vec![])
+                }
+                .into(),
+            ),
         )?;
         let retry = d.current()?;
         d.world.wire.insert(retry.clone());

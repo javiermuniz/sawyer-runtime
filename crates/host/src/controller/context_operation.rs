@@ -3,7 +3,7 @@
 //! Manual compaction does not use this input.
 use super::{dispatch::Clock, frame::HostFrame, model, pump::Prompts};
 use crate::compaction::{CompactionSettings, FileOperations};
-use futures::stream::BoxStream;
+use futures::{channel::oneshot, future::FutureExt, stream::BoxStream};
 use sawyer_runtime::{
     checkpoint::Checkpoint,
     context::{ContextAnswer, ContextRequest},
@@ -173,20 +173,79 @@ pub(crate) fn perform(
 ) -> BoxStream<'static, Frame<HostFrame>> {
     super::signal::bind(move |signal| {
         Box::pin(async_stream::stream! {
-            let mut explicit=inputs.options.clone();
-            explicit.signal=Some(signal.clone());
+            let mut explicit = inputs.options.clone();
+            explicit.signal = Some(signal.clone());
             let preparation = inputs.borrowed(signal.clone());
             let enabled = preparation.settings.is_some_and(|s| s.enabled);
-            let mut answer=crate::context::prepare(&snapshot,&request,preparation,
-                |context,generated| async {
-                    let options=merged(explicit.clone(),generated);
-                    Ok(inputs.model.summary_stream(context,options).into_message().await)
-                },||clock()).await;
+            let (start_tx, mut start_rx) = oneshot::channel::<()>();
+            let mut start_tx = Some(start_tx);
+            let prepare = crate::context::prepare(
+                &snapshot,
+                &request,
+                preparation,
+                |context, generated| {
+                    if let Some(tx) = start_tx.take() {
+                        let _ = tx.send(());
+                    }
+                    let options = merged(explicit.clone(), generated);
+                    let model = inputs.model.clone();
+                    async move {
+                        Ok(model.summary_stream(context, options).into_message().await)
+                    }
+                },
+                || clock(),
+            );
+            futures::pin_mut!(prepare);
+            enum Step {
+                Started,
+                Done(Result<ContextAnswer, String>),
+            }
+            let mut emitted_start = false;
+            let mut answer = loop {
+                let step = futures::future::poll_fn(|cx| {
+                    if !emitted_start
+                        && matches!(start_rx.poll_unpin(cx), std::task::Poll::Ready(Ok(())))
+                    {
+                        return std::task::Poll::Ready(Step::Started);
+                    }
+                    match std::future::Future::poll(prepare.as_mut(), cx) {
+                        std::task::Poll::Ready(answer) => std::task::Poll::Ready(Step::Done(answer)),
+                        std::task::Poll::Pending => {
+                            if !emitted_start
+                                && matches!(start_rx.poll_unpin(cx), std::task::Poll::Ready(Ok(())))
+                            {
+                                return std::task::Poll::Ready(Step::Started);
+                            }
+                            std::task::Poll::Pending
+                        }
+                    }
+                })
+                .await;
+                match step {
+                    Step::Started => {
+                        emitted_start = true;
+                        yield Frame::Output(HostFrame::CompactionStart {
+                            operation: request.operation.clone(),
+                            overflow: request.overflow,
+                        });
+                    }
+                    Step::Done(answer) => {
+                        if !emitted_start && matches!(start_rx.now_or_never(), Some(Ok(()))) {
+                            yield Frame::Output(HostFrame::CompactionStart {
+                                operation: request.operation.clone(),
+                                overflow: request.overflow,
+                            });
+                        }
+                        break answer;
+                    }
+                }
+            };
             if enabled && !signal.aborted() {
                 inputs.guard.observe(&mut answer);
             }
-            yield Frame::complete(Completion::Context(answer.map_err(|reason|PreparationFailure {
-                reason,continue_on_failure:!request.overflow,
+            yield Frame::complete(Completion::Context(answer.map_err(|reason| PreparationFailure {
+                reason,
+                continue_on_failure: !request.overflow,
             })));
         })
     })

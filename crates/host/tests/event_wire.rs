@@ -62,6 +62,7 @@ fn all_event_variants_keep_the_native_json_shape() {
             reason: "invalid".into(),
             is_error: true,
         },
+        E::CompactionStart { overflow: true },
         E::Compaction {
             tokens_before: 100,
             tokens_after: 40,
@@ -87,7 +88,7 @@ fn all_event_variants_keep_the_native_json_shape() {
             has_text: false,
         },
     ];
-    assert_eq!(events.len(), 20);
+    assert_eq!(events.len(), 21);
     assert_eq!(
         serde_json::to_string_pretty(&events).unwrap(),
         include_str!("fixtures/agent_events.json").trim_end()

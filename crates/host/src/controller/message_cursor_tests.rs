@@ -48,7 +48,8 @@ fn steer_after_combined_pair_and_reservation_cannot_overtake_old_finals() {
                         timestamp: 123,
                     }),
                 )
-                .unwrap(),
+                .unwrap()
+                .into(),
             ),
         })
         .unwrap();

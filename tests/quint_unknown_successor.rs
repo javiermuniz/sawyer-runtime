@@ -159,7 +159,7 @@ fn control(id: &str, kind: ControlKind) -> AdmittedControl {
 fn steer(id: &str) -> AdmittedControl {
     control(
         id,
-        ControlKind::Steer(message(id, Role::User, vec![Content::Text(id.into())])),
+        ControlKind::Steer(message(id, Role::User, vec![Content::Text(id.into())]).into()),
     )
 }
 fn answer(ids: &[u64]) -> ModelResult {

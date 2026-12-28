@@ -254,8 +254,8 @@ impl SchedulingDriver {
     /// The steps of the round that scheduling.qnt and nested.qnt share.
     pub fn round_step(&mut self, step: &Step) -> Result {
         switch!(step {
-            Steer=>self.admit("steer",ControlKind::Steer(message("steer",Role::User,vec![])))?,
-            FollowUp=>self.admit("follow",ControlKind::FollowUp(message("follow",Role::User,vec![])))?,
+            Steer=>self.admit("steer",ControlKind::Steer(message("steer",Role::User,vec![]).into()))?,
+            FollowUp=>self.admit("follow",ControlKind::FollowUp(message("follow",Role::User,vec![]).into()))?,
             Pause=>self.admit("pause",ControlKind::Pause)?,
             Resume=>self.admit("resume",ControlKind::Resume)?,
             Cancel=>self.admit("cancel",ControlKind::Cancel)?,

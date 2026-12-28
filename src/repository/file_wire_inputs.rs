@@ -21,41 +21,74 @@ fn invalid() -> CodecError {
 // its own value, even when it has the same message ID.
 pub(super) fn compact<'a>(
     messages: impl Iterator<Item = (usize, &'a Record<Message>)>,
-    controls: impl Iterator<Item = &'a mut Record<ControlRecord>>,
+    controls: impl Iterator<Item = &'a Record<ControlRecord>>,
 ) -> Links {
-    let mut positions: BTreeMap<_, _> = messages
-        .filter_map(|(i, m)| m.input_owner().map(|owner| (owner.sequence, (i, owner))))
-        .collect();
+    // A host can reuse one record for several controls. Each link needs a distinct row.
+    let mut positions = BTreeSet::from_iter(messages.map(|(i, m)| (std::ptr::from_ref(&**m), i)));
     let mut links = Vec::new();
     for (row, c) in controls.enumerate() {
         if !c.applied || c.closed {
             continue;
         }
-        let Some((position, owner)) = positions.remove(&c.sequence) else {
+        let Some(message) = c.kind.message() else {
             continue;
         };
-        if !std::ptr::eq(owner, &**c) {
+        let body = std::ptr::from_ref(&**message);
+        let Some(&key) = positions.range((body, 0)..=(body, usize::MAX)).next() else {
             continue;
-        }
-        // Only the wire row uses this class placeholder. A reader that does
-        // not know links rejects the section list before reading any row.
-        *c = ControlRecord {
-            barrier_epoch: c.barrier_epoch,
-            run_bound: c.run_bound,
-            id: c.id.clone(),
-            admission_run: c.admission_run,
-            closed: c.closed,
-            run: c.run,
-            sequence: c.sequence,
-            principal: c.principal.clone(),
-            scope: c.scope.clone(),
-            kind: ControlKind::Erased(c.kind.class()),
-            applied: c.applied,
-        }
-        .into();
+        };
+        positions.remove(&key);
+        let (_, position) = key;
         links.push((row, position));
     }
     links
+}
+
+// Only the wire row uses the class placeholder. The control still owns
+// the original message when we write its linked receipt.
+pub(super) fn receipt(c: &ControlRecord) -> impl Serialize + '_ {
+    #[derive(Serialize)]
+    struct Receipt<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        barrier_epoch: Option<u64>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        run_bound: bool,
+        id: &'a Id,
+        admission_run: u64,
+        closed: bool,
+        run: u64,
+        sequence: u64,
+        principal: &'a str,
+        scope: &'a str,
+        kind: ControlKind,
+        applied: bool,
+    }
+    let ControlRecord {
+        barrier_epoch,
+        run_bound,
+        id,
+        admission_run,
+        closed,
+        run,
+        sequence,
+        principal,
+        scope,
+        kind,
+        applied,
+    } = c;
+    Receipt {
+        barrier_epoch: *barrier_epoch,
+        run_bound: *run_bound,
+        id,
+        admission_run: *admission_run,
+        closed: *closed,
+        run: *run,
+        sequence: *sequence,
+        principal,
+        scope,
+        kind: ControlKind::Erased(kind.class()),
+        applied: *applied,
+    }
 }
 
 pub(super) fn links(
@@ -89,7 +122,7 @@ pub(super) fn links(
     Ok(links)
 }
 
-fn attach(c: &mut ControlRecord, message: Message) -> Result<(), CodecError> {
+fn attach(c: &mut ControlRecord, message: Record<Message>) -> Result<(), CodecError> {
     if !c.applied || c.closed || message.role != Role::User {
         return Err(invalid());
     }
@@ -108,7 +141,7 @@ fn attach(c: &mut ControlRecord, message: Message) -> Result<(), CodecError> {
 pub(super) struct ProjectedInputs {
     controls: Option<VisitAction>,
     needed: BTreeMap<usize, usize>,
-    bodies: BTreeMap<usize, Message>,
+    bodies: BTreeMap<usize, Record<Message>>,
     patch: bool,
 }
 impl ProjectedInputs {
@@ -162,7 +195,7 @@ impl ProjectedInputs {
         if slot == Slot::Messages {
             if let Some(control) = self.needed.remove(&row) {
                 let body = if self.patch {
-                    serde_json::from_slice::<(usize, Message)>(raw)?.1
+                    serde_json::from_slice::<(usize, Record<Message>)>(raw)?.1
                 } else {
                     serde_json::from_slice(raw)?
                 };
@@ -197,14 +230,7 @@ pub(super) fn restore<M, C>(
     for &(row, position) in links {
         let c = control(controls.get_mut(row).ok_or_else(invalid)?);
         let m = message(messages.get_mut(position).ok_or_else(invalid)?);
-        let body = Message {
-            id: Id(std::mem::take(&mut m.id.0)),
-            role: m.role,
-            content: std::mem::take(&mut m.content),
-            metadata: std::mem::take(&mut m.metadata),
-        };
-        attach(c, body)?;
-        *m = c.applied_input().ok_or_else(invalid)?;
+        attach(c, m.clone())?;
     }
     Ok(())
 }

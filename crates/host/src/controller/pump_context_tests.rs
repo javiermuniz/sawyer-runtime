@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 enum Preparation {
     Unchanged,
     Compacted,
+    CompactedWithStartFrames,
     Failed,
     CompactedPause,
 }
@@ -50,6 +51,41 @@ impl Host for ContextHost {
                     .boxed()
                 }
                 Preparation::CompactedPause => control(&self.runtime, "pause", ControlKind::Pause),
+                Preparation::CompactedWithStartFrames => {
+                    let Effect::PrepareContext(request) = &effect else {
+                        unreachable!()
+                    };
+                    let mut stale = request.operation.clone();
+                    stale.sequence += 99;
+                    let active = request.operation.clone();
+                    let overflow = request.overflow;
+                    let inner = SpecialHost {
+                        inner: self.inner.clone(),
+                        uncertain: false,
+                        wait_second: false,
+                    }
+                    .perform(effect, cp);
+                    return stream::iter([
+                        Frame::Output(HostFrame::CompactionStart {
+                            operation: stale,
+                            overflow,
+                        }),
+                        Frame::Output(HostFrame::CompactionStart {
+                            operation: active.clone(),
+                            overflow: !overflow,
+                        }),
+                        Frame::Output(HostFrame::CompactionStart {
+                            operation: active.clone(),
+                            overflow,
+                        }),
+                        Frame::Output(HostFrame::CompactionStart {
+                            operation: active,
+                            overflow,
+                        }),
+                    ])
+                    .chain(inner)
+                    .boxed();
+                }
                 Preparation::Compacted => {}
             }
             return SpecialHost {
@@ -363,4 +399,33 @@ fn correcting_the_host_trigger_alone_does_not_match_the_native_cut() {
             .context_cut_allowed(native_cut));
         println!("host-only witness: estimate={corrected_estimate}, native cut={native_cut}, allowed cut={constrained_cut}; native summarizes old user+assistant, host can summarize old user only");
     }
+}
+
+#[test]
+fn compaction_start_emits_once_before_compaction_and_rejects_stale_or_duplicate_frames() {
+    let runtime = Runtime::open(checkpoint(), Box::new(MemoryStore)).unwrap();
+    prompt(&runtime, "input");
+    let (stream, diagnostics) = start_context(
+        &runtime,
+        vec![answer(false, StopReason::Stop)],
+        vec![Preparation::CompactedWithStartFrames],
+    );
+    let events = block_on(stream.collect::<Vec<_>>());
+    verify_end(&events);
+    let wire = wire(&events);
+    let start_indices: Vec<_> = wire
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| (e["type"] == "compaction_start").then_some(i))
+        .collect();
+    assert_eq!(start_indices.len(), 1);
+    let start_idx = start_indices[0];
+    assert_eq!(wire[start_idx]["overflow"], false);
+    let done_idx = wire.iter().position(|e| e["type"] == "compaction").unwrap();
+    assert!(start_idx < done_idx);
+    assert_eq!(
+        diagnostics.counts.rejected_frames.load(Ordering::Relaxed),
+        3,
+        "stale operation, mismatched overflow, and duplicate start are all rejected"
+    );
 }

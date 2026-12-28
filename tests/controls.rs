@@ -121,7 +121,7 @@ fn steering_between_model_intent_and_response_suppresses_every_unstarted_tool() 
     };
     let receipt = s
         .admit(
-            control("c1", ControlKind::Steer(message("new approach"))),
+            control("c1", ControlKind::Steer(message("new approach").into())),
             Durability::Volatile,
         )
         .unwrap();
@@ -173,7 +173,7 @@ fn the_first_barrier_wins_after_reload_and_duplicate_admission() {
     for cancel_first in [false, true] {
         let mut s = initial();
         calls(&mut s, &["a", "b"]);
-        let steer = ControlKind::Steer(message("redirect"));
+        let steer = ControlKind::Steer(message("redirect").into());
         let (first, second, expected) = if cancel_first {
             (
                 ControlKind::Cancel,
@@ -210,7 +210,10 @@ fn the_first_barrier_wins_after_reload_and_duplicate_admission() {
             .all(|t| t.paired && t.state == ToolState::Suppressed(expected.clone())));
         s.suppress_stale();
         assert_eq!(s.events.iter().filter(|e| matches!(&e.kind, EventKind::Suppressed { reason, .. } if reason == &expected)).count(), 2);
-        for kind in [ControlKind::Steer(message("late")), ControlKind::Cancel] {
+        for kind in [
+            ControlKind::Steer(message("late").into()),
+            ControlKind::Cancel,
+        ] {
             let id = if matches!(kind, ControlKind::Cancel) {
                 "late cancel"
             } else {
@@ -230,7 +233,7 @@ fn upgraded_stale_work_does_not_inherit_a_later_native_barrier() {
             calls(&mut s, &["old"]);
         }
         s.admit(
-            control("v17", ControlKind::Steer(message("old input"))),
+            control("v17", ControlKind::Steer(message("old input").into())),
             Durability::Volatile,
         )
         .unwrap();
@@ -260,7 +263,10 @@ fn fork_preserves_the_first_barrier_without_its_steering_text() {
     calls(&mut s, &["running", "pending"]);
     reserve(&mut s);
     s.admit(
-        control("steer", ControlKind::Steer(message("private instruction"))),
+        control(
+            "steer",
+            ControlKind::Steer(message("private instruction").into()),
+        ),
         Durability::Volatile,
     )
     .unwrap();
@@ -287,7 +293,7 @@ fn damaged_barriers_cannot_attribute_a_skip_to_the_wrong_control() {
     let mut s = initial();
     calls(&mut s, &["call"]);
     s.admit(
-        control("first", ControlKind::Steer(message("new"))),
+        control("first", ControlKind::Steer(message("new").into())),
         Durability::Volatile,
     )
     .unwrap();
@@ -319,7 +325,7 @@ fn parallel_running_work_is_retained_and_remaining_work_is_suppressed() {
     let one = reserve(&mut s);
     let two = reserve(&mut s);
     s.admit(
-        control("c", ControlKind::Steer(message("redirect"))),
+        control("c", ControlKind::Steer(message("redirect").into())),
         Durability::Volatile,
     )
     .unwrap();
@@ -350,7 +356,7 @@ fn steering_invalidates_waiting_and_prepared_operation_approvals() {
             s.authorize(g.clone()).unwrap();
         }
         s.admit(
-            control("c", ControlKind::Steer(message("change"))),
+            control("c", ControlKind::Steer(message("change").into())),
             Durability::Volatile,
         )
         .unwrap();
@@ -387,7 +393,7 @@ fn approval_wait_and_denial_bind_lane_run_and_operation() {
 #[test]
 fn accepted_control_owns_the_boundary_before_a_failed_model_can_retry() {
     for kind in [
-        ControlKind::Steer(message("redirect")),
+        ControlKind::Steer(message("redirect").into()),
         ControlKind::Pause,
         ControlKind::Cancel,
     ] {
@@ -415,7 +421,7 @@ fn accepted_control_owns_the_boundary_before_a_failed_model_can_retry() {
         match kind {
             ControlKind::Steer(m) => {
                 assert!(matches!(next, Effect::Model { epoch: 1, .. }));
-                assert_eq!(s.messages.last(), Some(&m));
+                assert_eq!(s.messages.last(), Some(&*m));
             }
             ControlKind::Pause => assert_eq!(next, Effect::Wait),
             ControlKind::Cancel => assert_eq!(next, Effect::Finished(Terminal::Cancelled)),
@@ -434,7 +440,7 @@ fn completion_and_control_admission_have_both_serialized_orders() {
         }
         let receipt = s
             .admit(
-                control("c", ControlKind::Steer(message("continue"))),
+                control("c", ControlKind::Steer(message("continue").into())),
                 Durability::Volatile,
             )
             .unwrap();
@@ -457,13 +463,16 @@ fn completion_and_control_admission_have_both_serialized_orders() {
 #[test]
 fn duplicate_controls_acknowledge_once_and_conflicts_do_not_mutate_state() {
     let r = runtime();
-    let c = control("c", ControlKind::Steer(message("change")));
+    let c = control("c", ControlKind::Steer(message("change").into()));
     let first = r.admit(c.clone()).unwrap();
     assert_eq!(first.durability, Durability::Volatile);
     assert_eq!(r.admit(c).unwrap(), first);
     let before = r.snapshot().unwrap();
     assert!(r
-        .admit(control("c", ControlKind::Steer(message("different"))))
+        .admit(control(
+            "c",
+            ControlKind::Steer(message("different").into())
+        ))
         .is_err());
     assert_eq!(r.snapshot().unwrap(), before);
     assert_eq!(before.epoch, 1);
@@ -577,7 +586,7 @@ fn pause_resume_cancel_and_follow_up_have_distinct_boundaries() {
     s.admit(control("resume", ControlKind::Resume), Durability::Volatile)
         .unwrap();
     s.admit(
-        control("later", ControlKind::FollowUp(message("later"))),
+        control("later", ControlKind::FollowUp(message("later").into())),
         Durability::Volatile,
     )
     .unwrap();
@@ -609,7 +618,7 @@ fn failed_store_never_acknowledges_acceptance_or_dispatches() {
     }
     let r = Runtime::open(initial().into_inner(), Box::new(Fails(false))).unwrap();
     assert!(r
-        .admit(control("c", ControlKind::Steer(message("change"))))
+        .admit(control("c", ControlKind::Steer(message("change").into())))
         .is_err());
     assert!(r.claim().is_err());
 }
@@ -619,7 +628,7 @@ fn one_execution_owner_with_concurrent_admission() {
     let r = runtime();
     let owner = r.claim().unwrap();
     assert!(matches!(r.claim(), Err(Error::Busy)));
-    r.admit(control("c", ControlKind::Steer(message("change"))))
+    r.admit(control("c", ControlKind::Steer(message("change").into())))
         .unwrap();
     drop(owner);
     assert!(r.claim().is_ok());
@@ -680,7 +689,7 @@ fn unknown_schema_rejected_without_guessing_recovery() {
 fn paused_steering_is_accepted_until_a_model_request_can_apply_it() {
     let mut s = initial();
     s.admit(
-        control("steer", ControlKind::Steer(message("change"))),
+        control("steer", ControlKind::Steer(message("change").into())),
         Durability::Volatile,
     )
     .unwrap();
@@ -698,7 +707,7 @@ fn paused_steering_is_accepted_until_a_model_request_can_apply_it() {
 fn cancel_does_not_lose_accepted_unapplied_follow_up() {
     let mut s = initial();
     s.admit(
-        control("later", ControlKind::FollowUp(message("later"))),
+        control("later", ControlKind::FollowUp(message("later").into())),
         Durability::Volatile,
     )
     .unwrap();
@@ -715,7 +724,7 @@ fn successor_includes_late_follow_up_in_its_first_model_request() {
     calls(&mut s, &[]);
     step(&mut s).unwrap();
     s.admit(
-        control("later", ControlKind::FollowUp(message("late work"))),
+        control("later", ControlKind::FollowUp(message("late work").into())),
         Durability::Volatile,
     )
     .unwrap();
@@ -737,7 +746,10 @@ fn admission_between_revision_read_and_wait_registration_is_not_lost() {
     let runtime = runtime();
     let revision = runtime.revision();
     runtime
-        .admit(control("wake", ControlKind::Steer(message("redirect"))))
+        .admit(control(
+            "wake",
+            ControlKind::Steer(message("redirect").into()),
+        ))
         .unwrap();
     let mut wait = Box::pin(runtime.changed(revision));
     let waker = futures::task::noop_waker();

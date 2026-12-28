@@ -210,7 +210,8 @@ fn generated_kernel_shapes_decode_with_closed_metadata() {
                         timestamp: 0,
                     }),
                 )
-                .unwrap(),
+                .unwrap()
+                .into(),
             ),
         ),
         rt::Durability::Volatile,
@@ -550,9 +551,9 @@ fn every_message_location_revalidates_changed_replay_records() {
             0 => after.messages[0] = bad,
             1..=3 => {
                 let kind = match slot {
-                    1 => ControlKind::Steer(bad),
-                    2 => ControlKind::FollowUp(bad),
-                    _ => ControlKind::Observation(bad),
+                    1 => ControlKind::Steer(bad.into()),
+                    2 => ControlKind::FollowUp(bad.into()),
+                    _ => ControlKind::Observation(bad.into()),
                 };
                 after.controls.push(ControlRecord {
                     barrier_epoch: None,

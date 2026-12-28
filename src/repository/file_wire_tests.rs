@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use serde_json::json;
 fn snapshot(image: Envelope) -> Result<Vec<u8>, CodecError> {
     let mut out = Vec::new();
-    write_snapshot(&mut out, image)?;
+    write_snapshot(&mut out, &image, &TestProfile)?;
     Ok(out)
 }
 
@@ -29,6 +29,41 @@ fn image(host: Value) -> Envelope {
         })),
     }
 }
+#[test]
+fn borrowed_writer_matches_v19_nested_snapshot_and_append() -> Result<(), CodecError> {
+    for bytes in [
+        include_bytes!("fixtures/v19-nested.session").as_slice(),
+        include_bytes!("fixtures/v19.session").as_slice(),
+    ] {
+        let (mut stream, image) = Stream::open(bytes, &TestProfile.format(), |_, input| {
+            let mut original = Vec::new();
+            input.read_to_end(&mut original)?;
+            let image = slice_snapshot(&original)?;
+            let mut encoded = Vec::new();
+            write_snapshot(&mut encoded, &image, &TestProfile)?;
+            assert_eq!(encoded, original);
+            Ok(image)
+        })?;
+        if stream.position().valid_bytes == bytes.len() {
+            continue;
+        }
+        let Body::Live(live) = &image.body else {
+            panic!("expected live snapshot")
+        };
+        let first = stream.next_record(|input| {
+            let mut original = Vec::new();
+            input.read_to_end(&mut original)?;
+            let (stamp, delta) = slice_transaction(&original, &live.checkpoint)?;
+            let mut encoded = Vec::new();
+            write_transaction(&mut encoded, stamp, &delta, &live.checkpoint)?;
+            assert_eq!(encoded, original);
+            Ok(())
+        })?;
+        assert!(matches!(first, StreamRecord::Record { revision: 2, .. }));
+    }
+    Ok(())
+}
+
 fn documents(bytes: &[u8]) -> Vec<Value> {
     std::str::from_utf8(bytes)
         .unwrap()
@@ -175,6 +210,9 @@ fn oracle(bytes: &[u8], delta: bool) -> Value {
 }
 fn assert_snapshot(expected: Envelope) {
     let bytes = snapshot(expected.clone()).unwrap();
+    let first = bytes.split(|&b| b == b'\n').next().unwrap();
+    let owned: SnapshotHead = serde_json::from_slice(first).unwrap();
+    assert_eq!(serde_json::to_vec(&owned).unwrap(), first);
     assert_eq!(
         oracle(&bytes, false),
         serde_json::to_value(&expected).unwrap()
@@ -302,7 +340,7 @@ fn transaction_keeps_the_existing_patch_algebra_and_deletions() {
         let delta = CheckpointDelta::between(old, &after).unwrap();
         let logical = serde_json::to_value(&delta).unwrap();
         let mut bytes = Vec::new();
-        write_transaction(&mut bytes, 18, delta, old).unwrap();
+        write_transaction(&mut bytes, 18, &delta, old).unwrap();
         assert_eq!(oracle(&bytes, true), logical);
         let (stamp, read) = read_transaction(bytes.as_slice(), bytes.len(), old).unwrap();
         assert_eq!(stamp, 18);
@@ -411,6 +449,22 @@ fn all_context_lists_are_separate_and_nonempty_skeletons_refuse() {
         needs_overflow: false,
         model_request: vec![m.clone()].into(),
     });
+    let mut before = (**cp).clone();
+    before.context = None;
+    let mut update = (**cp).clone();
+    let context = update.context.as_mut().unwrap();
+    context.active = None;
+    context.model_request.clear();
+    context.durable.summary.clear();
+    for old in [&before, &update] {
+        let delta = CheckpointDelta::between(old, cp).unwrap();
+        let mut bytes = Vec::new();
+        write_transaction(&mut bytes, 1, &delta, old).unwrap();
+        let first = bytes.split(|&b| b == b'\n').next().unwrap();
+        let owned: TransactionHead = serde_json::from_slice(first).unwrap();
+        assert_eq!(serde_json::to_vec(&owned).unwrap(), first);
+        assert_eq!(oracle(&bytes, true), serde_json::to_value(delta).unwrap());
+    }
     assert_snapshot(v.clone());
     let mut lines = documents(&snapshot(v).unwrap());
     lines[0]["snapshot"]["body"]["data"]["checkpoint"]["context"]["model_request"] = json!([m]);
@@ -453,6 +507,59 @@ fn nested_image() -> (Envelope, crate::protocol::Dispatch) {
 }
 
 #[test]
+fn repeated_input_allocation_links_each_control_to_a_distinct_row() {
+    use crate::protocol::*;
+    let mut image = image(json!({}));
+    let Body::Live(live) = &mut image.body else {
+        panic!()
+    };
+    let message = Message {
+        id: Id("same".into()),
+        role: Role::User,
+        content: vec![Content::Text("shared".into())],
+        metadata: Default::default(),
+    };
+    let mut cp = Checkpoint::new(
+        Id("lane".into()),
+        "scope".into(),
+        vec![message.clone()],
+        Limits::default(),
+    );
+    let kind = ControlKind::Steer(message.into());
+    for id in ["first", "second"] {
+        cp.admit(
+            AdmittedControl {
+                id: Id(id.into()),
+                lane: cp.lane.clone(),
+                scope: cp.scope.clone(),
+                principal: "person".into(),
+                kind: kind.clone(),
+            },
+            Durability::RestartSafe,
+        )
+        .unwrap();
+    }
+    let owner = cp.claim_owner().unwrap();
+    cp.advance(&owner).unwrap();
+    live.checkpoint = cp.into();
+    let bytes = snapshot(image.clone()).unwrap();
+    assert_eq!(
+        documents(&bytes)[0]["sections"][2]["inputs"],
+        json!([[0, 1], [1, 2]])
+    );
+    let restored = read_snapshot(bytes.as_slice(), bytes.len()).unwrap();
+    assert_eq!(restored, image);
+    assert_eq!(snapshot(restored.clone()).unwrap(), bytes);
+    let Body::Live(live) = restored.body else {
+        panic!()
+    };
+    let cp = &live.checkpoint;
+    for (control, message) in cp.controls.iter().zip(&cp.messages.records()[1..]) {
+        assert!(control.kind.message().unwrap().ptr_eq(message));
+    }
+}
+
+#[test]
 fn linked_inputs_restore_the_original_control_rows_and_refuse_bad_links() {
     use crate::protocol::*;
     let mut image = image(json!({}));
@@ -465,12 +572,15 @@ fn linked_inputs_restore_the_original_control_rows_and_refuse_bad_links() {
         lane: cp.lane.clone(),
         scope: cp.scope.clone(),
         principal: "person".into(),
-        kind: ControlKind::Steer(Message {
-            id: Id("message".into()),
-            role: Role::User,
-            content: vec![Content::Text("private body".into())],
-            metadata: Default::default(),
-        }),
+        kind: ControlKind::Steer(
+            Message {
+                id: Id("message".into()),
+                role: Role::User,
+                content: vec![Content::Text("private body".into())],
+                metadata: Default::default(),
+            }
+            .into(),
+        ),
     };
     cp.admit(admission.clone(), Durability::RestartSafe)
         .unwrap();
@@ -484,7 +594,7 @@ fn linked_inputs_restore_the_original_control_rows_and_refuse_bad_links() {
     write_transaction(
         &mut frame,
         19,
-        CheckpointDelta::between(&pending, &cp).unwrap(),
+        &CheckpointDelta::between(&pending, &cp).unwrap(),
         &pending,
     )
     .unwrap();
@@ -682,7 +792,7 @@ fn a_transaction_writes_one_row_for_each_changed_nested_record() {
         1
     );
     let mut bytes = Vec::new();
-    write_transaction(&mut bytes, 19, delta, old).unwrap();
+    write_transaction(&mut bytes, 19, &delta, old).unwrap();
     assert_eq!(oracle(&bytes, true), logical);
     assert!(slots(&bytes).contains(&("nested".to_string(), 1)));
     let text = String::from_utf8(bytes.clone()).unwrap();

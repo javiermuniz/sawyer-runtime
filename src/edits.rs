@@ -1,7 +1,7 @@
 //! Authenticated, atomic history edits at an unowned closed lane.
 //! Hosts supply a rebased presentation/authority image in the same transaction.
 use crate::{
-    checkpoint::{Checkpoint, Phase, ToolState},
+    checkpoint::{open_dispatches, Checkpoint, Phase, ToolState},
     protocol::*,
 };
 use serde::{Deserialize, Serialize};
@@ -239,12 +239,11 @@ impl Checkpoint {
                     .map(|record| UnknownAudit::from_dispatch(&record.dispatch)),
             );
             // A nested call has an effect of its own. Its identity stays too.
-            let unknown: Vec<_> = next
-                .open_dispatches()
-                .filter(|open| open.unknown.is_some())
-                .map(|open| UnknownAudit::from_dispatch(open.dispatch))
-                .collect();
-            next.erased_unknown.extend(unknown);
+            next.erased_unknown.extend(
+                open_dispatches(&next.tools, &next.nested)
+                    .filter(|open| open.unknown.is_some())
+                    .map(|open| UnknownAudit::from_dispatch(open.dispatch)),
+            );
             next.unknown_archive.clear();
         }
         next.tools.clear();
@@ -280,7 +279,7 @@ impl Checkpoint {
                 ControlKind::Steer(m) | ControlKind::FollowUp(m) | ControlKind::Observation(m)
                     if !clear =>
                 {
-                    next.messages.iter().any(|kept| kept == m)
+                    next.messages.records().contains(m)
                 }
                 _ => false,
             };
@@ -305,22 +304,19 @@ impl Checkpoint {
                     | EventKind::HistoryEdited { .. }
             )
         });
-        for index in 0..next.events.len() {
-            let replacement = match &next.events[index].kind {
-                EventKind::BudgetRenewed(renewal) => Some(EventKind::ErasedBudgetRenewal {
+        for event in next.events.records_mut() {
+            event.kind = match &event.kind {
+                EventKind::BudgetRenewed(renewal) => EventKind::ErasedBudgetRenewal {
                     id: renewal.id.clone(),
                     principal: renewal.principal.clone(),
-                }),
+                },
                 EventKind::ControlDismissed(record) => {
                     let mut audit = record.clone();
                     audit.reason.clear();
-                    Some(EventKind::ErasedDismissal(audit))
+                    EventKind::ErasedDismissal(audit)
                 }
-                _ => None,
+                _ => continue,
             };
-            if let Some(kind) = replacement {
-                next.events[index].kind = kind;
-            }
         }
         if clear && next == *self {
             return Ok(Edited {
@@ -362,10 +358,12 @@ impl Checkpoint {
         } else {
             None
         };
-        next.event(EventKind::HistoryEdited {
-            kind: history,
-            retained,
-        });
+        next.events
+            .log(&mut next.next_event, next.run, next.epoch)
+            .push(EventKind::HistoryEdited {
+                kind: history,
+                retained,
+            });
         next.validate()?;
         *self = next;
         Ok(Edited {

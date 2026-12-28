@@ -158,7 +158,9 @@ fn measure(kind: Kind, count: usize, size: usize) -> Sample {
             scope: cp.scope.clone(),
             principal: "fixture".into(),
             kind: ControlKind::Steer(
-                codec::encode(Id("new".into()), &kind.message(count, size)).unwrap(),
+                codec::encode(Id("new".into()), &kind.message(count, size))
+                    .unwrap()
+                    .into(),
             ),
         };
         live.checkpoint

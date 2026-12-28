@@ -25,6 +25,10 @@ pub(crate) enum HostFrame {
         operation: OperationId,
         output: ToolOutput,
     },
+    CompactionStart {
+        operation: OperationId,
+        overflow: bool,
+    },
 }
 
 /// The runner owns this accumulator, not the typed renderer. Only deltas that

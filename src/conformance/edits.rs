@@ -167,11 +167,9 @@ fn call(id: &str) -> Call {
     calls::call(id, "fixture", json!({}))
 }
 fn mail() -> ControlKind {
-    ControlKind::Observation(crate::input::external(
-        Id("201".into()),
-        "agent".into(),
-        "201".into(),
-    ))
+    ControlKind::Observation(
+        crate::input::external(Id("201".into()), "agent".into(), "201".into()).into(),
+    )
 }
 /// The number of a message in the model. The kernel makes the result message
 /// of a tool call, and the identity of that message is not a number: 303 is
@@ -359,7 +357,7 @@ impl<F: EditFixture> EditDriver<F> {
     /// an initial state: `initNestedUnknown`, or `initRetainedNestedUnknown`.
     pub fn nested_unknown(retained: bool) -> Self {
         let mut d = Self::imported(false);
-        let user = ControlKind::FollowUp(text::<F>(401, Role::User));
+        let user = ControlKind::FollowUp(text::<F>(401, Role::User).into());
         let asked = message::<F>(
             102,
             Role::Assistant,
@@ -676,7 +674,7 @@ impl<F: EditFixture> Driver for EditDriver<F> {
                 self.edit(target,HistoryEdit::Clear(HistoryDisposition::Erase),true);
             },
             TraceMailAdmit=>{self.runtime().admit(control("mail",mail()))?;},
-            UserAdmit=>{self.runtime().admit(control("user",ControlKind::FollowUp(text::<F>(401,Role::User))))?;},
+            UserAdmit=>{self.runtime().admit(control("user",ControlKind::FollowUp(text::<F>(401,Role::User).into())))?;},
             Claim=>self.owner=Some(self.runtime().claim()?),
             Release=>{drop(self.owner.take());},
             Successor=>{assert!(self.owner.as_mut().unwrap().start_successor()?);},

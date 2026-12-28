@@ -46,9 +46,9 @@ fn admit(checkpoint: &mut Checkpoint, id: &str, steer: bool) {
                 scope: checkpoint.scope.clone(),
                 principal: "operator".into(),
                 kind: if steer {
-                    ControlKind::Steer(message(id, Role::User))
+                    ControlKind::Steer(message(id, Role::User).into())
                 } else {
-                    ControlKind::FollowUp(message(id, Role::User))
+                    ControlKind::FollowUp(message(id, Role::User).into())
                 },
             },
             Durability::Volatile,

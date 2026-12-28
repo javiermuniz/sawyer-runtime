@@ -109,7 +109,8 @@ fn admit(runtime: &Runtime, text: &str, timestamp: i64) {
                         timestamp,
                     }),
                 )
-                .unwrap(),
+                .unwrap()
+                .into(),
             ),
         })
         .unwrap();

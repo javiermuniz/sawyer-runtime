@@ -111,6 +111,8 @@ struct State {
     turn_open: bool,
     turn: Option<VisibleTurn>,
     context_notice: Option<ContextNotice>,
+    compaction_started: Option<OperationId>,
+    rejected_context_frames: usize,
     round_catalog: Option<(u64, Arc<ToolCatalog>)>,
 }
 
@@ -156,6 +158,8 @@ impl State {
             turn_open: false,
             turn: None,
             context_notice: None,
+            compaction_started: None,
+            rejected_context_frames: 0,
             round_catalog: None,
         }
     }
@@ -304,6 +308,26 @@ impl<'a> Observation<'a> {
                 state
                     .tool
                     .progress(&mut state.presentation, self.cp, mode, &operation, output)
+            }
+            HostFrame::CompactionStart {
+                operation,
+                overflow,
+            } => {
+                let active = self
+                    .cp
+                    .context
+                    .as_ref()
+                    .and_then(|c| c.active.as_ref())
+                    .is_some_and(|req| req.operation == operation && req.overflow == overflow);
+                if !active
+                    || !state.presentation.began()
+                    || state.compaction_started.as_ref() == Some(&operation)
+                {
+                    state.rejected_context_frames += 1;
+                    return Ok(None);
+                }
+                state.compaction_started = Some(operation);
+                Ok(Some(AgentEvent::CompactionStart { overflow }))
             }
         }
     }
@@ -799,7 +823,9 @@ where
             }
             return;
         };
-        let rejected = state.model.rejected_frames() + state.tool.rejected_frames();
+        let rejected = state.model.rejected_frames()
+            + state.tool.rejected_frames()
+            + state.rejected_context_frames;
         stats.counts.rejected_frames.store(rejected, Ordering::Relaxed);
         let observation = Observation { cp: &cp, options: &options };
         if let Some(error) = failure {
