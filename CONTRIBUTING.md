@@ -63,3 +63,16 @@ The CI job `model-replay` runs this command on each pull request.
 
 Keep pull requests focused on one change.
 Include tests for bug fixes and new behavior.
+
+## Public enums
+
+Mark each new public enum `#[non_exhaustive]` unless a written reason is recorded.
+A valid reason is a closed set by definition, or safety where a new variant must cause a compile error.
+Record safety reasons in a doc comment on the enum.
+
+## Release checklist
+
+Confirm these items before you tag a release:
+
+- A new variant of an exhaustive public enum is a breaking change.
+- Each new public enum in a published crate is `#[non_exhaustive]` unless a reason is recorded.
