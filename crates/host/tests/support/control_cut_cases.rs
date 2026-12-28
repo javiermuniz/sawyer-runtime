@@ -51,11 +51,14 @@ impl Cases {
             "Cancel" => ControlKind::Cancel,
             "Pause" => ControlKind::Pause,
             "Resume" => ControlKind::Resume,
-            "Observation" => ControlKind::Observation(sawyer_runtime::input::external(
-                Id("external".into()),
-                "worker".into(),
-                "inventory".into(),
-            )),
+            "Observation" => ControlKind::Observation(
+                sawyer_runtime::input::external(
+                    Id("external".into()),
+                    "worker".into(),
+                    "inventory".into(),
+                )
+                .into(),
+            ),
             "FollowUp" => ControlKind::FollowUp(
                 sawyer_runtime_host::codec::encode(
                     Id("follow".into()),
@@ -64,7 +67,8 @@ impl Cases {
                         timestamp: 123,
                     }),
                 )
-                .unwrap(),
+                .unwrap()
+                .into(),
             ),
             _ => panic!("unknown control"),
         };

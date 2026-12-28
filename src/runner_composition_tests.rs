@@ -380,12 +380,15 @@ fn parallel_answers_and_preceding_controls_keep_the_same_barriers() {
         None,
         Some(ControlKind::Pause),
         Some(ControlKind::Cancel),
-        Some(ControlKind::Steer(Message {
-            id: Id("steer".into()),
-            role: Role::User,
-            content: vec![Content::Text("new instruction".into())],
-            metadata: Default::default(),
-        })),
+        Some(ControlKind::Steer(
+            Message {
+                id: Id("steer".into()),
+                role: Role::User,
+                content: vec![Content::Text("new instruction".into())],
+                metadata: Default::default(),
+            }
+            .into(),
+        )),
     ] {
         let (runtime, owner, saved, first) = authorize_fixture(2);
         runtime
@@ -760,12 +763,15 @@ impl super::RunnerObserver for Interleave {
             ("pause", ControlKind::Pause),
             (
                 "steer",
-                ControlKind::Steer(Message {
-                    id: Id("redirect".into()),
-                    role: Role::User,
-                    content: vec![Content::Text("redirect".into())],
-                    metadata: Default::default(),
-                }),
+                ControlKind::Steer(
+                    Message {
+                        id: Id("redirect".into()),
+                        role: Role::User,
+                        content: vec![Content::Text("redirect".into())],
+                        metadata: Default::default(),
+                    }
+                    .into(),
+                ),
             ),
         ] {
             runtime

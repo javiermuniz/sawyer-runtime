@@ -31,12 +31,15 @@ fn platform_measure_durable_control_latency() {
                 lane: initial.lane,
                 scope: initial.scope,
                 principal: "operator".into(),
-                kind: ControlKind::Steer(Message {
-                    id: Id("steer".into()),
-                    role: Role::User,
-                    content: vec![Content::Text("change".into())],
-                    metadata: Default::default(),
-                }),
+                kind: ControlKind::Steer(
+                    Message {
+                        id: Id("steer".into()),
+                        role: Role::User,
+                        content: vec![Content::Text("change".into())],
+                        metadata: Default::default(),
+                    }
+                    .into(),
+                ),
             })
             .unwrap();
         accepted.push(start.elapsed().as_nanos());

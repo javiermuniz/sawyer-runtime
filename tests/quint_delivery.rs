@@ -133,12 +133,15 @@ impl DeliveryDriver {
             lane: Id("lane".into()),
             scope: "scope".into(),
             principal: "operator".into(),
-            kind: ControlKind::Steer(Message {
-                id,
-                role: Role::User,
-                content: vec![Content::Text(payload.to_string())],
-                metadata: Default::default(),
-            }),
+            kind: ControlKind::Steer(
+                Message {
+                    id,
+                    role: Role::User,
+                    content: vec![Content::Text(payload.to_string())],
+                    metadata: Default::default(),
+                }
+                .into(),
+            ),
         })?;
         self.plan = None;
         Ok(())

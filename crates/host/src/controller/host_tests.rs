@@ -585,7 +585,8 @@ fn j176_refusals_match_native_whole_wire_except_approved_result_fields() {
                         Id("prompt".into()),
                         &serde_json::from_value(row["prompt"].clone()).unwrap(),
                     )
-                    .unwrap(),
+                    .unwrap()
+                    .into(),
                 ),
             })
             .unwrap();
@@ -805,7 +806,8 @@ fn full_host_stopped_and_failed_next_requests_use_kernel_rule_j178_decided_parti
                             timestamp: 123,
                         }),
                     )
-                    .unwrap(),
+                    .unwrap()
+                    .into(),
                 ),
             })
             .unwrap();
@@ -991,7 +993,8 @@ fn full_host_failed_finals_and_retries_match_native_whole_wire() {
                                 timestamp: 1700000000123,
                             }),
                         )
-                        .unwrap(),
+                        .unwrap()
+                        .into(),
                     ),
                 })
                 .unwrap();
@@ -1045,7 +1048,7 @@ fn full_host_steer_during_tools_matches_native_wire_and_next_request() {
                         kind: ControlKind::Steer(crate::codec::encode(
                             Id("input:steer".into()),
                             &TypedMessage::User(UserMessage {content: UserContent::Text("next input".into()), timestamp:123}),
-                        ).unwrap()),
+                        ).unwrap().into()),
                     }).unwrap();
                 }
                 yield ToolEvent::Complete(ToolCompletion::Known {output: ToolOutput::text("done"), error:false});

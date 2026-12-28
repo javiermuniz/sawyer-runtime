@@ -112,12 +112,15 @@ fn platform_trusted_grant_data_survives_dispatch_unknown_archive_and_restarts() 
     runtime
         .admit(control(
             "new",
-            ControlKind::Steer(Message {
-                id: Id("new".into()),
-                role: Role::User,
-                content: vec![Content::Text("continue".into())],
-                metadata: Default::default(),
-            }),
+            ControlKind::Steer(
+                Message {
+                    id: Id("new".into()),
+                    role: Role::User,
+                    content: vec![Content::Text("continue".into())],
+                    metadata: Default::default(),
+                }
+                .into(),
+            ),
         ))
         .unwrap();
     assert!(owner.start_successor().unwrap());

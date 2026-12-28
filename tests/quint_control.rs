@@ -48,12 +48,15 @@ fn control() -> AdmittedControl {
         lane: Id("lane".into()),
         principal: "operator".into(),
         scope: "scope".into(),
-        kind: ControlKind::Steer(Message {
-            id: Id("steer".into()),
-            role: Role::User,
-            content: vec![Content::Text("change".into())],
-            metadata: Default::default(),
-        }),
+        kind: ControlKind::Steer(
+            Message {
+                id: Id("steer".into()),
+                role: Role::User,
+                content: vec![Content::Text("change".into())],
+                metadata: Default::default(),
+            }
+            .into(),
+        ),
     }
 }
 fn model_result(round: u64, with_tool: bool) -> ModelResult {

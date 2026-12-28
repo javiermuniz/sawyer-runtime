@@ -607,7 +607,7 @@ pub fn prepare(cp: &Checkpoint, principal: &str) -> Result<AdmittedEdit, Archive
                     principal: c.principal.clone(),
                     scope: c.scope.clone(),
                     kind,
-                    message: message.clone(),
+                    message: (**message).clone(),
                 })
             })
             .collect();

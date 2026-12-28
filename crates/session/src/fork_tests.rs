@@ -69,7 +69,11 @@ fn admit(cp: &mut Checkpoint, id: &str, kind: ControlKind) {
 }
 fn turn(cp: &mut Checkpoint, index: usize) {
     let id = format!("prompt-{index}");
-    admit(cp, &id, ControlKind::Steer(message(&id, "active history")));
+    admit(
+        cp,
+        &id,
+        ControlKind::Steer(message(&id, "active history").into()),
+    );
     let mut owner = cp.claim_owner().unwrap();
     assert!(cp.start_successor(&mut owner).unwrap());
     let Effect::PrepareContext(request) = cp.advance(&owner).unwrap() else {
@@ -167,9 +171,9 @@ proptest! {
         }
         let marker=format!("UNSENT_FORK_ONLY_{body}");
         let queued=match kind {
-            0=>ControlKind::Steer(message("queued",&marker)),
-            1=>ControlKind::FollowUp(message("queued",&marker)),
-            _=>ControlKind::Observation(sawyer_runtime::input::external(Id("queued".into()),"sender".into(),marker.clone())),
+            0=>ControlKind::Steer(message("queued",&marker).into()),
+            1=>ControlKind::FollowUp(message("queued",&marker).into()),
+            _=>ControlKind::Observation(sawyer_runtime::input::external(Id("queued".into()),"sender".into(),marker.clone()).into()),
         };admit(&mut source,"queued",queued);
         let original=serde_json::to_vec(&source).unwrap();
         let result=checkpoint(&source,"fork",Id("fork-cancel".into()),"person",&p).unwrap();
@@ -249,7 +253,7 @@ fn fork_preserves_source_scope_and_refuses_invalid_destination_before_mutation()
     admit(
         &mut fork,
         "new-prompt",
-        ControlKind::Steer(message("new-prompt", "new input")),
+        ControlKind::Steer(message("new-prompt", "new input").into()),
     );
     assert!(checkpoint(&cp, "../source", Id("new".into()), "person", &profile()).is_err());
     assert_eq!(serde_json::to_vec(&cp).unwrap(), before);
@@ -299,7 +303,7 @@ fn fork_keeps_previously_sealed_pending_input_as_view_only_history() {
     admit(
         &mut source,
         "old-queued",
-        ControlKind::FollowUp(message("old-queued", "SEALED_INPUT_HISTORY")),
+        ControlKind::FollowUp(message("old-queued", "SEALED_INPUT_HISTORY").into()),
     );
     let edit = archive::prepare(&source, "person").unwrap();
     source.edit(edit, Durability::Volatile).unwrap();
@@ -326,7 +330,7 @@ fn platform_fork_creates_while_source_is_open_and_keeps_its_queued_body_only_the
         admit(
             &mut cp,
             "next",
-            ControlKind::Steer(message("next", "new turn")),
+            ControlKind::Steer(message("next", "new turn").into()),
         );
         let mut owner = cp.claim_owner().unwrap();
         assert!(cp.start_successor(&mut owner).unwrap());
@@ -354,7 +358,7 @@ fn platform_fork_creates_while_source_is_open_and_keeps_its_queued_body_only_the
         admit(
             &mut cp,
             "queued",
-            ControlKind::FollowUp(message("queued", "FILE_UNSENT_ONLY")),
+            ControlKind::FollowUp(message("queued", "FILE_UNSENT_ONLY").into()),
         );
         let source =
             native::open_for_create(root.path(), Path::new("folder"), "source", p.clone()).unwrap();

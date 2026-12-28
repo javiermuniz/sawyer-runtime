@@ -269,7 +269,7 @@ fn linked_user_input_and_model_tool_bodies_can_share_a_transaction() {
     );
     user.role = Role::User;
     log.commit(|cp| {
-        let mut input = control("steer", ControlKind::Steer(user.clone()));
+        let mut input = control("steer", ControlKind::Steer(user.clone().into()));
         input.scope = cp.scope.clone();
         cp.admit(input, Durability::RestartSafe).unwrap();
         let owner = cp.claim_owner().unwrap();

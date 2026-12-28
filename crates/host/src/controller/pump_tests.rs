@@ -220,7 +220,8 @@ fn prompt(runtime: &Runtime, id: &str) {
                         timestamp: 123,
                     }),
                 )
-                .unwrap(),
+                .unwrap()
+                .into(),
             ),
         })
         .unwrap();

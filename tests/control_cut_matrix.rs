@@ -12,16 +12,19 @@ fn message(role: Role) -> Message {
 }
 fn controls() -> [ControlKind; 6] {
     [
-        ControlKind::Steer(message(Role::User)),
+        ControlKind::Steer(message(Role::User).into()),
         ControlKind::Cancel,
         ControlKind::Pause,
         ControlKind::Resume,
-        ControlKind::FollowUp(message(Role::User)),
-        ControlKind::Observation(sawyer_runtime::input::external(
-            Id("external".into()),
-            "source".into(),
-            "observation".into(),
-        )),
+        ControlKind::FollowUp(message(Role::User).into()),
+        ControlKind::Observation(
+            sawyer_runtime::input::external(
+                Id("external".into()),
+                "source".into(),
+                "observation".into(),
+            )
+            .into(),
+        ),
     ]
 }
 fn admit(cp: &mut Checkpoint, kind: ControlKind) {

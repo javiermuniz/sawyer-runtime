@@ -131,7 +131,7 @@ fn first_write_failure_after_a_clean_open_fences_the_handle() {
             lane: Id("lane".into()),
             scope: "test:chat".into(),
             principal: "user".into(),
-            kind: ControlKind::Steer(time_message(Role::User, "prompt")),
+            kind: ControlKind::Steer(time_message(Role::User, "prompt").into()),
         };
         assert!(matches!(runtime.admit(prompt), Err(Error::Storage(_))));
         assert!(runtime.fenced());
@@ -1445,7 +1445,7 @@ fn time_recovery_case(partial: bool) {
     let runtime = repo.runtime().unwrap();
     time_input(
         &runtime,
-        ControlKind::Steer(time_message(Role::User, "prompt")),
+        ControlKind::Steer(time_message(Role::User, "prompt").into()),
         "prompt",
     );
     let owner = runtime.claim().unwrap();
@@ -1613,7 +1613,7 @@ fn tool_outcome_keeps_time_until_result_is_appended_to_history() {
     let runtime = repo.runtime().unwrap();
     time_input(
         &runtime,
-        ControlKind::Steer(time_message(Role::User, "prompt")),
+        ControlKind::Steer(time_message(Role::User, "prompt").into()),
         "prompt",
     );
     let owner = runtime.claim().unwrap();

@@ -25,12 +25,15 @@ fn input(id: &str) -> AdmittedControl {
         lane: Id("lane".into()),
         scope: "scope".into(),
         principal: "operator".into(),
-        kind: ControlKind::FollowUp(Message {
-            id: Id(format!("message-{id}")),
-            role: Role::User,
-            content: vec![Content::Text(format!("body-{id}"))],
-            metadata: [("replay".into(), json!({"opaque":id}))].into(),
-        }),
+        kind: ControlKind::FollowUp(
+            Message {
+                id: Id(format!("message-{id}")),
+                role: Role::User,
+                content: vec![Content::Text(format!("body-{id}"))],
+                metadata: [("replay".into(), json!({"opaque":id}))].into(),
+            }
+            .into(),
+        ),
     }
 }
 fn prepare(cp: &Checkpoint) -> Result<AdmittedEdit, Error> {
@@ -137,13 +140,7 @@ fn platform_two_distinct_prompts_stay_archived_across_reopen_and_successor() {
         unreachable!()
     };
     assert_eq!(
-        runtime
-            .snapshot()
-            .unwrap()
-            .model_context()
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>(),
+        runtime.snapshot().unwrap().model_context().records(),
         &[third]
     );
     assert_eq!(archives(&runtime.snapshot().unwrap()), kept);

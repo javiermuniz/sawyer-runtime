@@ -689,7 +689,8 @@ fn native_unknown_archived_key_refuses_only_that_read_without_write() {
                     )
                     .unwrap(),
                 )
-                .unwrap(),
+                .unwrap()
+                .into(),
             ),
         })
         .unwrap();

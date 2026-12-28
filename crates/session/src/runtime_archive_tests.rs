@@ -174,9 +174,9 @@ proptest! {
             let is_user = i < 2;
             let text = if is_user && !applied && !closed { "REQUIRED_PENDING" } else { "FORBIDDEN_CONTROL_BODY" };
             let kind = match i {
-                0 => ControlKind::Steer(message("duplicate-message",text)),
-                1 => ControlKind::FollowUp(message("duplicate-message",text)),
-                2 => ControlKind::Observation(sawyer_runtime::input::external(Id("mail".into()),"agent".into(),text.into())),
+                0 => ControlKind::Steer(message("duplicate-message",text).into()),
+                1 => ControlKind::FollowUp(message("duplicate-message",text).into()),
+                2 => ControlKind::Observation(sawyer_runtime::input::external(Id("mail".into()),"agent".into(),text.into()).into()),
                 3 => ControlKind::Retry(json!({"secret":"FORBIDDEN_RETRY"})),
                 4 => ControlKind::Erased(ControlClass::Steer),
                 5 => ControlKind::Pause, 6 => ControlKind::Resume, _ => ControlKind::Cancel,
@@ -274,10 +274,10 @@ proptest! {
     fn prop_kept_prefix_is_immutable_across_appends_and_independent_decodes(count in 1usize..5, text in ".{0,128}") {
         let runtime=Runtime::open(initial(vec![]),Box::new(MemoryStore)).unwrap();
         for i in 0..count {
-            runtime.admit(control(&format!("kept-{i}"),ControlKind::FollowUp(message("duplicate",&text)))).unwrap();clear(&runtime);
+            runtime.admit(control(&format!("kept-{i}"),ControlKind::FollowUp(message("duplicate",&text).into()))).unwrap();clear(&runtime);
         }
         let before=runtime.snapshot().unwrap();
-        runtime.admit(control("next",ControlKind::FollowUp(message("duplicate","next")))).unwrap();clear(&runtime);
+        runtime.admit(control("next",ControlKind::FollowUp(message("duplicate","next").into()))).unwrap();clear(&runtime);
         let after=runtime.snapshot().unwrap();
         prop_assert!(validate_commit(Some(&before),&after).is_ok());
         let independent:Checkpoint=serde_json::from_str(&serde_json::to_string(&after).unwrap()).unwrap();
@@ -298,7 +298,7 @@ fn run_generated_turn(mut runtime: Runtime, i: usize, action: u8) -> Runtime {
     runtime
         .admit(control(
             &format!("input-{i}"),
-            ControlKind::FollowUp(message("duplicate", "prompt")),
+            ControlKind::FollowUp(message("duplicate", "prompt").into()),
         ))
         .unwrap();
     let mut owner = runtime.claim().unwrap();
@@ -312,7 +312,7 @@ fn run_generated_turn(mut runtime: Runtime, i: usize, action: u8) -> Runtime {
                 runtime
                     .admit(control(
                         &format!("steer-{i}"),
-                        ControlKind::Steer(message("duplicate", "steer")),
+                        ControlKind::Steer(message("duplicate", "steer").into()),
                     ))
                     .unwrap();
             }
@@ -445,7 +445,7 @@ fn duplicate_source_ids_survive_real_run_clear_run() {
         runtime
             .admit(control(
                 &format!("input-{turn}"),
-                ControlKind::FollowUp(message("same", "prompt")),
+                ControlKind::FollowUp(message("same", "prompt").into()),
             ))
             .unwrap();
         let mut owner = runtime.claim().unwrap();
@@ -672,7 +672,7 @@ fn real_interruption_preserves_raw_and_safe_output_including_invisible_partial()
         runtime
             .admit(control(
                 "steer",
-                ControlKind::Steer(message("steer", "new direction")),
+                ControlKind::Steer(message("steer", "new direction").into()),
             ))
             .unwrap();
         let Effect::Model { operation, .. } = owner.advance().unwrap() else {
@@ -947,7 +947,7 @@ fn real_unknown_operations_and_successor_projection_keep_data_without_capabiliti
     runtime
         .admit(control(
             "new",
-            ControlKind::FollowUp(message("new", "continue")),
+            ControlKind::FollowUp(message("new", "continue").into()),
         ))
         .unwrap();
     let mut owner = runtime.claim().unwrap();
@@ -1015,7 +1015,7 @@ fn dismissal_and_budget_explanations_are_excluded_but_pending_mail_survives_live
     runtime
         .admit(control(
             "dismissed",
-            ControlKind::FollowUp(message("dismissed", "FORBIDDEN_DISMISSED_TEXT")),
+            ControlKind::FollowUp(message("dismissed", "FORBIDDEN_DISMISSED_TEXT").into()),
         ))
         .unwrap();
     runtime
@@ -1034,7 +1034,10 @@ fn dismissal_and_budget_explanations_are_excluded_but_pending_mail_survives_live
         "FORBIDDEN_ARCHIVED_MAIL".into(),
     );
     runtime
-        .admit(control("mail", ControlKind::Observation(mail.clone())))
+        .admit(control(
+            "mail",
+            ControlKind::Observation(mail.clone().into()),
+        ))
         .unwrap();
     runtime
         .transaction(|cp| {
@@ -1064,7 +1067,7 @@ fn dismissal_and_budget_explanations_are_excluded_but_pending_mail_survives_live
     assert!(!bytes.contains("FORBIDDEN_"));
     let kept = after.controls.iter().find(|c| c.id.0 == "mail").unwrap();
     assert!(!kept.applied && !kept.closed);
-    assert_eq!(kept.kind, ControlKind::Observation(mail));
+    assert_eq!(kept.kind, ControlKind::Observation(mail.into()));
 }
 
 #[test]
@@ -1450,7 +1453,7 @@ fn retract_keeps_the_old_branch_and_trims_only_the_dropped_tail() {
 fn retract_waits_for_queued_input_and_needs_an_input() {
     let mut cp = initial(vec![message("q", "question"), assistant("a", "answer")]);
     cp.admit(
-        control("later", ControlKind::FollowUp(message("f", "later"))),
+        control("later", ControlKind::FollowUp(message("f", "later").into())),
         Durability::Volatile,
     )
     .unwrap();

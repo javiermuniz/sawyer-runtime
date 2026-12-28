@@ -419,12 +419,15 @@ fn epoch_change_rolls_back_and_reserves_same_round_in_one_observed_commit() {
     d.p.observe(&d.f.cp).unwrap();
     d.fail();
     d.p.observe(&d.f.cp).unwrap();
-    d.f.admit(ControlKind::Steer(Message {
-        id: Id("new-steer".into()),
-        role: Role::User,
-        content: vec![Content::Text("new".into())],
-        metadata: Default::default(),
-    }));
+    d.f.admit(ControlKind::Steer(
+        Message {
+            id: Id("new-steer".into()),
+            role: Role::User,
+            content: vec![Content::Text("new".into())],
+            metadata: Default::default(),
+        }
+        .into(),
+    ));
     assert!(d
         .f
         .cp

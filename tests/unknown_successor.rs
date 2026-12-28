@@ -134,15 +134,15 @@ fn close(s: &mut OwnedCheckpoint) {
 #[test]
 fn fresh_message_opens_chat_unknown_successor() {
     let (mut s, _) = mixed(true);
-    admit(&mut s, "old", ControlKind::Steer(message("old")));
+    admit(&mut s, "old", ControlKind::Steer(message("old").into()));
     close(&mut s);
     assert!(!successor(&mut s).unwrap());
-    admit(&mut s, "old", ControlKind::Steer(message("old")));
+    admit(&mut s, "old", ControlKind::Steer(message("old").into()));
     assert!(
         !successor(&mut s).unwrap(),
         "duplicate input cannot unlock continuation"
     );
-    admit(&mut s, "new", ControlKind::Steer(message("new")));
+    admit(&mut s, "new", ControlKind::Steer(message("new").into()));
     assert!(
         successor(&mut s).unwrap(),
         "new user message permits chat continuation"
@@ -186,7 +186,7 @@ fn fresh_message_opens_chat_unknown_successor() {
 fn strict_unknown_still_requires_resolution() {
     let (mut s, _) = mixed(false);
     close(&mut s);
-    admit(&mut s, "new", ControlKind::Steer(message("new")));
+    admit(&mut s, "new", ControlKind::Steer(message("new").into()));
     assert!(!successor(&mut s).unwrap());
 }
 #[test]
@@ -210,7 +210,7 @@ fn fresh_successor_budget_needs_no_renewal() {
         },
     )
     .unwrap();
-    admit(&mut s, "next", ControlKind::Steer(message("next")));
+    admit(&mut s, "next", ControlKind::Steer(message("next").into()));
     assert_eq!(step(&mut s).unwrap(), Effect::Finished(Terminal::Budget));
     assert!(
         successor(&mut s).unwrap(),
@@ -240,7 +240,7 @@ fn platform_acknowledged_message_and_unknown_archive_survive_two_reopens() {
             lane: initial.lane.clone(),
             scope: initial.scope.clone(),
             principal: "operator".into(),
-            kind: ControlKind::Steer(message("new")),
+            kind: ControlKind::Steer(message("new").into()),
         })
         .unwrap();
     assert_eq!(receipt.durability, Durability::RestartSafe);
@@ -293,7 +293,7 @@ fn lost_successor_commit_answer_never_duplicates_projection_or_archive() {
     use sawyer_runtime::store::Runtime;
     let (mut s, original) = mixed(true);
     close(&mut s);
-    admit(&mut s, "new", ControlKind::Steer(message("new")));
+    admit(&mut s, "new", ControlKind::Steer(message("new").into()));
     let store = FaultStore {
         saved: Default::default(),
         fail: Default::default(),
@@ -372,7 +372,7 @@ fn live_and_restart_unknown_have_one_common_recovery_event() {
 fn original_execution_cannot_be_replayed_or_resolved_by_a_late_result() {
     let (mut s, original) = mixed(true);
     close(&mut s);
-    admit(&mut s, "new", ControlKind::Steer(message("new")));
+    admit(&mut s, "new", ControlKind::Steer(message("new").into()));
     assert!(successor(&mut s).unwrap());
     let Effect::Model { operation, .. } = step(&mut s).unwrap() else {
         panic!("expected model")
@@ -424,7 +424,7 @@ fn a_transferred_message_cannot_fund_repeated_fresh_budgets() {
         } else {
             s.limits.tools = 0;
         }
-        admit(&mut s, "one", ControlKind::Steer(message("one")));
+        admit(&mut s, "one", ControlKind::Steer(message("one").into()));
         assert_eq!(step(&mut s).unwrap(), Effect::Finished(Terminal::Budget));
         assert!(successor(&mut s).unwrap());
         assert_eq!(step(&mut s).unwrap(), Effect::Finished(Terminal::Budget));
@@ -432,12 +432,12 @@ fn a_transferred_message_cannot_fund_repeated_fresh_budgets() {
             !successor(&mut s).unwrap(),
             "a transferred, unapplied message cannot start unbounded turns"
         );
-        admit(&mut s, "one", ControlKind::Steer(message("one")));
+        admit(&mut s, "one", ControlKind::Steer(message("one").into()));
         assert!(
             !successor(&mut s).unwrap(),
             "redelivery is not a new instruction"
         );
-        admit(&mut s, "two", ControlKind::Steer(message("two")));
+        admit(&mut s, "two", ControlKind::Steer(message("two").into()));
         assert!(successor(&mut s).unwrap());
     }
 }
@@ -447,7 +447,7 @@ fn incomplete_closed_batch_refuses_successor_without_partial_commit() {
     use sawyer_runtime::store::{MemoryStore, Runtime};
     let (mut s, _) = mixed(true);
     close(&mut s);
-    admit(&mut s, "new", ControlKind::Steer(message("new")));
+    admit(&mut s, "new", ControlKind::Steer(message("new").into()));
     // Deliberately malformed persisted state: normal closure suppresses this
     // unstarted call. A future close path must not silently discard its pairing.
     s.tools[2].state = ToolState::Pending;
@@ -464,7 +464,7 @@ fn preparation_crashes_do_not_renew_a_transferred_message_forever() {
     let mut s = state(true);
     s.limits.model_retries = 0;
     s.configure_context(vec![], 0).unwrap();
-    admit(&mut s, "one", ControlKind::Steer(message("one")));
+    admit(&mut s, "one", ControlKind::Steer(message("one").into()));
     for run in 1..=2 {
         assert!(matches!(step(&mut s).unwrap(), Effect::PrepareContext(_)));
         s.recover().unwrap();
@@ -475,7 +475,7 @@ fn preparation_crashes_do_not_renew_a_transferred_message_forever() {
     assert_eq!(s.successor_blocker(), Some(SuccessorBlock::Budget));
     assert!(!s.has_runnable_continuation());
     assert!(!s.controls[0].applied);
-    admit(&mut s, "two", ControlKind::Steer(message("two")));
+    admit(&mut s, "two", ControlKind::Steer(message("two").into()));
     assert!(s.has_runnable_continuation());
     assert!(successor(&mut s).unwrap());
     let Effect::PrepareContext(request) = step(&mut s).unwrap() else {
@@ -500,7 +500,7 @@ fn lost_preparation_commit_answers_cannot_fund_unbounded_successors() {
     let mut s = state(true);
     s.limits.model_retries = 0;
     s.configure_context(vec![], 0).unwrap();
-    admit(&mut s, "one", ControlKind::Steer(message("one")));
+    admit(&mut s, "one", ControlKind::Steer(message("one").into()));
     let store = FaultStore {
         saved: Default::default(),
         fail: Default::default(),
@@ -525,7 +525,7 @@ fn lost_preparation_commit_answers_cannot_fund_unbounded_successors() {
             lane: Id("lane".into()),
             scope: "scope".into(),
             principal: "operator".into(),
-            kind: ControlKind::Steer(message("two")),
+            kind: ControlKind::Steer(message("two").into()),
         })
         .unwrap();
     assert!(owner.start_successor().unwrap());
@@ -549,11 +549,14 @@ fn lost_preparation_commit_answers_cannot_fund_unbounded_successors() {
 }
 
 fn mail() -> ControlKind {
-    ControlKind::Observation(sawyer_runtime::input::external(
-        Id("mail-message".into()),
-        "agent".into(),
-        "outside data".into(),
-    ))
+    ControlKind::Observation(
+        sawyer_runtime::input::external(
+            Id("mail-message".into()),
+            "agent".into(),
+            "outside data".into(),
+        )
+        .into(),
+    )
 }
 
 #[test]
@@ -609,7 +612,7 @@ fn strict_observation_cannot_unlock_unknown_even_with_new_message_policy() {
     })
     .unwrap();
     let (mut s, _) = mixed_state(cp.into());
-    admit(&mut s, "old", ControlKind::FollowUp(message("old")));
+    admit(&mut s, "old", ControlKind::FollowUp(message("old").into()));
     close(&mut s);
     admit(&mut s, "mail", mail());
     assert!(!successor(&mut s).unwrap());
