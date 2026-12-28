@@ -148,6 +148,10 @@ pub struct Nested {
     answered: BTreeSet<usize>,
     /// The list in that answer.
     closed: BTreeMap<usize, Vec<Listed>>,
+    /// The model calls that started while an exclusive nested call had an
+    /// unknown result.
+    #[serde(rename = "unknownStarts")]
+    unknown_starts: BTreeSet<usize>,
 }
 /// One nested call in the result message of its parent call.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -306,7 +310,7 @@ impl NestedDriver {
         if held {
             anyhow::ensure!(
                 reserved.is_none(),
-                "a model call starts while an exclusive nested call runs"
+                "a model call starts while an exclusive nested call holds starts"
             );
             self.count("ModelReserveRefused");
             return Ok(());
@@ -614,6 +618,7 @@ impl Nested {
         let mut executing = BTreeSet::new();
         let mut refused = BTreeSet::new();
         let mut waited: BTreeMap<usize, usize> = (0..SLOTS).map(|c| (c, 0)).collect();
+        let mut unknown_starts = BTreeSet::new();
         // The retention of a round removes its records from the checkpoint.
         // The model keeps them, so the last committed copy of each one stays.
         let mut logical: Vec<(NestedRecord, usize)> = vec![];
@@ -863,7 +868,20 @@ impl Nested {
                     EventKind::ToolIntent {
                         call, parent: None, ..
                     } => {
-                        executing.extend(before.tools.iter().position(|t| t.call.id == *call));
+                        if let Some(p) = before.tools.iter().position(|t| t.call.id == *call) {
+                            executing.insert(p);
+                            let has_unknown_exclusive = before.nested.iter().any(|n| {
+                                n.round == before.rounds
+                                    && matches!(
+                                        &n.state,
+                                        NestedState::Uncertain { dispatch, .. }
+                                            if !dispatch.grant.parallel
+                                    )
+                            });
+                            if has_unknown_exclusive {
+                                unknown_starts.insert(p);
+                            }
+                        }
                     }
                     // The receipt of a nested call, with the state of its
                     // parent before the commit.
@@ -1026,6 +1044,7 @@ impl Nested {
             reconciled: d.reconciled.clone(),
             refused,
             waited,
+            unknown_starts,
         })
     }
 }

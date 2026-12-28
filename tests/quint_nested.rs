@@ -59,7 +59,7 @@ const EXCLUSIVE: [&str; 3] = [
 /// minimum is 3. The part of seed 2 has 4 of them, so the two parts have 6.
 const PARTS: usize = 2;
 const RUNS: usize = 256 * PARTS;
-const FIXED: [&str; 35] = [
+const FIXED: [&str; 36] = [
     "twoParents",
     "deny",
     "cancel",
@@ -95,6 +95,7 @@ const FIXED: [&str; 35] = [
     "sealRestart",
     "unknownExclusiveModel",
     "unknownExclusiveWriter",
+    "unknownExclusiveCancel",
 ];
 const ACTIONS: [&str; 29] = [
     "Response",

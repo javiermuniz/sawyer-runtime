@@ -1210,27 +1210,31 @@ fn an_exclusive_nested_call_does_not_start_beside_a_parent_that_closed_its_calls
 }
 
 #[test]
-fn an_unknown_result_of_an_exclusive_nested_call_holds_no_later_start() {
-    // The rule of this release: an unknown result is an end, and the
-    // exclusive rule is for calls that run. Runtime issue #23 has the
-    // stronger rule, a hold until the host reconciles the call. This test is
-    // the fault case of that rule: each start below then waits.
+fn an_unknown_result_of_an_exclusive_nested_call_holds_later_starts() {
+    // An exclusive nested call with an unknown result holds each later start
+    // until the host reconciles it after the end of its parent.
     let (mut s, [first, second], [one, _]) = two_writers();
     let running = starts(&mut s, &first);
     assert!(s.tool_result(&running, unknown()).unwrap());
     assert!(matches!(nested(&s)[0].state, NestedState::Uncertain { .. }));
-    // The first parent still runs, and it works: the second call waits.
+    // The first parent still runs, so the second call waits.
     assert_eq!(step(&mut s).unwrap(), Effect::Wait);
-    // The first parent ends. Its result is unknown too. The exclusive call
-    // of the second parent starts, and the first call is not reconciled.
+    // The first parent ends with an unknown result. The exclusive call of
+    // the second parent still waits because the first nested call is unknown.
     assert!(s.tool_result(&one, done()).unwrap());
     assert!(matches!(s.tools[0].state, ToolState::Uncertain { .. }));
+    assert_eq!(step(&mut s).unwrap(), Effect::Wait);
+    let owner = s.token().unwrap();
+    assert_eq!(s.reserve_nested_call(&owner, 1).unwrap(), None);
+    assert!(matches!(nested(&s)[1].state, NestedState::Prepared(_)));
+    // Reconciling the first nested call releases the hold for the second call.
+    s.reconcile(&running, done()).unwrap();
+    assert!(matches!(nested(&s)[0].state, NestedState::Completed { .. }));
     starts(&mut s, &second);
-    assert!(matches!(nested(&s)[0].state, NestedState::Uncertain { .. }));
     s.validate().unwrap();
 
-    // A call of the model starts beside a parent whose exclusive nested call
-    // has an unknown result.
+    // A call of the model waits beside a parent whose exclusive nested call
+    // has an unknown result, until reconciliation releases the hold.
     let mut s = parallel(2);
     calls(&mut s, &["script", "other"]);
     let parent = run_next(&mut s, true);
@@ -1242,8 +1246,66 @@ fn an_unknown_result_of_an_exclusive_nested_call_holds_no_later_start() {
     let running = starts(&mut s, &call);
     assert_eq!(step(&mut s).unwrap(), Effect::Wait);
     assert!(s.tool_result(&running, unknown()).unwrap());
+    assert_eq!(step(&mut s).unwrap(), Effect::Wait);
+    let owner = s.token().unwrap();
+    assert_eq!(s.reserve_call(&owner, 1).unwrap(), None);
+    assert!(matches!(s.tools[1].state, ToolState::Prepared(_)));
+    // End the parent and reconcile both calls. The second model call then starts.
+    assert!(s.tool_result(&parent, done()).unwrap());
+    s.reconcile(&running, done()).unwrap();
+    s.reconcile(&parent, done()).unwrap();
     starts(&mut s, &Id("other".into()));
-    assert!(matches!(s.tools[0].state, ToolState::Running(_)));
+    assert!(matches!(s.tools[1].state, ToolState::Running(_)));
+    s.validate().unwrap();
+}
+
+#[test]
+fn a_cancel_releases_a_nested_call_held_by_an_unknown_exclusive_call() {
+    let (mut s, [first, _second], [one, two]) = two_writers();
+    let running = starts(&mut s, &first);
+    assert!(s.tool_result(&running, unknown()).unwrap());
+    assert!(s.tool_result(&one, done()).unwrap());
+    assert_eq!(step(&mut s).unwrap(), Effect::Wait);
+    assert!(matches!(nested(&s)[1].state, NestedState::Prepared(_)));
+    // A cancel suppresses the held nested call of the other parent while the
+    // unknown exclusive nested call stays uncertain.
+    admit(&mut s, "cancel", ControlKind::Cancel);
+    assert_eq!(step(&mut s).unwrap(), Effect::Wait);
+    assert!(matches!(
+        nested(&s)[1].state,
+        NestedState::Suppressed(SuppressionCause::Cancel(_))
+    ));
+    assert!(matches!(nested(&s)[0].state, NestedState::Uncertain { .. }));
+    assert!(s.tool_result(&two, done()).unwrap());
+    s.validate().unwrap();
+}
+
+#[test]
+fn an_unknown_exclusive_nested_call_holds_a_parallel_nested_call_until_reconcile() {
+    let (mut s, [first, _second], [one, two]) = two_writers();
+    let running = starts(&mut s, &first);
+    // Deny the second parent's exclusive call so that parent continues and
+    // makes a parallel nested call.
+    assert!(s.change_policy_revision("p2".into()).unwrap());
+    let Effect::Authorize { operation, .. } = step(&mut s).unwrap() else {
+        panic!("expected authorization for the second parent's call");
+    };
+    assert!(s.deny(&operation, "p2", "no".into()).unwrap());
+    assert!(s.tool_result(&running, unknown()).unwrap());
+    let third = nest(&mut s, &two);
+    let parallel_grant = offer(&mut s, true);
+    assert!(s.authorize(parallel_grant).unwrap());
+    // The parallel nested call of the second parent is held while the first
+    // parent's exclusive nested call has an unknown result.
+    assert_eq!(step(&mut s).unwrap(), Effect::Wait);
+    let owner = s.token().unwrap();
+    assert_eq!(s.reserve_nested_call(&owner, 2).unwrap(), None);
+    assert!(s.tool_result(&one, done()).unwrap());
+    assert_eq!(step(&mut s).unwrap(), Effect::Wait);
+    assert_eq!(s.reserve_nested_call(&owner, 2).unwrap(), None);
+    // Reconciling the first nested call releases the hold.
+    s.reconcile(&running, done()).unwrap();
+    starts(&mut s, &third);
     s.validate().unwrap();
 }
 

@@ -33,6 +33,10 @@ impl OwnedCheckpoint {
     pub fn into_inner(self) -> Checkpoint {
         self.state
     }
+    pub fn token(&mut self) -> Result<OwnerToken, Error> {
+        self.claim()?;
+        self.owner.clone().ok_or(Error::StaleOwner)
+    }
     fn claim(&mut self) -> Result<(), Error> {
         if !self.state.owner_active {
             self.owner = Some(self.state.claim_owner()?);

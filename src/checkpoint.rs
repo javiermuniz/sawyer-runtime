@@ -1887,11 +1887,17 @@ impl Checkpoint {
             .filter(move |nested| nested.parent == *parent)
     }
 
-    /// A nested call of this round runs with an exclusive grant.
+    /// A nested call of this round runs or has an unknown result with an
+    /// exclusive grant.
     pub(crate) fn exclusive_nested_runs(&self) -> bool {
         self.nested.iter().any(|nested| {
             nested.round == self.rounds
-                && matches!(&nested.state, NestedState::Running(dispatch) if !dispatch.grant.parallel)
+                && match &nested.state {
+                    NestedState::Running(dispatch) | NestedState::Uncertain { dispatch, .. } => {
+                        !dispatch.grant.parallel
+                    }
+                    _ => false,
+                }
         })
     }
 
@@ -1910,10 +1916,12 @@ impl Checkpoint {
     /// of the model has none.
     ///
     /// - No call starts while an exclusive nested call of a different
-    ///   parent runs: no nested call, and no call of the model.
+    ///   parent runs or has an unknown result: no nested call, and no call
+    ///   of the model.
     /// - An exclusive nested call starts only if no nested call of a
-    ///   different parent runs, and each other call of the model that runs
-    ///   waits for an exclusive nested call of its own.
+    ///   different parent runs, no exclusive nested call of a different
+    ///   parent has an unknown result, and each other call of the model that
+    ///   runs waits for an exclusive nested call of its own.
     ///
     /// The exception for a call that waits prevents a deadlock. Without it,
     /// two parallel parents that each ask for an exclusive nested call never
@@ -1924,13 +1932,15 @@ impl Checkpoint {
     /// itself. A tool that makes nested calls must make each effect through
     /// a nested call. See specs/nested-tool-calls.md.
     pub(crate) fn round_allows(&self, parent: Option<&OperationId>, grant: &Grant) -> bool {
-        // The modes of the nested calls of the other parents that run.
+        // The modes of the nested calls of the other parents that hold starts:
+        // each call that runs, and each exclusive call with an unknown result.
         let mut strangers = self
             .nested
             .iter()
             .filter(|nested| nested.round == self.rounds && Some(&nested.parent) != parent)
             .filter_map(|nested| match &nested.state {
                 NestedState::Running(dispatch) => Some(dispatch.grant.parallel),
+                NestedState::Uncertain { dispatch, .. } if !dispatch.grant.parallel => Some(false),
                 _ => None,
             });
         let Some(parent) = parent.filter(|_| !grant.parallel) else {
@@ -2167,9 +2177,9 @@ impl Checkpoint {
                 if paused || cancel_requested {
                     return Ok(false);
                 }
-                // No call of the model takes a step of the scheduler while
-                // an exclusive call runs: a call of the model, or a nested
-                // call.
+                // No call of the model takes a step of the scheduler while an
+                // exclusive call runs, or while an exclusive nested call has an
+                // unknown result.
                 if has_exclusive || self.exclusive_nested_runs() || running >= self.limits.parallel
                 {
                     return Ok(false);
@@ -2293,8 +2303,8 @@ impl Checkpoint {
                     if self.paused || self.cancel_requested {
                         return Ok(NextAction::Wait);
                     }
-                    // An exclusive call runs alone in the round: a call of
-                    // the model, or a nested call.
+                    // An exclusive call runs alone in the round: a call of the
+                    // model, or a nested call that runs or has an unknown result.
                     let exclusive = self.exclusive_nested_runs()
                         || self.tools.iter().any(|t| {
                             t.round == self.rounds
@@ -2451,8 +2461,8 @@ impl Checkpoint {
     /// Reserve exactly one external effect after all earlier barriers. This is
     /// the same transition used by advance, not a second scheduler for tests.
     ///
-    /// The answer is `None` while a nested call with an exclusive grant
-    /// runs: no call of the model starts beside it.
+    /// The answer is `None` while a nested call with an exclusive grant runs
+    /// or has an unknown result: no call of the model starts beside it.
     pub fn reserve_call(
         &mut self,
         owner: &OwnerToken,
@@ -2489,12 +2499,13 @@ impl Checkpoint {
     ///
     /// The exclusive rule of the round applies between calls with different
     /// parents, so the answer can be `None` for a call with a grant. No
-    /// nested call starts while a nested call of a different parent runs
-    /// with an exclusive grant. A call with an exclusive grant starts only
-    /// if no nested call of a different parent runs, and each other call of
-    /// the model that runs has a nested call with an exclusive grant and no
-    /// dispatch. See "An exclusive call runs alone" in
-    /// `specs/nested-tool-calls.md`.
+    /// nested call starts while a nested call of a different parent runs or
+    /// has an unknown result with an exclusive grant. A call with an
+    /// exclusive grant starts only if no nested call of a different parent
+    /// runs, no exclusive nested call of a different parent has an unknown
+    /// result, and each other call of the model that runs has a nested call
+    /// with an exclusive grant and no dispatch. See "An exclusive call runs
+    /// alone" in `specs/nested-tool-calls.md`.
     pub fn reserve_nested_call(
         &mut self,
         owner: &OwnerToken,
