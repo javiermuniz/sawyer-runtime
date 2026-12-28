@@ -9,6 +9,7 @@ ignore_seal	sealReservedTest	NoStartAfterSeal	Script
 reserve_only	sealReservedTest	NoStartAfterSeal	Script
 lose_sealed	sealReservedTest	UnrunGetsEnd	Script
 hold_unrun	swappedTest|scriptReservedTest	UnrunGetsEnd	Queued
+not_run_as_error	swappedTest|scriptReservedTest|sealReservedTest	UnrunHasOwnEnd	Queued
 restart_on_change	runsOnTest	OneStartPerDispatch	Queued
 old_declarations	requestTest	RequestShowsItsList	Paired
 split_text	requestTest	RequestIsOneList	Paired

@@ -26,6 +26,8 @@ module tool_list_reserve_only { import tool_list_protocol(FAULT="reserve_only").
 module tool_list_lose_sealed { import tool_list_protocol(FAULT="lose_sealed").* from "./tool_list" }
 // The controller gave no result for a call that it did not start.
 module tool_list_hold_unrun { import tool_list_protocol(FAULT="hold_unrun").* from "./tool_list" }
+// A call that did not run got the end of a tool error.
+module tool_list_not_run_as_error { import tool_list_protocol(FAULT="not_run_as_error").* from "./tool_list" }
 // After a change, the controller started a call that ran one more time.
 module tool_list_restart_on_change { import tool_list_protocol(FAULT="restart_on_change").* from "./tool_list" }
 // Each model request had the tool declarations of the first list.

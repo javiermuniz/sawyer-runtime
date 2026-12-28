@@ -123,11 +123,12 @@ module tool_list_trace {
   action tBegun(p:int):bool = tGranted(p).then(TModelReserve(p)).then(TBegin(p))
   action tKidGranted(c:int):bool = TAuthorize(c).then(TCurrent(c,0))
   action tKidBegun(c:int):bool = tKidGranted(c).then(TReserve(c)).then(TBeginNested(c))
-  // The sealed call gets a known receipt. Its exclusive reservation ends.
+  // The sealed call gets a known "not_run" receipt. Its exclusive reservation ends.
   run refine_sealReservedTest = tCalled(0,"kept","kept").then(tBegun(0)).then(TNest(0,true,"kept"))
     .then(tKidGranted(0)).then(TReserve(0)).then(TSeal(0)).then(TBeginNested(0))
-    .expect(Safe and l.kidsUnrun==Set(0)).then(TComplete(0,true)).then(TParentEnd(0,true)).then(tBegun(1))
-    .expect(Safe and status(0)=="done" and l.begun.contains(1))
+    .expect(Safe and l.kidsUnrun==Set(0) and l.kidsUnrunCauses.get(0)=="parent_sealed")
+    .then(TComplete(0,true)).then(TParentEnd(0,true)).then(tBegun(1))
+    .expect(Safe and status(0)=="not_run" and l.begun.contains(1))
   // The first tool runs before the seal. Approval for its sibling comes
   // later. The second parent can still start a tool.
   run refine_sealApprovalTest = tCalled(0,"kept","kept").then(tBegun(0)).then(tBegun(1))
@@ -153,25 +154,25 @@ module tool_list_trace {
   // The tool does not start, and the call gets the result "not run". A
   // nested call after the change gets the implementation of the new list.
   run refine_swappedTest = tCalled(0,"swapped","kept").then(tGranted(0)).then(TModelReserve(0)).then(TChange)
-    .then(TBegin(0)).expect(Safe and l.starts.length()==0 and l.unrun==Set(0))
-    .then(TParentEnd(0,true)).expect(Safe and tool(0).status=="done")
+    .then(TBegin(0)).expect(Safe and l.starts.length()==0 and l.unrun==Set(0) and l.unrunCauses.get(0)=="list_changed")
+    .then(TParentEnd(0,true)).expect(Safe and tool(0).status=="not_run")
     .then(tBegun(1)).then(TNest(1,false,"swapped")).then(tKidBegun(0))
     .expect(Safe and lastStart=={nested:true,call:0,name:"swapped",impl:2,checked:2})
   // The same order for a tool that the reduced list does not have. The
   // round pairs, and the next model request has the new list.
   run refine_reservedTest = tCalled(0,"removed","kept").then(tGranted(0)).then(TModelReserve(0)).then(TChange)
-    .then(TBegin(0)).expect(Safe and l.starts.length()==0 and l.unrun==Set(0))
+    .then(TBegin(0)).expect(Safe and l.starts.length()==0 and l.unrun==Set(0) and l.unrunCauses.get(0)=="list_changed")
     .then(TParentEnd(0,true)).then(tBegun(1)).then(TParentEnd(1,true)).expect(Safe and canPair)
     .then(TPair).then(TNextModel).expect(Safe and lastRequest=={version:1,tools:1,text:1})
   // A steer between the dispatch reservation and the start of the tool.
   run refine_steeredTest = tCalled(0,"kept","kept").then(tGranted(0)).then(TModelReserve(0)).then(TSteer)
-    .then(TBegin(0)).expect(Safe and l.starts.length()==0 and l.unrun==Set(0))
-    .then(TParentEnd(0,true)).expect(Safe and tool(0).status=="done")
+    .then(TBegin(0)).expect(Safe and l.starts.length()==0 and l.unrun==Set(0) and l.unrunCauses.get(0)=="interrupted")
+    .then(TParentEnd(0,true)).expect(Safe and tool(0).status=="not_run")
   // A change between the dispatch reservation and the start of a nested
   // call. The script gets the result "not run" for that call.
   run refine_scriptReservedTest = tCalled(0,"kept","kept").then(tBegun(0)).then(TNest(0,false,"swapped")).then(tKidGranted(0))
-    .then(TReserve(0)).then(TChange).then(TBeginNested(0)).expect(Safe and l.starts.length()==1 and l.kidsUnrun==Set(0))
-    .then(TComplete(0,true)).then(TParentEnd(0,true)).expect(Safe and status(0)=="done" and tool(0).status=="done")
+    .then(TReserve(0)).then(TChange).then(TBeginNested(0)).expect(Safe and l.starts.length()==1 and l.kidsUnrun==Set(0) and l.kidsUnrunCauses.get(0)=="list_changed")
+    .then(TComplete(0,true)).then(TParentEnd(0,true)).expect(Safe and status(0)=="not_run" and tool(0).status=="done")
   // A script: nested calls before and after a change.
   run refine_scriptTest = tCalled(0,"kept","kept").then(tBegun(0)).then(TNest(0,false,"removed")).then(tKidGranted(0))
     .then(TChange).expect(Safe and status(0)=="pending").then(tKidGranted(0))

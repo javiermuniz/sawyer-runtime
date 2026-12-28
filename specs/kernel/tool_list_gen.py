@@ -51,6 +51,8 @@ FAULTS = [
      "sealReservedTest", "UnrunGetsEnd", "Script"),
     ("hold_unrun", "The controller gave no result for a call that it did not start.",
      "swappedTest|scriptReservedTest", "UnrunGetsEnd", "Queued"),
+    ("not_run_as_error", "A call that did not run got the end of a tool error.",
+     "swappedTest|scriptReservedTest|sealReservedTest", "UnrunHasOwnEnd", "Queued"),
     ("restart_on_change", "After a change, the controller started a call that ran one more time.",
      "runsOnTest", "OneStartPerDispatch", "Queued"),
     ("old_declarations", "Each model request had the tool declarations of the first list.",

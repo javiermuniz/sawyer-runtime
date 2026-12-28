@@ -85,6 +85,7 @@ FAULTS = [
     ("BESIDE_CLOSED", "beside_closed", "besideClosedTest", "ExclusiveAtDispatch", "Alone"),
     ("ABORT_ON_SEAL", "abort_on_seal", "sealTest", "SealDoesNotAbort", "Running"),
     ("LIST_AT_CLOSE", "list_at_close", "closeListTest", "CloseListIsResultList", "Running"),
+    ("NOT_RUN_AS_ERROR", "not_run_as_error", "notRunNestedTest|notRunParentTest|sealedExclusiveTest", "NotRunHasOwnEnd", "Running"),
 ]
 SEEDS = [
     ("Parents", "Two parents run, and each one has a nested call that waits for its authorization.",

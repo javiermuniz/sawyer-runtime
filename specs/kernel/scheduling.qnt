@@ -60,7 +60,7 @@ module scheduling_protocol {
   // the nested calls of one parent: it reads these definitions.
   //
   // A call with an end.
-  pure def ended(status:str):bool = status=="done" or status=="suppressed"
+  pure def ended(status:str):bool = status=="done" or status=="not_run" or status=="suppressed"
   pure def settled(t:Tool):bool = ended(t.status)
   // A call with an offer that the host did not grant or deny.
   pure val OFFERED = Set("authorizing","waiting")
@@ -188,6 +188,9 @@ module scheduling_protocol {
     }))}
   action Complete(i:int):bool = all {s.tools.get(i).status=="running",
     s'=s.with("tools",s.tools.set(i,s.tools.get(i).with("status","done"))).with("completed",s.completed.union(Set(i)))}
+  // The call had a dispatch reservation, and the controller did not start its tool.
+  action NotRun(i:int):bool = all {s.tools.get(i).status=="running",
+    s'=s.with("tools",s.tools.set(i,s.tools.get(i).with("status","not_run")))}
   // The executor cannot tell whether the tool completed. The call has an
   // unknown result, and only a reconciliation gives it a known one.
   action Lose(i:int):bool = all {s.tools.get(i).status=="running",

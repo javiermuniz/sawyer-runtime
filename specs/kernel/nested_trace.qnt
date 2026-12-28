@@ -4,7 +4,7 @@
 // broad protocol stays possible.
 module nested_trace {
   import runtime_types.* from "./types"
-  import nested_protocol(SKIP_GRANT=false,RUN_DENIED=false,IGNORE_BARRIER=false,IGNORE_PAUSE=false,IGNORE_PARENT=false,KEEP_UNSTARTED=false,END_WITH_RUNNING=false,KEEP_PARENT=false,EARLY_UNKNOWN=false,IGNORE_UNKNOWN=false,WAIT_FOR_SIBLING=false,REPLAY_ON_RESTART=false,ACCEPT_STALE=false,IGNORE_ORDER=false,PARENT_SCOPE=false,WAIT_EXCLUSIVE=false,NO_NEST_LIMIT=false,EARLY_RECONCILE=false,CLOSE_WAITS=false,ABORT_IS_DONE=false,SILENT_RECOVERY=false,RECONCILE_PARENT=false,DROP_HELD=false,ABORT_BEFORE_CLOSE=false,RECONCILE_RUNNING=false,LIST_BY_TOOL=false,LIST_FROM_LOG=false,REFUSE_EXCLUSIVE=false,INHERIT_MODE=false,BESIDE_NESTED=false,BESIDE_MODEL=false,START_NESTED_BESIDE=false,START_MODEL_BESIDE=false,START_BESIDE_UNKNOWN=false,WAITS_UNGRANTED=false,LATER_FIRST=false,BESIDE_CLOSED=false,ABORT_ON_SEAL=false,LIST_AT_CLOSE=false,POLICY_CHANGES=1).* from "./nested"
+  import nested_protocol(SKIP_GRANT=false,RUN_DENIED=false,IGNORE_BARRIER=false,IGNORE_PAUSE=false,IGNORE_PARENT=false,KEEP_UNSTARTED=false,END_WITH_RUNNING=false,KEEP_PARENT=false,EARLY_UNKNOWN=false,IGNORE_UNKNOWN=false,WAIT_FOR_SIBLING=false,REPLAY_ON_RESTART=false,ACCEPT_STALE=false,IGNORE_ORDER=false,PARENT_SCOPE=false,WAIT_EXCLUSIVE=false,NO_NEST_LIMIT=false,EARLY_RECONCILE=false,CLOSE_WAITS=false,ABORT_IS_DONE=false,SILENT_RECOVERY=false,RECONCILE_PARENT=false,DROP_HELD=false,ABORT_BEFORE_CLOSE=false,RECONCILE_RUNNING=false,LIST_BY_TOOL=false,LIST_FROM_LOG=false,REFUSE_EXCLUSIVE=false,INHERIT_MODE=false,BESIDE_NESTED=false,BESIDE_MODEL=false,START_NESTED_BESIDE=false,START_MODEL_BESIDE=false,START_BESIDE_UNKNOWN=false,WAITS_UNGRANTED=false,LATER_FIRST=false,BESIDE_CLOSED=false,ABORT_ON_SEAL=false,LIST_AT_CLOSE=false,NOT_RUN_AS_ERROR=false,POLICY_CHANGES=1).* from "./nested"
   // `i` is a model call or the slot of a nested call. `offer` is an offer for
   // a nested call, and `model` is an offer for a model call.
   type Taken = {exclusive0:bool,exclusive1:bool,i:int,flag:bool,offer:NGrant,model:ModelGrant,answer_kind:int}
@@ -31,11 +31,13 @@ module nested_trace {
   }
   action TReserve(c:int):bool = all {Reserve(c),at("Reserve",c,false)}
   action TComplete(c:int,known:bool):bool = all {Complete(c,known),at("Complete",c,known)}
+  action TNotRunNested(c:int):bool = all {NotRunNested(c),at("NotRunNested",c,false)}
   action TSeal(p:int):bool = all {Seal(p),at("Seal",p,false)}
   action TClose(p:int):bool = all {Close(p),at("Close",p,false)}
   action TCloseAnswer(p:int):bool = all {CloseAnswer(p),at("CloseAnswer",p,false)}
   action TToolEnds(p:int):bool = all {ToolEnds(p),at("ToolEnds",p,false)}
   action TParentEnd(p:int,known:bool):bool = all {ParentEnd(p,known),at("ParentEnd",p,known)}
+  action TNotRunParent(p:int):bool = all {NotRunParent(p),at("NotRunParent",p,false)}
   action TReconcile(p:int):bool = all {Reconcile(p),at("Reconcile",p,false)}
   action TReconcileNested(c:int):bool = all {ReconcileNested(c),at("ReconcileNested",c,false)}
   action TPolicyChange = all {PolicyChange,at("PolicyChange",0,false)}
@@ -69,12 +71,14 @@ module nested_trace {
       all {OFFERED.contains(status(c)),TCurrent(c,kind)},
       all {status(c)=="prepared",TReserve(c)},
       all {status(c)=="running",TComplete(c,choice<32)},
+      all {choice>=32 and choice<36,status(c)=="running",TNotRunNested(c)},
       all {choice<2,runs(p),TClose(p)},
       all {choice<2,runs(p),TSeal(p)},
       // A tool that closed its calls asks for the answer.
       all {closeReady(p),not(n.answered.contains(p)),TCloseAnswer(p)},
       all {choice==2,runs(p),TToolEnds(p)},
       all {choice>=2 and choice<6,runs(p),TParentEnd(p,choice<5)},
+      all {choice==9,runs(p),kids(p).size()==0,TNotRunParent(p)},
       all {choice==6,TSuppress},
       all {choice==7,TPair},
       all {choice==8,TNextModel},
@@ -99,7 +103,7 @@ module nested_trace {
     nondet kind=Set(0,1,2).oneOf()
     if(bias<8) progress
     else any {TNest(p,flag),TAuthorize(c),TAnswer(offer,kind),TPolicyChange,TReserve(c),TSuppress,TSchedule,
-      TComplete(c,flag),TParentEnd(p,flag),TReconcile(p),TReconcileNested(c),TModelAuthorize(p),TModelAnswer(model,kind),
+      TComplete(c,flag),TNotRunNested(c),TParentEnd(p,flag),TNotRunParent(p),TReconcile(p),TReconcileNested(c),TModelAuthorize(p),TModelAnswer(model,kind),
       TModelReserve(p),TResponse(flag),TPause,TResume,TFollowUp,TPair,TNextModel,TIdle,
       all {rare<3,TSeal(p)},all {rare<3,TClose(p)},all {rare<3,TCloseAnswer(p)},all {rare<3,TToolEnds(p)},all {rare<3,TSteer},all {rare<2,TCancel},all {rare==0,TRestart}}
   }
@@ -335,4 +339,23 @@ module nested_trace {
     .expect(Safe and not(sealed(0)) and status(0)=="uncertain" and status(1)=="suppressed")
   run refine_policyTest = tFirstRuns(false,false).then(TNest(0,false)).then(tGranted(0)).then(TPolicyChange)
     .then(TReserve(0)).expect(NeverStarted).then(tStarted(0)).expect(Safe and status(0)=="running")
+  // A nested call that did not run after dispatch has the end "not_run" in
+  // both the close answer and the result message.
+  run refine_notRunNestedTest = tFirstRuns(false,false).then(TNest(0,false)).then(tStarted(0)).then(TNotRunNested(0))
+    .expect(Safe and status(0)=="not_run").then(TClose(0)).then(TCloseAnswer(0))
+    .expect(Safe and n.closed.get(0)==[{call:0,end:"not_run"}])
+    .then(TParentEnd(0,true)).then(TModelAuthorize(1)).then(TModelCurrent(1,2)).then(TPair)
+    .expect(Safe and n.results.get(0)==[{call:0,end:"not_run"}])
+  // A model call that did not run after dispatch has the end "not_run" and
+  // the round pairs.
+  run refine_notRunParentTest = tFirstRuns(false,false).then(TNotRunParent(0))
+    .expect(Safe and tool(0).status=="not_run").then(TModelAuthorize(1)).then(TModelCurrent(1,2)).then(TPair)
+    .expect(Safe and round.phase=="ready")
+  // A nested call reserved before Close can get "not_run" when the parent
+  // family ends before tool entry.
+  run refine_notRunAfterCloseTest = tFirstRuns(false,false).then(TNest(0,false)).then(tStarted(0)).then(TClose(0))
+    .then(TNotRunNested(0)).then(TCloseAnswer(0))
+    .expect(Safe and n.closed.get(0)==[{call:0,end:"not_run"}])
+    .then(TParentEnd(0,true)).then(TModelAuthorize(1)).then(TModelCurrent(1,2)).then(TPair)
+    .expect(Safe and n.results.get(0)==[{call:0,end:"not_run"}])
 }
