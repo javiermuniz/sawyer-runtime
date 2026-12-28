@@ -12,6 +12,7 @@ pub struct Metadata {
 
 /// Diagnostics preserve input order; callers own logging and presentation.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Warning {
     DescriptionTooLong { limit: usize },
     Name(&'static str),
@@ -24,6 +25,7 @@ pub struct ParsedMetadata {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ParseError {
     InvalidFrontmatter(String),
     MissingDescription,

@@ -33,6 +33,7 @@ pub struct Usage {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub enum StopReason {
     #[default]
     Stop,
@@ -101,6 +102,7 @@ pub struct ProviderFailure {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub enum FailureClass {
     Transport,
     Timeout,
@@ -172,6 +174,7 @@ pub struct ToolResultMessage {
 /// A conversation message. Internally tagged on `role`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "camelCase")]
+#[non_exhaustive]
 pub enum Message {
     User(UserMessage),
     Assistant(AssistantMessage),

@@ -60,6 +60,7 @@ pub struct Transcript {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum TranscriptError {
     #[error("the session file is absent")]
     Absent,
@@ -137,18 +138,25 @@ pub fn place_history(
     messages: &[Message],
 ) -> Result<(), TranscriptError> {
     use crate::session::{SessionEntry, SessionHeader};
-    let stamp = |message: Option<&Message>| {
-        rfc3339(message.map_or(0, |message| match message {
-            Message::User(m) => m.timestamp,
-            Message::Assistant(m) => m.timestamp,
-            Message::ToolResult(m) => m.timestamp,
-        }))
+    let stamp = |message: Option<&Message>| -> Result<String, TranscriptError> {
+        let millis = match message {
+            None => 0,
+            Some(Message::User(m)) => m.timestamp,
+            Some(Message::Assistant(m)) => m.timestamp,
+            Some(Message::ToolResult(m)) => m.timestamp,
+            Some(_) => {
+                return Err(TranscriptError::Invalid(
+                    "unsupported message variant".into(),
+                ))
+            }
+        };
+        Ok(rfc3339(millis))
     };
     let header = SessionHeader {
         kind: "session".into(),
         version: 3,
         id: id.to_owned(),
-        timestamp: stamp(messages.first()),
+        timestamp: stamp(messages.first())?,
         cwd: cwd.to_string_lossy().into_owned(),
         parent_session: None,
     };
@@ -160,7 +168,7 @@ pub fn place_history(
         let entry = SessionEntry::Message {
             id: entry_id.clone(),
             parent_id: parent.replace(entry_id),
-            timestamp: stamp(Some(message)),
+            timestamp: stamp(Some(message))?,
             message: Box::new(message.clone()),
         };
         text.push_str(&serde_json::to_string(&entry).map_err(invalid)?);

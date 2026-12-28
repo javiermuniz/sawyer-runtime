@@ -232,6 +232,7 @@ fn view(v: &ContextView) -> View {
             ViewKind::Unchanged => 0,
             ViewKind::Compacted => 1,
             ViewKind::RequestOnly => 2,
+            _ => panic!("unexpected view kind"),
         },
         summary: summary_id(&v.summary),
         stamp: v.stamp,
@@ -519,6 +520,7 @@ impl State<ContextDriver> for Projection {
                 Phase::ModelFailed { .. } => {
                     anyhow::bail!("partial stream excluded from context model")
                 }
+                _ => anyhow::bail!("unexpected phase"),
             }
         };
         Ok(Self {

@@ -448,12 +448,16 @@ impl ListDriver {
             Authorization::Refused(SuppressionCause::ToolWithheld(_)) => "AnswerWithheld",
             Authorization::Refused(SuppressionCause::UnknownTool(_)) => "AnswerUnknownTool",
             Authorization::Refused(_) => "AnswerNoList",
+            _ => anyhow::bail!("unexpected authorization answer"),
         };
         let taken = self.runtime().transaction(|s| match answer {
             Authorization::Granted(grant) => s.authorize(*grant),
             Authorization::Waiting => s.wait_approval(&operation, &revision),
             Authorization::Denied(reason) => s.deny(&operation, &revision, reason),
             Authorization::Refused(cause) => s.refuse(&operation, &revision, cause),
+            _ => Err(sawyer_runtime::protocol::Error::Operation(
+                "unexpected authorization answer".into(),
+            )),
         })?;
         self.nested.count(&format!(
             "{name}{}",

@@ -255,6 +255,7 @@ impl State<RoundDriver> for Spec {
             Phase::Tools => "tools",
             Phase::Terminal(_) => "terminal",
             Phase::Finishing => panic!("unobserved finishing"),
+            _ => anyhow::bail!("unexpected phase"),
         };
         Ok(Self {
             cp: SnapshotProjection {

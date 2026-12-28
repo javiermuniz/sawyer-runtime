@@ -15,6 +15,9 @@ pub struct ToolDefinition {
 }
 
 /// An advisory effect classification. Absence of knowledge is not read-only.
+///
+/// Exhaustive by design: a wildcard arm can treat a new effect class as
+/// read-only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToolEffect {
     ReadOnly,
@@ -33,12 +36,16 @@ pub struct ToolInvocation {
     pub arguments: Value,
 }
 
+/// Exhaustive by design: a wildcard arm can hide a new end that means an
+/// effect can exist.
 #[derive(Clone, Debug)]
 pub enum ToolCompletion {
     Known { output: ToolOutput, error: bool },
     Uncertain { reason: String },
 }
 
+/// Exhaustive by design: this enum carries [`ToolCompletion`], and a wildcard
+/// arm can hide a completion.
 #[derive(Clone, Debug)]
 pub enum ToolEvent {
     Progress(ToolOutput),

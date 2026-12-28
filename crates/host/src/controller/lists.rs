@@ -61,6 +61,7 @@ impl ToolList {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ToolListError {
     #[error("empty policy revision")]
     EmptyPolicy,

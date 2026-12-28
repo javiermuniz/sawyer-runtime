@@ -39,6 +39,7 @@ pub struct ObservationError {
     pub problem: String,
 }
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum DiscoveryError {
     #[error("cannot enumerate sessions at {path}: {source}")]
     Read {

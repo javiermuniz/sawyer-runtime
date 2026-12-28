@@ -32,6 +32,7 @@ pub(crate) const OLDEST_VERSION: u32 = 4;
 const INDEX_VERSION: u32 = 4;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ArchiveError {
     #[error("unsupported Sawyer archive version {0}")]
     UnsupportedVersion(u32),
@@ -146,6 +147,7 @@ pub struct UnknownOperation {
     pub parent: Option<Id>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum PendingKind {
     Steer,
     FollowUp,
@@ -519,6 +521,7 @@ fn validate_index_for_lane(cp: &Checkpoint, lane: &Id) -> Result<ArchiveIndex, A
                 .is_some_and(|record| match record {
                     sawyer_runtime::host_value::NamespaceRecord::Json(value) => value.is_string(),
                     sawyer_runtime::host_value::NamespaceRecord::Pinned(_) => true,
+                    _ => false,
                 })
             || b.leaf_ordinal != nodes.checked_sub(1)
         {
@@ -579,38 +582,36 @@ pub fn prepare(cp: &Checkpoint, principal: &str) -> Result<AdmittedEdit, Archive
     let reports = crate::child_record::pending_reports(cp);
     crate::child_record::retire_unfinished(cp, &mut host);
     if !reports.is_empty() || has_branch_data(cp, &tree) {
-        let pending_inputs = cp
-            .controls
-            .iter()
-            .filter_map(|c| {
-                if c.applied || c.closed {
-                    return None;
+        let mut pending_inputs = Vec::new();
+        for c in &cp.controls {
+            if c.applied || c.closed {
+                continue;
+            }
+            let (kind, message) = match &c.kind {
+                ControlKind::Steer(m) => (PendingKind::Steer, m),
+                ControlKind::FollowUp(m) => (PendingKind::FollowUp, m),
+                ControlKind::Observation(m) if reports.contains(&c.id) => {
+                    (PendingKind::ChildResult, m)
                 }
-                let (kind, message) = match &c.kind {
-                    ControlKind::Steer(m) => (PendingKind::Steer, m),
-                    ControlKind::FollowUp(m) => (PendingKind::FollowUp, m),
-                    ControlKind::Observation(m) if reports.contains(&c.id) => {
-                        (PendingKind::ChildResult, m)
-                    }
-                    ControlKind::Observation(_)
-                    | ControlKind::Retry(_)
-                    | ControlKind::Erased(_)
-                    | ControlKind::Pause
-                    | ControlKind::Resume
-                    | ControlKind::Cancel => return None,
-                };
-                Some(PendingInput {
-                    id: c.id.clone(),
-                    sequence: c.sequence,
-                    admission_run: c.admission_run,
-                    run: c.run,
-                    principal: c.principal.clone(),
-                    scope: c.scope.clone(),
-                    kind,
-                    message: (**message).clone(),
-                })
-            })
-            .collect();
+                ControlKind::Observation(_)
+                | ControlKind::Retry(_)
+                | ControlKind::Erased(_)
+                | ControlKind::Pause
+                | ControlKind::Resume
+                | ControlKind::Cancel => continue,
+                _ => return Err(invalid("unsupported pending control kind")),
+            };
+            pending_inputs.push(PendingInput {
+                id: c.id.clone(),
+                sequence: c.sequence,
+                admission_run: c.admission_run,
+                run: c.run,
+                principal: c.principal.clone(),
+                scope: c.scope.clone(),
+                kind,
+                message: (**message).clone(),
+            });
+        }
         sealed_inputs = seal(cp, tree, pending_inputs, &mut index, &mut host)?;
         if let Some(object) = host.as_object_mut() {
             object.remove(TREE);

@@ -9,6 +9,7 @@ use sawyer_runtime_messages::{
 use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum CatalogError {
     #[error("duplicate tool name: {0}")]
     DuplicateName(String),

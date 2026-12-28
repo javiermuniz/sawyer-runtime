@@ -102,6 +102,12 @@ impl Tool for Opener {
                         .replace("{reason}", &reason),
                     true,
                 ),
+                Err(other) => (
+                    include_str!("../../prompts/skill-source-failed.md")
+                        .trim_end()
+                        .replace("{reason}", &other.to_string()),
+                    true,
+                ),
             };
             ToolEvent::Complete(ToolCompletion::Known {
                 output: ToolOutput::text(text),

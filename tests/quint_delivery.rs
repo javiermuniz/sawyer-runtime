@@ -274,6 +274,7 @@ impl State<DeliveryDriver> for Projection {
             Some(Decision::Conflict(_)) => -1,
             Some(Decision::CaughtUp) => 0,
             Some(Decision::Next(r)) => r.id.entry.0.parse()?,
+            Some(_) => anyhow::bail!("unexpected delivery decision"),
         };
         Ok(Self {
             k: Kernel {

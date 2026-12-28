@@ -29,6 +29,7 @@ pub mod provider {
 /// Reasoning effort levels that a caller can request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ThinkingLevel {
     Minimal,
     Low,
@@ -40,6 +41,7 @@ pub enum ThinkingLevel {
 /// `ThinkingLevel` plus `Off` — what a model's map keys range over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ModelThinkingLevel {
     Off,
     Minimal,
@@ -70,6 +72,7 @@ pub struct ThinkingBudgets {
 /// Prompt-cache retention preference (`StreamOptions.cacheRetention`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum CacheRetention {
     None,
     Short,
@@ -79,6 +82,7 @@ pub enum CacheRetention {
 /// Preferred transport for providers supporting more than one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum Transport {
     Sse,
     Websocket,
@@ -89,6 +93,7 @@ pub enum Transport {
 /// Supported input modality for a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Modality {
     Text,
     Image,
@@ -108,6 +113,7 @@ pub struct ModelCost {
 /// Which request field carries the max-tokens value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum MaxTokensField {
     MaxCompletionTokens,
     MaxTokens,
@@ -116,6 +122,7 @@ pub enum MaxTokensField {
 /// Format used to express the reasoning/thinking request parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum ThinkingFormat {
     Openai,
     Openrouter,
@@ -131,6 +138,7 @@ pub enum ThinkingFormat {
 /// Prompt-cache control convention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum CacheControlFormat {
     Anthropic,
 }

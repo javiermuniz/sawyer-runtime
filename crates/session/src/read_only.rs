@@ -15,6 +15,7 @@ use std::{
 };
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ViewError {
     #[error("cannot read session {path}: {source}")]
     Io {

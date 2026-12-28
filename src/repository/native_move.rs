@@ -3,6 +3,7 @@ use super::*;
 use std::{io::BufReader, path::Component};
 
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MoveOutcome {
     Moved,
     NothingToMove,
@@ -10,6 +11,7 @@ pub enum MoveOutcome {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum MoveError {
     #[error("invalid session move: {0}")]
     Invalid(String),

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 pub const RULE: u64 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum CountError {
     #[error("unsupported legacy count rule {0}")]
     UnsupportedRule(u64),
@@ -64,6 +65,7 @@ pub(crate) fn legacy_message(message: &TypedMessage) -> bool {
                 match block {
                     InputContent::Text(text) => eligible.text(&text.text),
                     InputContent::Image(_) => eligible.non_text(),
+                    _ => eligible.non_text(),
                 }
             }
         }
@@ -127,6 +129,7 @@ fn seed(cp: &Checkpoint) -> Result<Option<LegacySeed>, CountError> {
             || !crate::runtime_archive::source_record(cp).is_some_and(|record| match record {
                 sawyer_runtime::host_value::NamespaceRecord::Json(value) => value.is_string(),
                 sawyer_runtime::host_value::NamespaceRecord::Pinned(_) => true,
+                _ => false,
             })
         {
             return Err(CountError::Metadata("legacy seed bounds or source".into()));

@@ -17,12 +17,14 @@ proptest::proptest! {
         let blocks = vec![AssistantContent::Thinking(ThinkingContent {
             thinking: String::new(), thinking_signature: Some(opaque.clone()), redacted: Some(true),
         })];
-        let configured = openai_assistant_message_with_options(&blocks, Some("accepted:")).unwrap();
+        let configured = openai_assistant_message_with_options(&blocks, Some("accepted:"))
+            .unwrap()
+            .unwrap();
         proptest::prop_assert_eq!(&configured["reasoning_details"], &json!([
             {"type":"reasoning.encrypted","data":opaque}
         ]));
-        proptest::prop_assert_eq!(openai_assistant_message_with_options(&blocks, None), None);
-        proptest::prop_assert_eq!(openai_assistant_message_with_options(&blocks, Some("other:")), None);
+        proptest::prop_assert_eq!(openai_assistant_message_with_options(&blocks, None).unwrap(), None);
+        proptest::prop_assert_eq!(openai_assistant_message_with_options(&blocks, Some("other:")).unwrap(), None);
     }
 }
 

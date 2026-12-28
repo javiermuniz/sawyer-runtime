@@ -35,6 +35,7 @@ pub struct Observed {
     pub truncated_tail: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Decision {
     Next(Record),
     CaughtUp,
@@ -86,6 +87,7 @@ pub trait Log {
     ) -> impl std::future::Future<Output = Result<(), String>> + Send;
 }
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     #[error("obsolete delivery writer")]
     StaleOwner,

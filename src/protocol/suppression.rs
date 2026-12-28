@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 /// The committed reason that a call did not receive a dispatch reservation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum SuppressionCause {
     Steer(Id),
     Cancel(Id),
@@ -40,6 +41,7 @@ pub enum SuppressionCause {
 /// did not run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum NotRunCode {
     /// A tool list change committed after the dispatch reservation.
     ListChanged,
@@ -69,6 +71,7 @@ impl NotRunCode {
 /// Stable public codes contain no control identity or authorization details.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum SkipCauseCode {
     ControlSteer,
     ControlCancel,

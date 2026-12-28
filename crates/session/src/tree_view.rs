@@ -80,6 +80,7 @@ fn record_label(entry: &SessionEntry) -> (&'static str, String) {
                 ),
             ),
             NativeMessage::ToolResult(_) => ("tool", String::new()),
+            _ => ("unknown", String::new()),
         },
         SessionEntry::ModelChange { model_id, .. } => ("model", model_id.clone()),
         SessionEntry::ThinkingLevelChange { thinking_level, .. } => {
@@ -134,6 +135,7 @@ fn message_label(message: &Message) -> (&'static str, String) {
                 preview(text, true),
             )
         }
+        _ => ("unknown", String::new()),
     }
 }
 

@@ -67,6 +67,7 @@ pub struct SkillConfiguration {
     pub max_body_bytes: usize,
 }
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ConfigurationError {
     #[error(transparent)]
     Model(#[from] model::InputsError),

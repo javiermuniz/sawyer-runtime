@@ -21,6 +21,7 @@ pub struct TextSignatureV1 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum TextSignaturePhase {
     Commentary,
     FinalAnswer,
@@ -77,6 +78,7 @@ pub struct ToolCall {
 /// Internally tagged on `type` (`"text"` or `"image"`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
+#[non_exhaustive]
 pub enum InputContent {
     Text(TextContent),
     Image(ImageContent),
@@ -87,6 +89,7 @@ pub enum InputContent {
 /// Internally tagged on `type` (`"text"` | `"thinking"` | `"toolCall"`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
+#[non_exhaustive]
 pub enum AssistantContent {
     Text(TextContent),
     Thinking(ThinkingContent),

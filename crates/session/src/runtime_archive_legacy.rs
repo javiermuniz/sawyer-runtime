@@ -34,6 +34,7 @@ pub(crate) fn scan_legacy<T>(
             io::copy(&mut source, &mut io::sink()).map_err(|e| e.to_string())?;
             Ok(result)
         }
+        _ => Err("unsupported namespace record variant".into()),
     }
 }
 
@@ -48,6 +49,7 @@ pub(crate) fn legacy_text(cp: &Checkpoint) -> Result<Option<Cow<'_, str>>, Archi
                 .read()
                 .map(Cow::Owned)
                 .map_err(|e| invalid(e.to_string())),
+            _ => Err(invalid("unsupported namespace record variant")),
         })
         .transpose()
 }

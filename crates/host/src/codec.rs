@@ -127,16 +127,19 @@ fn text(input: &TextContent) -> (rt::Content, Block) {
         }),
     )
 }
-fn input(input: &InputContent) -> (rt::Content, Block) {
+fn input(input: &InputContent) -> Result<(rt::Content, Block), serde_json::Error> {
     match input {
-        InputContent::Text(t) => text(t),
-        InputContent::Image(ImageContent { data, mime_type }) => (
+        InputContent::Text(t) => Ok(text(t)),
+        InputContent::Image(ImageContent { data, mime_type }) => Ok((
             rt::Content::Image {
                 mime: mime_type.clone(),
                 source: Value::String(data.clone()),
             },
             Block::Image,
-        ),
+        )),
+        _ => Err(serde::ser::Error::custom(
+            "unsupported input content variant",
+        )),
     }
 }
 
@@ -145,8 +148,14 @@ pub fn encode_user(id: rt::Id, message: &UserMessage) -> Result<rt::Message, ser
     let (content, shape) = match &message.content {
         UserContent::Text(t) => (vec![rt::Content::Text(t.clone())], UserShape::Text),
         UserContent::Blocks(blocks) => {
-            let (content, blocks) = blocks.iter().map(input).unzip();
-            (content, UserShape::Blocks(blocks))
+            let mut content = Vec::with_capacity(blocks.len());
+            let mut out_blocks = Vec::with_capacity(blocks.len());
+            for block in blocks {
+                let (part, remainder) = input(block)?;
+                content.push(part);
+                out_blocks.push(remainder);
+            }
+            (content, UserShape::Blocks(out_blocks))
         }
     };
     let residual = Residual::User(UserResidual {
@@ -224,6 +233,11 @@ pub fn encode(id: rt::Id, source: &Message) -> Result<rt::Message, serde_json::E
                         }),
                         Block::ToolCall,
                     ),
+                    _ => {
+                        return Err(serde::ser::Error::custom(
+                            "unsupported assistant content variant",
+                        ))
+                    }
                 };
                 canonical.push(part);
                 blocks.push(remainder);
@@ -268,6 +282,7 @@ pub fn encode(id: rt::Id, source: &Message) -> Result<rt::Message, serde_json::E
                 None,
             )
         }
+        _ => return Err(serde::ser::Error::custom("unsupported message variant")),
     };
     let mut metadata = rt::MessageMetadata::new();
     if let Some(residual) = residual {

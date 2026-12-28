@@ -7,6 +7,7 @@ use sawyer_runtime::repository::{native, CodecError, Profile};
 use std::io::{Read, Seek, SeekFrom};
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum SummaryError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

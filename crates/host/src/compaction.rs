@@ -297,6 +297,7 @@ pub fn safe_cut_starts(messages: &[Message]) -> Vec<bool> {
                 }
             }
             Message::User(_) => {}
+            _ => safe[i] = false,
         }
     }
     safe
@@ -482,6 +483,7 @@ fn summary_items(messages: &[Message]) -> Vec<Items<'_>> {
                     items.push(("[Tool result]: ", text));
                 }
             }
+            _ => items.push(("[Unknown message]", Cow::Borrowed(""))),
         }
         if !items.is_empty() {
             result.push(items);

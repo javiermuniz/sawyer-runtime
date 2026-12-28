@@ -12,6 +12,7 @@ use sawyer_runtime::{
 use serde::Deserialize;
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ForkError {
     #[error("invalid fork source: {0}")]
     Source(String),
