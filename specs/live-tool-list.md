@@ -26,7 +26,7 @@ Rule 5 has one interval. The runner commits the dispatch reservation, and then i
 | A change of the list | `The tool did not run because the tool list changed before the call started. You can make the call again.` |
 | A steer or a cancel | `The tool did not run because the turn was redirected or cancelled before the call started. You can make the call again.` |
 
-The result is a known result with the error flag. The round pairs it, and the next model request has it. The kernel does not ask again for the call, because the call has its dispatch reservation. The model makes the call again, and the new call gets the new list: a call to a withheld tool then gets the reason of the host. One function gives the text of each cause: `NotRun::text` in `crates/host/src/controller/dispatch.rs`. These two causes are a normal order of two commits, so they are not in the count `dispatch_mismatches`. An internal mismatch keeps its text and its count.
+The result is a known `ToolOutcome::NotRun` receipt with its stable cause code, paired with the error flag for the model. The round pairs it, and the next model request has it. The kernel does not ask again for the call, because the call has its dispatch reservation. The model makes the call again, and the new call gets the new list: a call to a withheld tool then gets the reason of the host. One function gives the text of each cause: `NotRun::text` in `crates/host/src/controller/dispatch.rs`. These two causes are a normal order of two commits, so they are not in the count `dispatch_mismatches`. An internal mismatch keeps its text and its count.
 
 The steer and the cancel in this interval are behavior of the kernel from before v0.3.0. They are in the model now.
 
@@ -104,6 +104,7 @@ Each invariant reads a history of observations. It does not state a guard again.
 | `NoStartAfterSeal` | A nested tool cannot enter after its parent seals starts. |
 | `SealIsLocal` | A seal cannot block a valid entry for a different parent. |
 | `UnrunGetsEnd` | A call that the controller did not start gets its end: the controller gives its result, which is a known result, and the round can pair. This is a progress check as enabledness. It is not a fairness theorem. |
+| `UnrunHasOwnEnd` | A call that the controller did not start gets the known end `not_run`, never the end `done` of a tool that ran. |
 | `RequestShowsItsList` | A model request has the tool declarations of the list of the host at its commit. |
 | `RequestIsOneList` | A model request has the system text of the list of its declarations. |
 | `RefusedOnlyIfAbsent` | The controller refuses a call only if the list of its offer has no such tool. A tool that a later list has again gets a decision of the policy. |
@@ -131,6 +132,7 @@ Each invariant reads a history of observations. It does not state a guard again.
 | `reserve_only` | The controller checks the seal at reservation, not at entry. |
 | `lose_sealed` | The controller gives no receipt after a seal blocks entry. |
 | `hold_unrun` | The controller gives no result for a call that it did not start. The call waits with no end. |
+| `not_run_as_error` | A call that did not run gets the end `done` of a tool error. |
 
 `bash specs/check.sh tool_list` is the gate. It runs the fixed runs, random runs from `init` and from five seeds, one TLC search from `init` and from each seed, one fixed run and one TLC search for each old rule, and the checks of the trace model. TLC searches each state that is at most a fixed number of steps away: 8 steps from `init`, and 6 steps from each seed.
 

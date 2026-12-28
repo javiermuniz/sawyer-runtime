@@ -249,6 +249,8 @@ Replay: `quint_scheduling` in `tests/quint_scheduling.rs` replays `scheduling_tr
 - `NoModeRefusal`: the kernel suppresses no nested call because of the mode of its grant.
 - `ScheduleOrder`: the scheduler never reserves a nested call while an earlier record had an effect.
 - `BoundedWait`: while a nested call with an exclusive grant waits, the other calls get three reservations at most (`WAIT_BOUND`).
+- `NoStartWithUnknownExclusive`: no nested call of another parent and no call of the model starts while an exclusive nested call has an unknown result.
+- `NotRunHasOwnEnd`: a call that did not run after dispatch has the known end `not_run`, never `done`.
 
 Checks of `Safe`. The gate has no bounded check, because Apalache is too slow for this model:
 
@@ -259,9 +261,9 @@ Checks of `Safe`. The gate has no bounded check, because Apalache is too slow fo
 
 The seeds are `initParents`, `initRunning`, `initSibling`, `initWaiting`, `initExclusive`, `initDetached`, `initClosing`, `initNestedUnknown`, `initAlone`, `initBeside`, and `initApproval`. Each one has a seed test `seed<Name>Test` that reaches it with real actions and compares the state.
 
-Fault modules. `specs/kernel/nested_cases.tsv` has one row for each of the 38 fault constants. Each row has fixed runs that state the broken predicate, and an exhaustive search of 8 steps from a seed (10 steps from `init` for `nested_inherit_mode`) that must find a violation of the predicate of the row:
+Fault modules. `specs/kernel/nested_cases.tsv` has one row for each of the 40 fault constants. Each row has fixed runs that state the broken predicate, and an exhaustive search of 8 steps from a seed (10 steps from `init` for `nested_inherit_mode`) that must find a violation of the predicate of the row:
 
-- A search breaks each of these: `SealDoesNotAbort`, `CloseListIsResultList`, `EndedParentAborts`, `LostStaysUnknown`, `UnknownIsAnnounced`, `UnknownHasUnknownParent`, `KnownResultHeld`, `NoStartWithoutFamily`, `ResultListsEachCall`, `GrantBeforeStart`, `DeniedNeverStarts`, `NoStartWhilePaused`, `NoNestAfterParentEnd`, `NoNestBehindBarrier`, `NestBound`, `LiveNeedsParent`, `UnknownPropagates`, `NoKnownEndWhileNestedRuns`, `ParentRunsUntilItsEnd`, `UnknownEndsNested`, `DismissedAtBarrier`, `CallOrder`, `ExclusiveAlone`, `ExclusiveAtDispatch`, `NestedNotStuck`, `GrantModeIsToolMode`, `NoModeRefusal`, and `ScheduleOrder`.
+- A search breaks each of these: `SealDoesNotAbort`, `CloseListIsResultList`, `EndedParentAborts`, `LostStaysUnknown`, `UnknownIsAnnounced`, `UnknownHasUnknownParent`, `KnownResultHeld`, `NoStartWithoutFamily`, `ResultListsEachCall`, `GrantBeforeStart`, `DeniedNeverStarts`, `NoStartWhilePaused`, `NoNestAfterParentEnd`, `NoNestBehindBarrier`, `NestBound`, `LiveNeedsParent`, `UnknownPropagates`, `NoKnownEndWhileNestedRuns`, `ParentRunsUntilItsEnd`, `UnknownEndsNested`, `DismissedAtBarrier`, `CallOrder`, `ExclusiveAlone`, `ExclusiveAtDispatch`, `NestedNotStuck`, `GrantModeIsToolMode`, `NoModeRefusal`, `ScheduleOrder`, `NoStartWithUnknownExclusive`, and `NotRunHasOwnEnd`.
 - Only a fixed run breaks each of these: `CloseAnswerComes`, `ListIsReadyAtPair`, `NoUnknownDropped`, `NoStartBehindBarrier`, and `Capacity`.
 - No fault module breaks `NoStartAfterParentEnd`, `BoundedWait`, or a predicate of `top::Safe`. `NoCrossingUnresolved` and `ExclusiveWaitsForEarlier` of `CallOrder` are broken only as the full `CallOrder`.
 
@@ -273,7 +275,7 @@ Limits:
 - A nested call has no result value. Each action is atomic.
 - The seeds are states of the correct rules. A fault search from a seed starts in such a state.
 
-Replay: `quint_nested` in `tests/quint_nested.rs` replays `nested_trace` on a real `Runtime`. The fixed corpus has 512 samples of 60 steps, in two commands with the seeds 1 and 2. One more corpus has 256 samples with the step `exclusiveStep`. The test also replays the 35 `refine_` runs. It compares the state of the round (`top::s`) and 23 fields of the nested state `n` after each step. It does not compare `sealed`, `closing`, `aborted`, `lost`, `ending`, `orphaned`, `log`, or `sequential`. Thus the replay has no observation on real code for `SealDoesNotAbort`, `EndedParentAborts`, `LostStaysUnknown`, or `NoStartWithoutFamily`. Coverage minima: 10 for each of 25 kernel transitions and refusals, 3 for two rare kinds of trace, 1 for each of 29 actions, and 10 for three facts of the exclusive corpus.
+Replay: `quint_nested` in `tests/quint_nested.rs` replays `nested_trace` on a real `Runtime`. The fixed corpus has 512 samples of 60 steps, in two commands with the seeds 1 and 2. One more corpus has 256 samples with the step `exclusiveStep`. The test also replays the 39 `refine_` runs. It compares the state of the round (`top::s`) and 26 fields of the nested state `n` after each step. It does not compare `sealed`, `closing`, `aborted`, `lost`, `ending`, `orphaned`, `log`, or `sequential`. Thus the replay has no observation on real code for `SealDoesNotAbort`, `EndedParentAborts`, `LostStaysUnknown`, or `NoStartWithoutFamily`. Coverage minima: 10 for each of 25 kernel transitions and refusals, 3 for two rare kinds of trace, 1 for each of 31 actions, and 10 for three facts of the exclusive corpus.
 
 ### `tool_list`
 
@@ -289,6 +291,7 @@ Replay: `quint_nested` in `tests/quint_nested.rs` replays `nested_trace` on a re
 - `OneStartPerDispatch`: a call starts one time at most.
 - `StartWhileGrantBinds`: a tool starts only when the policy revision and the epoch of its grant are those of the session.
 - `UnrunGetsEnd`: a call that the controller did not start, and that has the status `running`, can get the result "not run". This is enabledness in one state.
+- `UnrunHasOwnEnd`: a call that the controller did not start gets the known end `not_run`, never `done`.
 - `RequestShowsItsList`: each model request has the tool declarations of the list of the host at its commit.
 - `RequestIsOneList`: each model request has the system text of the list of its declarations.
 - `RefusedOnlyIfAbsent`: the controller refuses a call only if the list of its offer has no tool with that name.
@@ -305,9 +308,9 @@ Checks of `Safe`. The gate has no bounded check, because Apalache is too slow fo
 
 The seeds are `initQueued`, `initScript`, `initReduced`, `initLimited`, and `initPaired`. Each one has a seed test `seed<Name>Test` that reaches it with real actions and compares the state.
 
-Fault modules. `specs/kernel/tool_list_cases.tsv` has one row for each of the 16 faults. Each row has fixed runs, and an exhaustive search of 6 steps from a seed that must find a violation of the predicate of the row:
+Fault modules. `specs/kernel/tool_list_cases.tsv` has one row for each of the 17 faults. Each row has fixed runs, and an exhaustive search of 6 steps from a seed that must find a violation of the predicate of the row:
 
-- A search breaks each of these: `NoStartAfterSeal`, `DispatchInCurrentList`, `GrantOfCurrentList`, `StartedAsChecked`, `OneStartPerDispatch`, `StartWhileGrantBinds`, `UnrunGetsEnd`, `RequestShowsItsList`, `RequestIsOneList`, `RefusedOnlyIfAbsent`, `CauseTellsWithheld`, and `OfferedGetsAnswer`.
+- A search breaks each of these: `NoStartAfterSeal`, `DispatchInCurrentList`, `GrantOfCurrentList`, `StartedAsChecked`, `OneStartPerDispatch`, `StartWhileGrantBinds`, `UnrunGetsEnd`, `UnrunHasOwnEnd`, `RequestShowsItsList`, `RequestIsOneList`, `RefusedOnlyIfAbsent`, `CauseTellsWithheld`, and `OfferedGetsAnswer`.
 - No fault module breaks `SealIsLocal`, `GrantedOnlyIfPresent`, or a predicate of `rt::Safe`.
 
 Limits:
@@ -318,7 +321,7 @@ Limits:
 - `tool_list_protocol` has no action `CloseAnswer`. Thus `CloseListIsResultList` of `rt::Safe` is true by definition in this model.
 - The search from `init` has 8 steps, and the start of a nested tool needs 10 steps. Only the searches from `initScript`, `initReduced`, and `initLimited` reach the start of a nested tool.
 
-Replay: `quint_tool_list` in `crates/host/src/controller/tool_lists_trace.rs` replays `tool_list_trace` on the real kernel, the real `ToolLists`, and `ControllerHost::perform`. The policy, the tools, and the provider are fixtures. The fixed corpus has 256 samples of 60 steps, in eight commands with the seeds 1 to 8. The test also replays the 17 `refine_` runs. It compares the state of the round, the nested state, and 13 fields of the list state `l` after each step. It does not compare `text`, `beganAt`, `gates`, `early`, or `checks`. Coverage minima: 10 for each of 7 actions and answers, 3 for each of 4 rare facts, and 1 for each of 30 actions.
+Replay: `quint_tool_list` in `crates/host/src/controller/tool_lists_trace.rs` replays `tool_list_trace` on the real kernel, the real `ToolLists`, and `ControllerHost::perform`. The policy, the tools, and the provider are fixtures. The fixed corpus has 256 samples of 60 steps, in eight commands with the seeds 1 to 8. The test also replays the 17 `refine_` runs. It compares the state of the round, the nested state, and 16 fields of the list state `l` after each step. It does not compare `text`, `beganAt`, `gates`, `early`, or `checks`. Coverage minima: 10 for each of 7 actions and answers, 3 for each of 4 rare facts, and 1 for each of 30 actions.
 
 ### `tool_retention`
 
