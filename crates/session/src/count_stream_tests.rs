@@ -556,15 +556,14 @@ fn summary_known_footer_unknown_rule_and_damage_choose_one_count() {
 #[test]
 fn every_kernel_content_variant_has_a_streaming_block_rule() {
     fn name(content: &RtContent) -> &'static str {
-        // Update this match when a new Content variant is added, so the
-        // streamed parser's acceptance and count rule are decided.
+        // No wildcard: a kernel variant addition fails this crate's test build
+        // until the streamed parser's acceptance and count rule are decided.
         match content {
             RtContent::Text(_) => "Text",
             RtContent::Image { .. } => "Image",
             RtContent::ToolCall(_) => "ToolCall",
             RtContent::ToolResult { .. } => "ToolResult",
             RtContent::Extension { .. } => "Extension",
-            _ => panic!("unexpected content variant"),
         }
     }
     for value in [

@@ -85,8 +85,6 @@ async fn refuse_queued(
             // The tool ended, so no reader waits for the list. The dropped
             // sender is the answer "no list".
             HandleRequest::Close(reply) => drop(reply),
-            // Drop any unknown request so its reply channel closes as with Close.
-            other => drop(other),
         }
     }
 }
@@ -375,23 +373,6 @@ pub(crate) fn perform_with_encoder<E: ReceiptEncoder>(
                             }
                         });
                     yield Frame::complete(Completion::Tool(outcome));
-                    return;
-                }
-                Step::Request(_) => {
-                    drop(stream);
-                    refuse_queued(&mut requests).await;
-                    if nested {
-                        let (closed, wait) = oneshot::channel();
-                        yield Frame::CloseNested(closed);
-                        at_end.run();
-                        let _ = wait.await;
-                        while answers.next().await.is_some() {}
-                    }
-                    at_end.run();
-                    drop(answers);
-                    yield Frame::complete(Completion::Tool(ToolOutcome::Uncertain {
-                        reason: "unsupported nested handle request".into(),
-                    }));
                     return;
                 }
             }

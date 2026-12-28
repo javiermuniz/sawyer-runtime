@@ -158,8 +158,10 @@ pub enum Role {
     Tool,
 }
 
+/// Exhaustive by design: new host or provider content uses
+/// [`Content::Extension`], and streaming readers must decide a rule for each
+/// kernel variant.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub enum Content {
     Text(String),
     Image {

@@ -102,7 +102,9 @@ pub enum ClosedEnd {
 
 /// One request of a tool on its handle, for a host that made the handle with
 /// [`NestedCalls::requests`]. The requests come in the order of the tool.
-#[non_exhaustive]
+///
+/// Exhaustive by design: only [`NestedCalls`] constructs requests, and the
+/// host must handle each variant.
 pub enum HandleRequest {
     Call(NestedCall),
     /// The tool makes no more nested calls. The host answers with the list

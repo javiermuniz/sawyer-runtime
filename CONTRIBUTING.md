@@ -74,5 +74,5 @@ Record safety reasons in a doc comment on the enum.
 
 Confirm these items before you tag a release:
 
-- A new variant of an exhaustive public enum is a breaking change.
-- Each new public enum in a published crate is `#[non_exhaustive]` unless a reason is recorded.
+- No exhaustive public enum has a new variant, unless the release is a breaking release.
+- Each new public enum in a published crate is `#[non_exhaustive]`, unless a reason is recorded.
