@@ -4,7 +4,7 @@
 // broad protocol stays possible.
 module nested_trace {
   import runtime_types.* from "./types"
-  import nested_protocol(SKIP_GRANT=false,RUN_DENIED=false,IGNORE_BARRIER=false,IGNORE_PAUSE=false,IGNORE_PARENT=false,KEEP_UNSTARTED=false,END_WITH_RUNNING=false,KEEP_PARENT=false,EARLY_UNKNOWN=false,IGNORE_UNKNOWN=false,WAIT_FOR_SIBLING=false,REPLAY_ON_RESTART=false,ACCEPT_STALE=false,IGNORE_ORDER=false,PARENT_SCOPE=false,WAIT_EXCLUSIVE=false,NO_NEST_LIMIT=false,EARLY_RECONCILE=false,CLOSE_WAITS=false,ABORT_IS_DONE=false,SILENT_RECOVERY=false,RECONCILE_PARENT=false,DROP_HELD=false,ABORT_BEFORE_CLOSE=false,RECONCILE_RUNNING=false,LIST_BY_TOOL=false,LIST_FROM_LOG=false,REFUSE_EXCLUSIVE=false,INHERIT_MODE=false,BESIDE_NESTED=false,BESIDE_MODEL=false,START_NESTED_BESIDE=false,START_MODEL_BESIDE=false,WAITS_UNGRANTED=false,LATER_FIRST=false,BESIDE_CLOSED=false,ABORT_ON_SEAL=false,LIST_AT_CLOSE=false,POLICY_CHANGES=1).* from "./nested"
+  import nested_protocol(SKIP_GRANT=false,RUN_DENIED=false,IGNORE_BARRIER=false,IGNORE_PAUSE=false,IGNORE_PARENT=false,KEEP_UNSTARTED=false,END_WITH_RUNNING=false,KEEP_PARENT=false,EARLY_UNKNOWN=false,IGNORE_UNKNOWN=false,WAIT_FOR_SIBLING=false,REPLAY_ON_RESTART=false,ACCEPT_STALE=false,IGNORE_ORDER=false,PARENT_SCOPE=false,WAIT_EXCLUSIVE=false,NO_NEST_LIMIT=false,EARLY_RECONCILE=false,CLOSE_WAITS=false,ABORT_IS_DONE=false,SILENT_RECOVERY=false,RECONCILE_PARENT=false,DROP_HELD=false,ABORT_BEFORE_CLOSE=false,RECONCILE_RUNNING=false,LIST_BY_TOOL=false,LIST_FROM_LOG=false,REFUSE_EXCLUSIVE=false,INHERIT_MODE=false,BESIDE_NESTED=false,BESIDE_MODEL=false,START_NESTED_BESIDE=false,START_MODEL_BESIDE=false,START_BESIDE_UNKNOWN=false,WAITS_UNGRANTED=false,LATER_FIRST=false,BESIDE_CLOSED=false,ABORT_ON_SEAL=false,LIST_AT_CLOSE=false,POLICY_CHANGES=1).* from "./nested"
   // `i` is a model call or the slot of a nested call. `offer` is an offer for
   // a nested call, and `model` is an offer for a model call.
   type Taken = {exclusive0:bool,exclusive1:bool,i:int,flag:bool,offer:NGrant,model:ModelGrant,answer_kind:int}
@@ -304,14 +304,26 @@ module nested_trace {
     .then(TClose(1)).expect(Safe and status(1)=="suppressed")
     .then(TCloseAnswer(1)).expect(Safe and n.closed.get(1).length()==1 and n.closed.get(1)[0].end=="suppressed")
     .then(TComplete(0,true)).expect(Safe and status(0)=="done")
-  // An exclusive nested call with an unknown result holds no later start:
-  // see `unknownExclusiveModelTest` in nested.qnt, and runtime issue #23.
+  // An exclusive nested call with an unknown result holds a later model call
+  // until the host reconciles it after the end of its parent.
   run refine_unknownExclusiveModelTest = tFirstRuns(false,false).then(TNest(0,true)).then(tGranted(0))
     .then(TModelAuthorize(1)).then(TModelCurrent(1,0)).then(TReserve(0)).then(TComplete(0,false))
-    .expect(Safe and status(0)=="uncertain").then(TModelReserve(1)).expect(Safe and runs(1))
+    .expect(Safe and status(0)=="uncertain" and modelHeld).then(TModelReserve(1))
+    .expect(Safe and not(runs(1))).then(TParentEnd(0,true)).then(TReconcileNested(0))
+    .expect(Safe and status(0)=="done" and not(modelHeld)).then(TReconcile(0))
+    .then(TModelReserve(1)).expect(Safe and runs(1))
+  // An exclusive nested call with an unknown result holds a later nested call
+  // of another parent until the host reconciles it after the end of its parent.
   run refine_unknownExclusiveWriterTest = tWriters.then(TReserve(0)).then(TComplete(0,false)).then(TReserve(1))
     .expect(Safe and status(1)=="prepared").then(TParentEnd(0,true)).expect(Safe and tool(0).status=="uncertain")
-    .then(TReserve(1)).expect(Safe and status(1)=="running" and status(0)=="uncertain")
+    .then(TReserve(1)).expect(Safe and status(1)=="prepared" and status(0)=="uncertain")
+    .then(TReconcileNested(0)).expect(Safe and status(0)=="done")
+    .then(TReserve(1)).expect(Safe and status(1)=="running")
+  // A cancel suppresses the held nested call of the other parent while the
+  // exclusive nested call stays unknown.
+  run refine_unknownExclusiveCancelTest = tWriters.then(TReserve(0)).then(TComplete(0,false))
+    .then(TParentEnd(0,true)).then(TReserve(1)).expect(Safe and status(1)=="prepared")
+    .then(TCancel).then(TSchedule).expect(Safe and status(1)=="suppressed" and status(0)=="uncertain")
   // A policy change returns a granted call to authorization.
   // A seal is not a checkpoint change. A close still suppresses the call
   // that waits and keeps the receipt of the call that runs.

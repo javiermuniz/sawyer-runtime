@@ -79,6 +79,7 @@ FAULTS = [
     ("BESIDE_MODEL", "beside_model", "exclusiveNestedTest", "ExclusiveAtDispatch", "Alone"),
     ("START_NESTED_BESIDE", "start_nested_beside", "startNestedBesideTest", "ExclusiveAlone", "Beside"),
     ("START_MODEL_BESIDE", "start_model_beside", "startModelBesideTest", "ExclusiveAlone", "Alone"),
+    ("START_BESIDE_UNKNOWN", "start_beside_unknown", "unknownExclusiveModelTest|unknownExclusiveWriterTest", "NoStartWithUnknownExclusive", "Beside"),
     ("WAITS_UNGRANTED", "waits_ungranted", "waitsUngrantedTest", "ExclusiveAtDispatch", "Approval"),
     ("LATER_FIRST", "later_first", "orderExclusiveTest", "ScheduleOrder", "Approval"),
     ("BESIDE_CLOSED", "beside_closed", "besideClosedTest", "ExclusiveAtDispatch", "Alone"),
