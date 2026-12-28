@@ -86,6 +86,21 @@ pub fn observe<'a>(
                 "suppression result differs from its event"
             );
             ToolState::Suppressed(cause.clone())
+        } else if let Some((_, old)) = previous {
+            match &old.state {
+                ToolState::Done(ToolOutcome::NotRun {
+                    value: old_value,
+                    code,
+                }) if *error && old_value == value => ToolState::Done(ToolOutcome::NotRun {
+                    value: value.clone(),
+                    code: *code,
+                }),
+                _ => ToolState::Done(ToolOutcome::Completed {
+                    value: value.clone(),
+                    error: *error,
+                    terminate: false,
+                }),
+            }
         } else {
             ToolState::Done(ToolOutcome::Completed {
                 value: value.clone(),
@@ -146,7 +161,8 @@ pub fn observe<'a>(
                 .all(|t| t.paired
                     && matches!(
                         t.state,
-                        ToolState::Done(ToolOutcome::Completed { .. }) | ToolState::Suppressed(_)
+                        ToolState::Done(ToolOutcome::Completed { .. } | ToolOutcome::NotRun { .. })
+                            | ToolState::Suppressed(_)
                     )),
             "removed round had unsettled records"
         );

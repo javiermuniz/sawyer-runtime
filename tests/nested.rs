@@ -1656,3 +1656,69 @@ fn a_nested_record_leaves_the_checkpoint_with_the_round_of_its_parent() {
         [("script.1".to_owned(), NestedEnd::Completed { error: false })]
     );
 }
+
+#[test]
+fn a_not_run_receipt_has_its_own_state_and_stored_end() {
+    let (mut s, parent) = script(2);
+    let call = nest(&mut s, &parent);
+    let grant = offer(&mut s, true);
+    assert!(s.authorize(grant).unwrap());
+    let child = starts(&mut s, &call);
+    let outcome = ToolOutcome::NotRun {
+        value: json!("not run text"),
+        code: NotRunCode::ParentSealed,
+    };
+    assert!(s.tool_result(&child, outcome).unwrap());
+    assert_eq!(
+        nested(&s)[0].state,
+        NestedState::NotRun(NotRunCode::ParentSealed)
+    );
+    assert_eq!(nested(&s)[0].state.name(), "not_run");
+    assert_eq!(
+        nested(&s)[0].end(),
+        Some(NestedEnd::NotRun(NotRunCode::ParentSealed))
+    );
+    assert!(s.close_nested(&parent).unwrap());
+    let closed = s.closed_nested(&parent).unwrap();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].end, NestedEnd::NotRun(NotRunCode::ParentSealed));
+    assert!(s.tool_result(&parent, done()).unwrap());
+    assert!(matches!(step(&mut s).unwrap(), Effect::Model { .. }));
+    assert_eq!(
+        listed(&s),
+        vec![(
+            "script.1".to_owned(),
+            NestedEnd::NotRun(NotRunCode::ParentSealed)
+        )]
+    );
+    s.validate().unwrap();
+
+    // A call of the model can also end with ToolOutcome::NotRun and pair cleanly.
+    let mut s = parallel(2);
+    calls(&mut s, &["only"]);
+    let dispatch = run_next(&mut s, true);
+    let not_run = ToolOutcome::NotRun {
+        value: json!("The tool did not run because the tool list changed."),
+        code: NotRunCode::ListChanged,
+    };
+    assert!(s.tool_result(&dispatch, not_run.clone()).unwrap());
+    assert_eq!(s.tools[0].state, ToolState::Done(not_run));
+    assert_eq!(s.tools[0].state.name(), "not_run");
+    assert!(matches!(step(&mut s).unwrap(), Effect::Model { .. }));
+    let [Content::ToolResult { value, error, .. }] = s
+        .messages
+        .iter()
+        .find(|m| m.role == Role::Tool)
+        .unwrap()
+        .content
+        .as_slice()
+    else {
+        panic!("expected tool result message");
+    };
+    assert_eq!(
+        *value,
+        json!("The tool did not run because the tool list changed.")
+    );
+    assert!(*error);
+    s.validate().unwrap();
+}

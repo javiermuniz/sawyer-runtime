@@ -48,12 +48,16 @@ pub struct NestedCall {
 /// The end of one nested call.
 #[derive(Clone, Debug)]
 pub enum NestedOutcome {
-    /// The call has a known result. This includes a known error if the host
-    /// refused tool entry after dispatch. See [`ClosedEnd::Completed`].
+    /// The called tool ran and returned a known result.
     Completed { output: ToolOutput, error: bool },
-    /// The called tool did not run. `code` is a stable cause code, for example
-    /// `policy_denied` or `control_cancel`. `text` explains the cause.
+    /// The called tool did not run because the call ended before dispatch.
+    /// `code` is a stable cause code, for example `policy_denied` or `control_cancel`.
+    /// `text` explains the cause.
     Skipped { code: String, text: String },
+    /// The call received a dispatch reservation, and the host did not enter
+    /// the tool. `code` is a stable cause code, for example `list_changed` or
+    /// `parent_sealed`. `text` explains the cause.
+    NotRun { code: String, text: String },
     /// The result is unknown. The host records an unknown result for the
     /// calling tool too. Do not assume that the call
     /// had no effect.
@@ -77,16 +81,14 @@ pub struct ClosedCall {
 /// The end of one nested call in the answer of [`NestedCalls::close`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClosedEnd {
-    /// The call has a receipt with a result. `error`: the result is an
-    /// error.
-    ///
-    /// An error does not prove tool entry. After dispatch, the host can
-    /// refuse entry because the grant is stale or the parent ended or
-    /// sealed the gate. The end is `Completed { error: true }`. Only the
-    /// result text identifies the refusal. See sawyer-runtime#19.
+    /// The called tool ran and returned a known receipt. `error` is true when
+    /// the tool returned an error.
     Completed { error: bool },
-    /// The called tool did not run. `code` is the stable cause code of
-    /// [`NestedOutcome::Skipped`].
+    /// The call received a dispatch reservation, and the host did not enter
+    /// the tool. `code` is the stable cause code of [`NestedOutcome::NotRun`].
+    NotRun { code: String },
+    /// The called tool did not run before dispatch. `code` is the stable cause
+    /// code of [`NestedOutcome::Skipped`].
     Skipped { code: String },
     /// The call has no known result. Dispatch alone does not prove tool entry.
     Unknown,
@@ -230,8 +232,9 @@ impl NestedCalls {
     /// The host checks the gate at tool entry. A tool that passed the check
     /// can finish. A call that already went to the host can still get a
     /// dispatch notice from [`NestedPending::started`]. If the gate blocks
-    /// entry, that call gets a known error. A later [`Self::begin`] gets a
-    /// local skip. A seal does not dismiss approvals or replace [`Self::close`].
+    /// entry, that call gets [`NestedOutcome::NotRun`] with code
+    /// `parent_sealed`. A later [`Self::begin`] gets a local skip. A seal
+    /// does not dismiss approvals or replace [`Self::close`].
     #[must_use]
     pub fn seal_starts(&self) -> bool {
         let Some(gate) = &self.gate else {

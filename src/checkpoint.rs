@@ -83,6 +83,8 @@ pub enum NestedState {
         error: bool,
         value: NestedValue,
     },
+    /// The call received a dispatch reservation, and its tool did not run.
+    NotRun(NotRunCode),
     Suppressed(SuppressionCause),
     Uncertain {
         dispatch: Dispatch,
@@ -130,6 +132,7 @@ impl NestedRecord {
     pub fn end(&self) -> Option<NestedEnd> {
         match &self.state {
             NestedState::Completed { error, .. } => Some(NestedEnd::Completed { error: *error }),
+            NestedState::NotRun(code) => Some(NestedEnd::NotRun(*code)),
             NestedState::Suppressed(cause) => Some(NestedEnd::Skipped(cause.projection().0)),
             NestedState::Uncertain { .. } => Some(NestedEnd::Unknown),
             _ => None,
@@ -255,9 +258,10 @@ pub(crate) trait CallRecord: Clone {
 }
 
 /// The two state types have the same names for the steps that they share.
-/// They differ in the known end: `$settled` matches it, and `$known` makes it.
+/// They differ in the known end: `$settled` matches it, `$not_run` matches a
+/// call that did not run after dispatch, and `$known` makes it.
 macro_rules! call_record {
-    ($record:ident in $list:ident, $state:ident, parent: $parent:expr, settled: $settled:pat, known: $known:expr) => {
+    ($record:ident in $list:ident, $state:ident, parent: $parent:expr, settled: $settled:pat, not_run: $not_run:pat, known: $known:expr) => {
         impl $state {
             pub(crate) fn step(&self) -> Step<'_> {
                 match self {
@@ -275,6 +279,7 @@ macro_rules! call_record {
             pub fn name(&self) -> &'static str {
                 match self {
                     Self::Suppressed(_) => "suppressed",
+                    $not_run => "not_run",
                     state => state.step().name(),
                 }
             }
@@ -345,20 +350,30 @@ call_record!(
     ToolRecord in tools, ToolState,
     parent: |_| None,
     settled: Self::Done(_),
+    not_run: Self::Done(ToolOutcome::NotRun { .. }),
     known: ToolState::Done
 );
 // The record of a nested call does not keep a result value.
 call_record!(
     NestedRecord in nested, NestedState,
     parent: |nested| Some(&nested.parent),
-    settled: Self::Completed { .. },
-    known: |outcome| nested_receipt(matches!(outcome, ToolOutcome::Completed { error: true, .. }))
+    settled: Self::Completed { .. } | Self::NotRun(_),
+    not_run: Self::NotRun(_),
+    known: nested_outcome_state
 );
 
 fn nested_receipt(error: bool) -> NestedState {
     NestedState::Completed {
         error,
         value: NestedValue::NotKept,
+    }
+}
+
+fn nested_outcome_state(outcome: ToolOutcome) -> NestedState {
+    match outcome {
+        ToolOutcome::Completed { error, .. } => nested_receipt(error),
+        ToolOutcome::NotRun { code, .. } => NestedState::NotRun(code),
+        ToolOutcome::Uncertain { .. } => nested_receipt(true),
     }
 }
 
@@ -1218,7 +1233,8 @@ impl Checkpoint {
                 !tool.paired
                     || !matches!(
                         tool.state,
-                        ToolState::Done(ToolOutcome::Completed { .. }) | ToolState::Suppressed(_)
+                        ToolState::Done(ToolOutcome::Completed { .. } | ToolOutcome::NotRun { .. })
+                            | ToolState::Suppressed(_)
                     )
             })
             .map(|tool| tool.round)
@@ -3192,9 +3208,7 @@ impl Checkpoint {
         };
         // The end of a call is the end of its nested calls. One that runs has
         // no receipt yet, so a known result of the parent cannot commit.
-        if matches!(outcome, ToolOutcome::Completed { .. })
-            && self.has_running_nested(&dispatch.operation)
-        {
+        if outcome.is_known() && self.has_running_nested(&dispatch.operation) {
             return Err(Error::Operation(
                 "tool result while a nested call runs".into(),
             ));
@@ -3208,7 +3222,7 @@ impl Checkpoint {
         // reconciles the nested call, and then this call: that
         // reconciliation uses the held result, so the host invents no value.
         let (outcome, held) = match (outcome, self.nested_unknown_reason(&dispatch.operation)) {
-            (given @ ToolOutcome::Completed { .. }, Some(reason)) => {
+            (given, Some(reason)) if given.is_known() => {
                 (ToolOutcome::Uncertain { reason }, Some(given))
             }
             (outcome, _) => (outcome, None),
@@ -3275,10 +3289,18 @@ impl Checkpoint {
             return Ok((false, None));
         };
         let parent = self.nested[index].parent.clone();
-        if let ToolOutcome::Completed { value, error, .. } = outcome {
-            self.nested[index].state = nested_receipt(error);
-            self.result_event(dispatch, self.parent_call(&parent));
-            return Ok((true, Some(value)));
+        match outcome {
+            ToolOutcome::Completed { value, error, .. } => {
+                self.nested[index].state = nested_receipt(error);
+                self.result_event(dispatch, self.parent_call(&parent));
+                return Ok((true, Some(value)));
+            }
+            ToolOutcome::NotRun { value, code } => {
+                self.nested[index].state = NestedState::NotRun(code);
+                self.result_event(dispatch, self.parent_call(&parent));
+                return Ok((true, Some(value)));
+            }
+            ToolOutcome::Uncertain { .. } => {}
         }
         self.end::<NestedRecord>(index, dispatch, outcome);
         self.suppress_unstarted_nested(&parent, &SuppressionCause::NestedUnknown);
@@ -3457,6 +3479,7 @@ impl Checkpoint {
                 ToolState::Done(ToolOutcome::Completed { value, error, .. }) => {
                     (value.clone(), *error)
                 }
+                ToolState::Done(ToolOutcome::NotRun { value, .. }) => (value.clone(), true),
                 ToolState::Suppressed(cause) => {
                     let (code, text, error) = cause.projection();
                     metadata.insert(SUPPRESSION_METADATA.into(), serde_json::json!(code));
@@ -3635,7 +3658,7 @@ impl Checkpoint {
         }
         let original = dispatch.operation.run == self.run
             && dispatch.operation.lane == self.lane
-            && matches!(outcome, ToolOutcome::Completed { .. });
+            && outcome.is_known();
         let tool = match nested {
             Some(_) => None,
             None => {

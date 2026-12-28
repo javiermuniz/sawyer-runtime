@@ -55,6 +55,7 @@ fn listed(message: &Message) -> Vec<Listed> {
             call: call_number(&nested.call.id),
             end: match nested.end {
                 NestedEnd::Completed { .. } => "done",
+                NestedEnd::NotRun(_) => "not_run",
                 NestedEnd::Skipped(_) => "suppressed",
                 NestedEnd::Unknown => "uncertain",
             }

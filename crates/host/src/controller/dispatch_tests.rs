@@ -251,15 +251,9 @@ fn each_internal_mismatch_is_known_not_run_and_never_invokes_tool() {
         let call = dispatch.grant.call.clone();
         let inputs = Arc::new(inputs);
         let outcome = run(inputs.clone(), dispatch, cp);
-        let ToolOutcome::Completed {
-            value,
-            error,
-            terminate,
-        } = outcome
-        else {
-            panic!("case {case} must be known")
+        let ToolOutcome::NotRun { value, code } = outcome else {
+            panic!("case {case} must be not_run: {outcome:?}")
         };
-        assert!(error && !terminate, "case {case}");
         // A steer or a cancel, and a change of the list, are not internal
         // errors: each one has its own text, and no count.
         let cause = match case {
@@ -267,6 +261,7 @@ fn each_internal_mismatch_is_known_not_run_and_never_invokes_tool() {
             11 => NotRun::ListChanged,
             _ => NotRun::Mismatch,
         };
+        assert_eq!(code, cause.code(), "case {case}");
         let expected = ToolResultMessage {
             tool_call_id: call.id.0,
             tool_name: call.name,
@@ -413,7 +408,7 @@ fn a_seal_between_stream_creation_and_first_poll_blocks_entry() {
     let outcome = finish(stream);
     assert!(tool.invocations.lock().unwrap().is_empty());
     assert!(
-        matches!(&outcome, ToolOutcome::Completed { error: true, value, .. }
+        matches!(&outcome, ToolOutcome::NotRun { code: NotRunCode::ParentSealed, value }
         if value.to_string().contains(STARTS_SEALED.trim_end())),
         "{outcome:?}"
     );
@@ -448,7 +443,13 @@ fn a_nested_call_runs_only_while_the_tool_of_its_parent_executes() {
     // request can reach it.
     let outcome = run(inputs.clone(), nested.clone(), cp.clone());
     assert!(
-        matches!(outcome, ToolOutcome::Completed { error: true, .. }),
+        matches!(
+            outcome,
+            ToolOutcome::NotRun {
+                code: NotRunCode::ParentEnded,
+                ..
+            }
+        ),
         "{outcome:?}"
     );
     assert!(tool.invocations.lock().unwrap().is_empty());

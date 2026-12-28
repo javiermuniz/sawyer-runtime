@@ -438,7 +438,7 @@ impl Projection {
             let before = &pair[0];
             let after = &pair[1];
             for (i, t) in after.tools.iter().enumerate() {
-                if matches!(t.state, ToolState::Done(_)) {
+                if matches!(t.state, ToolState::Done(ToolOutcome::Completed { .. })) {
                     completed.insert(i);
                 }
                 if t.paired {

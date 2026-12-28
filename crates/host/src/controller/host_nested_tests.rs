@@ -107,6 +107,7 @@ fn describe(outcome: NestedOutcome) -> String {
             };
             format!("{text} error={error}")
         }
+        NestedOutcome::NotRun { code, text } => format!("not_run {code}: {text}"),
         NestedOutcome::Skipped { code, text } => format!("{code}: {text}"),
         NestedOutcome::Unknown { reason } => format!("unknown: {reason}"),
     }
@@ -557,7 +558,7 @@ fn a_nested_grant_that_the_verifier_refuses_does_not_run_the_tool() {
     );
     let wire = f.run();
     let result = script_result(&wire);
-    assert!(result.ends_with("error=true"), "{result}");
+    assert!(result.starts_with("not_run mismatch: "), "{result}");
     assert!(f.read_calls().is_empty());
     assert_eq!(f.host.dispatch.diagnostics.mismatches(), 1);
 }
@@ -1279,11 +1280,13 @@ fn a_seal_blocks_late_approval_but_only_close_aborts_the_running_tool() {
     let trace = f.starts();
     assert_eq!(
         trace[1],
-        "The parent stopped new calls before this tool started. error=true"
+        "not_run parent_sealed: The parent stopped new calls before this tool started."
     );
     assert_eq!(trace[2], stored_list(&f));
     assert_eq!(trace[3], trace[2]);
-    assert!(trace[2].ends_with(r#"call.3 read {"path":"ask.txt"} Completed { error: true }"#));
+    assert!(
+        trace[2].ends_with(r#"call.3 read {"path":"ask.txt"} NotRun { code: "parent_sealed" }"#)
+    );
     assert_eq!(f.host.dispatch.diagnostics.mismatches(), 0);
 }
 

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 mod metadata;
 pub use metadata::MessageMetadata;
 mod suppression;
-pub use suppression::{SkipCauseCode, SuppressionCause};
+pub use suppression::{NotRunCode, SkipCauseCode, SuppressionCause};
 
 pub const SCHEMA_VERSION: u32 = 19;
 /// Public cause code on a paired tool message. Historical messages can omit it.
@@ -69,6 +69,8 @@ fn read_content<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Content>, 
 pub enum NestedEnd {
     /// The tool of the call gave a receipt. `error`: the receipt is an error.
     Completed { error: bool },
+    /// The call received a dispatch reservation, and its tool did not run.
+    NotRun(NotRunCode),
     /// The call did not start.
     Skipped(SkipCauseCode),
     /// The result of the call is not known.
@@ -544,8 +546,18 @@ pub enum ToolOutcome {
         error: bool,
         terminate: bool,
     },
+    /// The call received a dispatch reservation, and its tool did not run.
+    /// `value` is the result message for the model.
+    NotRun { value: Value, code: NotRunCode },
     /// The executor cannot establish whether an external effect completed.
     Uncertain { reason: String },
+}
+
+impl ToolOutcome {
+    /// Return true when this outcome is known.
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Uncertain { .. })
+    }
 }
 
 /// An unresolved execution retained after an explicitly authorized successor.

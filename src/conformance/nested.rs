@@ -152,6 +152,12 @@ pub struct Nested {
     /// unknown result.
     #[serde(rename = "unknownStarts")]
     unknown_starts: BTreeSet<usize>,
+    /// The nested calls that received a dispatch reservation and did not run.
+    #[serde(rename = "notRun")]
+    not_run: BTreeSet<usize>,
+    /// The model calls that received a dispatch reservation and did not run.
+    #[serde(rename = "notRunParents")]
+    not_run_parents: BTreeSet<usize>,
 }
 /// One nested call in the result message of its parent call.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -444,7 +450,7 @@ impl NestedDriver {
     /// The receipt `outcome` of the nested call `c`. The driver of a host
     /// gives the result of its controller here.
     pub fn complete_with(&self, c: usize, outcome: ToolOutcome) -> Result {
-        let known = matches!(outcome, ToolOutcome::Completed { .. });
+        let known = outcome.is_known();
         let s = self.round.runtime.snapshot()?;
         let Some(NestedState::Running(dispatch)) = s.nested.get(c).map(|n| &n.state) else {
             anyhow::bail!("no dispatch of the nested call")
@@ -461,6 +467,15 @@ impl NestedDriver {
             "CompleteUnknown"
         });
         Ok(())
+    }
+    fn not_run_nested(&self, c: usize) -> Result {
+        self.complete_with(
+            c,
+            ToolOutcome::NotRun {
+                value: json!("not run"),
+                code: NotRunCode::ParentSealed,
+            },
+        )
     }
     fn close(&mut self, p: usize) -> Result {
         let parent = self.dispatch(p)?;
@@ -500,7 +515,8 @@ impl NestedDriver {
     /// The result `outcome` of the model call `p`. The driver of a host
     /// gives the result of its controller here.
     pub fn parent_end_with(&mut self, p: usize, outcome: ToolOutcome) -> Result {
-        let known = matches!(outcome, ToolOutcome::Completed { .. });
+        let completed = matches!(outcome, ToolOutcome::Completed { .. });
+        let known = outcome.is_known();
         let parent = self.dispatch(p)?;
         match self
             .round
@@ -508,7 +524,7 @@ impl NestedDriver {
             .transaction(|s| s.tool_result(parent, outcome))
         {
             Ok(true) => {
-                if known {
+                if completed {
                     self.gave.insert(p);
                 }
                 self.count(if known {
@@ -525,6 +541,15 @@ impl NestedDriver {
             Err(error) => return Err(error.into()),
         }
         Ok(())
+    }
+    fn not_run_parent(&mut self, p: usize) -> Result {
+        self.parent_end_with(
+            p,
+            ToolOutcome::NotRun {
+                value: json!("not run"),
+                code: NotRunCode::ListChanged,
+            },
+        )
     }
     fn reconcile(&mut self, p: usize) -> Result {
         let parent = self.dispatch(p)?.clone();
@@ -619,6 +644,8 @@ impl Nested {
         let mut refused = BTreeSet::new();
         let mut waited: BTreeMap<usize, usize> = (0..SLOTS).map(|c| (c, 0)).collect();
         let mut unknown_starts = BTreeSet::new();
+        let mut not_run = BTreeSet::new();
+        let mut not_run_parents = BTreeSet::new();
         // The retention of a round removes its records from the checkpoint.
         // The model keeps them, so the last committed copy of each one stays.
         let mut logical: Vec<(NestedRecord, usize)> = vec![];
@@ -684,9 +711,19 @@ impl Nested {
                 if own {
                     ends.push(End {
                         parent: p,
-                        known: now.state.name() == "done",
+                        known: matches!(now.state.name(), "done" | "not_run"),
                         saw: saw.contains(&p),
                     });
+                }
+            }
+            for (p, tool) in after.tools.iter().enumerate() {
+                if matches!(tool.state, ToolState::Done(ToolOutcome::NotRun { .. })) {
+                    not_run_parents.insert(p);
+                }
+            }
+            for (c, record) in after.nested.iter().enumerate() {
+                if matches!(record.state, NestedState::NotRun(_)) {
+                    not_run.insert(c);
                 }
             }
             // A restart ends each tool that executed.
@@ -982,6 +1019,7 @@ impl Nested {
                 );
                 let end = match nested.end {
                     NestedEnd::Completed { .. } => "done",
+                    NestedEnd::NotRun(_) => "not_run",
                     NestedEnd::Skipped(_) => "suppressed",
                     NestedEnd::Unknown => "uncertain",
                 };
@@ -1045,6 +1083,8 @@ impl Nested {
             refused,
             waited,
             unknown_starts,
+            not_run,
+            not_run_parents,
         })
     }
 }
@@ -1069,9 +1109,11 @@ impl NestedDriver {
             Answer(offer:NestedOffer,answer_kind:usize)=>self.answer(offer,answer_kind)?,
             Reserve(i:usize)=>{self.reserved=Some(i); self.reserve(i)?},
             Complete(i:usize,flag:bool)=>self.complete(i,flag)?,
+            NotRunNested(i:usize)=>self.not_run_nested(i)?,
             Close(i:usize)=>self.close(i)?,
             CloseAnswer(i:usize)=>self.close_answer(i)?,
             ParentEnd(i:usize,flag:bool)=>self.parent_end(i,flag)?,
+            NotRunParent(i:usize)=>self.not_run_parent(i)?,
             Reconcile(i:usize)=>self.reconcile(i)?,
             // A step of the controller. The checkpoint does not change.
             ToolEnds=>{},

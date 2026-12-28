@@ -952,3 +952,61 @@ fn validate_large_result_preserves_typed_checks() {
         *value.pointer_mut(path).unwrap() = saved;
     }
 }
+
+#[test]
+fn host_codec_writes_and_reads_not_run_ends_in_nested_metadata() {
+    let cases = [
+        (rt::NotRunCode::ListChanged, "list_changed"),
+        (rt::NotRunCode::Interrupted, "interrupted"),
+        (rt::NotRunCode::ParentEnded, "parent_ended"),
+        (rt::NotRunCode::ParentSealed, "parent_sealed"),
+        (rt::NotRunCode::Mismatch, "mismatch"),
+    ];
+    let summaries: Vec<rt::NestedSummary> = cases
+        .iter()
+        .enumerate()
+        .map(|(index, (code, _))| rt::NestedSummary {
+            call: rt::Call {
+                id: rt::Id(format!("call.{}", index + 1)),
+                name: "write".into(),
+                arguments: rt::Arguments::Complete(json!({"path": "a.txt"})),
+                metadata: Default::default(),
+            },
+            end: rt::NestedEnd::NotRun(*code),
+        })
+        .collect();
+    let encoded_list = serde_json::to_value(&summaries).unwrap();
+    for (index, (_, wire)) in cases.iter().enumerate() {
+        assert_eq!(encoded_list[index]["end"], json!({"not_run": wire}));
+    }
+    let mut message = encode(
+        rt::Id("tool-result".into()),
+        &Message::ToolResult(ToolResultMessage {
+            tool_call_id: "call".into(),
+            tool_name: "script".into(),
+            content: vec![InputContent::Text(TextContent {
+                text: "done".into(),
+                text_signature: None,
+            })],
+            details: Some(Value::Null),
+            is_error: false,
+            timestamp: 1,
+        }),
+    )
+    .unwrap();
+    message
+        .metadata
+        .insert(rt::NESTED_METADATA.into(), encoded_list);
+    validate(&message).unwrap();
+    let restored: rt::Message =
+        serde_json::from_slice(&serde_json::to_vec(&message).unwrap()).unwrap();
+    validate(&restored).unwrap();
+    assert_eq!(rt::nested_calls(&restored).unwrap(), summaries);
+    // An unknown not_run cause code is refused.
+    let mut bad = message;
+    bad.metadata.insert(
+        rt::NESTED_METADATA.into(),
+        json!([{"call": summaries[0].call, "end": {"not_run": "bogus"}}]),
+    );
+    assert!(validate(&bad).is_err());
+}

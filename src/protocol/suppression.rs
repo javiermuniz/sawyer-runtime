@@ -36,6 +36,36 @@ pub enum SuppressionCause {
     Legacy(String),
 }
 
+/// Stable public cause code for a call with a dispatch reservation whose tool
+/// did not run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotRunCode {
+    /// A tool list change committed after the dispatch reservation.
+    ListChanged,
+    /// A steer or a cancel committed after the dispatch reservation.
+    Interrupted,
+    /// The parent tool ended before the nested tool started.
+    ParentEnded,
+    /// The parent sealed starts before the nested tool entered.
+    ParentSealed,
+    /// The dispatch no longer bound the session, or entry checks failed.
+    Mismatch,
+}
+
+impl NotRunCode {
+    /// Return the stable snake_case name of this cause code.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ListChanged => "list_changed",
+            Self::Interrupted => "interrupted",
+            Self::ParentEnded => "parent_ended",
+            Self::ParentSealed => "parent_sealed",
+            Self::Mismatch => "mismatch",
+        }
+    }
+}
+
 /// Stable public codes contain no control identity or authorization details.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

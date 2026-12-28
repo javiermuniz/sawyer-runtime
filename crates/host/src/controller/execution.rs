@@ -16,7 +16,7 @@ use sawyer_runtime_interfaces::{
     nested::NestedStartGate, AbortSignal, ClosedCall, ClosedEnd, HandleRequest, NestedCall,
     NestedCalls, NestedOutcome, Tool, ToolCompletion, ToolEvent, ToolInvocation, ToolOutput,
 };
-use sawyer_runtime_messages::ToolResultMessage;
+use sawyer_runtime_messages::{InputContent, ToolResultMessage};
 use std::{
     sync::{atomic::Ordering, Arc},
     task::Poll,
@@ -110,6 +110,9 @@ pub(super) fn closed_call(NestedSummary { call, end }: NestedSummary) -> ClosedC
         name: call.name,
         end: match end {
             NestedEnd::Completed { error } => ClosedEnd::Completed { error },
+            NestedEnd::NotRun(code) => ClosedEnd::NotRun {
+                code: code.as_str().into(),
+            },
             NestedEnd::Skipped(code) => ClosedEnd::Skipped {
                 code: code_text(code),
             },
@@ -135,6 +138,21 @@ fn nested_outcome(result: NestedResult) -> NestedOutcome {
                 Err(_) => NestedOutcome::Unknown {
                     reason: receipt_unavailable(),
                 },
+            }
+        }
+        NestedResult::NotRun { value, code } => {
+            let text = serde_json::from_value::<ToolResultMessage>(value)
+                .ok()
+                .and_then(|message| {
+                    message.content.into_iter().find_map(|block| match block {
+                        InputContent::Text(text) => Some(text.text),
+                        _ => None,
+                    })
+                })
+                .unwrap_or_default();
+            NestedOutcome::NotRun {
+                code: code.as_str().into(),
+                text,
             }
         }
         NestedResult::Skipped(cause) => {
