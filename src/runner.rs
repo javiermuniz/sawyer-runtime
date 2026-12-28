@@ -742,12 +742,14 @@ fn apply_completion(
         (OperationEffect::ResolveStream { operation, .. }, Completion::StreamResolved) => {
             state.stream_resolved(&operation)?;
         }
-        (
-            OperationEffect::Execute(parent),
-            result @ Completion::Tool(ToolOutcome::Completed { .. }),
-        ) if state.has_running_nested(&parent.operation) => {
+        (OperationEffect::Execute(parent), Completion::Tool(outcome))
+            if outcome.is_known() && state.has_running_nested(&parent.operation) =>
+        {
             state.close_nested(&parent)?;
-            return Ok((AfterCommit::Hold(Box::new((parent, result))), None));
+            return Ok((
+                AfterCommit::Hold(Box::new((parent, Completion::Tool(outcome)))),
+                None,
+            ));
         }
         (OperationEffect::Execute(dispatch), Completion::Tool(result)) => {
             let (_, reply) = state.tool_result_with_reply(&dispatch, result)?;

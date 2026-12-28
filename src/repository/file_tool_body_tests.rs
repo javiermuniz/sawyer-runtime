@@ -327,3 +327,140 @@ fn invalid_references_with_valid_checksums_are_not_torn_appends() {
         assert!(project(bytes.as_slice(), &TestProfile.format(), Rows::default()).is_err());
     }
 }
+
+#[test]
+fn not_run_tool_bodies_and_nested_states_share_one_write() {
+    use crate::checkpoint::NestedState;
+    let mut initial = image();
+    let cp = cp_mut(&mut initial);
+    let owner = cp.claim_owner().unwrap();
+    let operation = request(cp, &owner);
+    let mut log = Log::new(initial);
+    log.commit(|cp| {
+        model_calls(
+            &mut (cp, &owner),
+            &operation,
+            "answer",
+            [
+                call("a", "one", json!({"n": 1})),
+                call("b", "two", json!({"n": 2})),
+            ],
+        )
+    });
+    let first = log.commit(|cp| run_next(&mut (cp, &owner), EffectClass::ReadOnly, true));
+    log.commit(|cp| {
+        assert!(cp
+            .tool_result(
+                &first,
+                ToolOutcome::NotRun {
+                    value: json!("unique-not-run-body"),
+                    code: NotRunCode::ListChanged,
+                },
+            )
+            .unwrap());
+    });
+    let second = log.commit(|cp| run_next(&mut (cp, &owner), EffectClass::ReadOnly, true));
+    log.commit(|cp| {
+        assert!(matches!(
+            cp.nest_call(&second, "sub".into(), Arguments::Complete(json!({"k": 1})))
+                .unwrap(),
+            crate::checkpoint::NestedAdmission::Recorded(_)
+        ));
+    });
+    let nested_one = log.commit(|cp| run_next(&mut (cp, &owner), EffectClass::ReadOnly, true));
+    log.commit(|cp| {
+        assert!(cp
+            .tool_result(
+                &nested_one,
+                ToolOutcome::NotRun {
+                    value: json!("sealed"),
+                    code: NotRunCode::ParentSealed,
+                },
+            )
+            .unwrap());
+    });
+    log.commit(|cp| {
+        assert!(matches!(
+            cp.nest_call(&second, "sub".into(), Arguments::Complete(json!({"k": 2})))
+                .unwrap(),
+            crate::checkpoint::NestedAdmission::Recorded(_)
+        ));
+    });
+    let nested_two = log.commit(|cp| run_next(&mut (cp, &owner), EffectClass::ReadOnly, true));
+    log.commit(|cp| {
+        assert!(cp
+            .tool_result(
+                &nested_two,
+                ToolOutcome::Uncertain {
+                    reason: "lost".into(),
+                },
+            )
+            .unwrap());
+    });
+    log.commit(|cp| {
+        assert!(cp
+            .tool_result(
+                &second,
+                ToolOutcome::NotRun {
+                    value: json!("unique-held-not-run"),
+                    code: NotRunCode::Interrupted,
+                },
+            )
+            .unwrap());
+    });
+    log.commit(|cp| {
+        cp.reconcile(
+            &nested_two,
+            ToolOutcome::NotRun {
+                value: json!("reconciled"),
+                code: NotRunCode::ParentEnded,
+            },
+        )
+        .unwrap();
+    });
+    log.commit(|cp| {
+        cp.reconcile(&second, known(json!("unused"))).unwrap();
+    });
+    log.commit(|cp| assert!(cp.pair_tools(&owner).unwrap()));
+    for marker in ["unique-not-run-body", "unique-held-not-run"] {
+        assert_eq!(
+            memchr::memmem::find_iter(&log.bytes, marker.as_bytes()).count(),
+            1
+        );
+    }
+    let cp = cp_mut(&mut log.image);
+    assert_eq!(
+        cp.nested[0].state,
+        NestedState::NotRun(NotRunCode::ParentSealed)
+    );
+    assert_eq!(
+        cp.nested[1].state,
+        NestedState::NotRun(NotRunCode::ParentEnded)
+    );
+    assert_eq!(
+        cp.tools[0].state,
+        ToolState::Done(ToolOutcome::NotRun {
+            value: json!("unique-not-run-body"),
+            code: NotRunCode::ListChanged,
+        })
+    );
+    assert_eq!(
+        cp.tools[1].state,
+        ToolState::Done(ToolOutcome::NotRun {
+            value: json!("unique-held-not-run"),
+            code: NotRunCode::Interrupted,
+        })
+    );
+    let rows = project(log.bytes.as_slice(), &TestProfile.format(), Rows::default())
+        .unwrap()
+        .output;
+    assert_eq!(rows, cp.messages.to_vec()[1..]);
+    let nested = nested_calls(rows.last().unwrap()).unwrap();
+    assert_eq!(
+        nested.iter().map(|entry| entry.end).collect::<Vec<_>>(),
+        vec![
+            NestedEnd::NotRun(NotRunCode::ParentSealed),
+            NestedEnd::NotRun(NotRunCode::ParentEnded),
+        ]
+    );
+}

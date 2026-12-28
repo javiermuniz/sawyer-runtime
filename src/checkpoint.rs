@@ -394,7 +394,9 @@ fn nested_outcome_state(outcome: ToolOutcome) -> NestedState {
     match outcome {
         ToolOutcome::Completed { error, .. } => nested_receipt(error),
         ToolOutcome::NotRun { code, .. } => NestedState::NotRun(code),
-        ToolOutcome::Uncertain { .. } => nested_receipt(true),
+        ToolOutcome::Uncertain { .. } => {
+            unreachable!("Next::Known never holds an unknown outcome")
+        }
     }
 }
 
