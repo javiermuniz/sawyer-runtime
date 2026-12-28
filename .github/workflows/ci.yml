@@ -59,6 +59,8 @@ jobs:
   # - v0.2.1 has the old rule for an exclusive nested call. Its kernel must
   #   take over a live run of this revision with such a call that waits, and
   #   this revision must read the suppression cause that v0.2.1 wrote.
+  # - v0.5.1 also has version 19. It must read a session with no call that did
+  #   not run after dispatch, and it must refuse a session that has one.
   old-reader:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
@@ -74,6 +76,8 @@ jobs:
             script: check-v0.2.1-reader.sh
           - name: The v0.2.1 kernel and an exclusive nested call that waits
             script: check-v0.2.1-exclusive.sh
+          - name: The v0.5.1 reader refuses a call that did not run
+            script: check-v0.5.1-reader.sh
     steps:
       - uses: actions/checkout@v4
 
