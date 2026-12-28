@@ -126,6 +126,10 @@
     "isError": true
   },
   {
+    "type": "compaction_start",
+    "overflow": true
+  },
+  {
     "type": "compaction",
     "tokensBefore": 100,
     "tokensAfter": 40,

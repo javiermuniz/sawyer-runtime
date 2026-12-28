@@ -22,6 +22,7 @@ enum Response {
     Error,
     Eof,
     Pending,
+    LengthThenDone,
 }
 struct Request {
     model: Model,
@@ -64,13 +65,21 @@ impl ApiProvider for Provider {
             context: context.clone(),
             options,
         });
-        let response = *self.response.lock().unwrap();
+        let response = {
+            let mut slot = self.response.lock().unwrap();
+            let current = *slot;
+            if matches!(current, Response::LengthThenDone) {
+                *slot = Response::Done;
+            }
+            current
+        };
         AssistantMessageEventStream::new(async_stream::stream! {
             let _guard=guard;
             if matches!(response,Response::Pending) {futures::future::pending::<()>().await;}
             if matches!(response,Response::Eof) {return;}
             let mut message=reply();
             if matches!(response,Response::Error) {message.stop_reason=StopReason::Error;message.error_message=Some("summary failed".into());}
+            if matches!(response,Response::LengthThenDone) {message.stop_reason=StopReason::Length;}
             yield AssistantMessageEvent::Done {reason:message.stop_reason,message};
         })
     }
@@ -224,7 +233,7 @@ fn three_consecutive_failures_disable_only_automatic_summaries() {
         let frames = block_on(
             perform(inputs.clone(), Arc::new(cp), request, Arc::new(|| 123)).collect::<Vec<_>>(),
         );
-        let Frame::Complete(c) = frames.into_iter().next().unwrap() else {
+        let Frame::Complete(c) = frames.into_iter().last().unwrap() else {
             panic!("missing completion")
         };
         let Completion::Context(answer) = *c else {
@@ -280,9 +289,13 @@ fn summary_request_oracle_separates_main_options_and_keeps_generated_budget() {
                 }
                 let model = model_inputs(provider.clone(), reasoning, cap, main);
                 let frames = run_summary(configured(model.clone(), summary));
-                assert!(
-                    matches!(frames.as_slice(),[Frame::Complete(c)] if matches!(&**c,Completion::Context(Ok(ContextAnswer::Compacted {..}))))
-                );
+                assert!(matches!(
+                    frames.as_slice(),
+                    [
+                        Frame::Output(HostFrame::CompactionStart { overflow: false, .. }),
+                        Frame::Complete(c),
+                    ] if matches!(&**c, Completion::Context(Ok(ContextAnswer::Compacted { .. })))
+                ));
                 let (cp, request) = prepared_request();
                 block_on(
                     model::perform(
@@ -493,9 +506,13 @@ fn unpolled_summary_makes_no_request_and_failed_summary_cannot_poison_next_opera
         ));
         assert!(provider.requests.lock().unwrap().is_empty());
         *provider.response.lock().unwrap() = response;
-        assert!(
-            matches!(run_summary(inputs).as_slice(),[Frame::Complete(c)] if matches!(&**c,Completion::Context(Err(_))))
-        );
+        assert!(matches!(
+            run_summary(inputs).as_slice(),
+            [
+                Frame::Output(HostFrame::CompactionStart { overflow: false, .. }),
+                Frame::Complete(c),
+            ] if matches!(&**c, Completion::Context(Err(_)))
+        ));
         *provider.response.lock().unwrap() = Response::Done;
         let (cp, request) = prepared_request();
         block_on(
@@ -608,4 +625,80 @@ fn durable_cancel_notifies_external_provider_signal_before_model_or_summary_drop
         assert_eq!(*provider.drops.lock().unwrap(), [true]);
         assert_eq!(provider.requests.lock().unwrap().len(), 1);
     }
+}
+
+#[test]
+fn compaction_start_emits_live_once_and_skips_unchanged_or_disabled_runs() {
+    let provider = provider();
+    let model = model_inputs(provider.clone(), false, 1000, StreamOptions::default());
+    let inputs = configured(model.clone(), StreamOptions::default());
+
+    // Live emission before a pending summary finishes, with overflow flag preserved.
+    *provider.response.lock().unwrap() = Response::Pending;
+    let (mut cp, mut request) = prepared_request();
+    request.overflow = true;
+    cp.context.as_mut().unwrap().active = Some(request.clone());
+    let mut stream = perform(
+        inputs.clone(),
+        Arc::new(cp),
+        request.clone(),
+        Arc::new(|| 123),
+    );
+    let first = stream
+        .next()
+        .now_or_never()
+        .flatten()
+        .expect("compaction start emits before pending summary resolves");
+    assert!(matches!(
+        first,
+        Frame::Output(HostFrame::CompactionStart {
+            operation,
+            overflow: true,
+        }) if operation == request.operation
+    ));
+    assert!(stream.next().now_or_never().is_none());
+    drop(stream);
+
+    // Cutoff retry triggers two summary calls but emits only one CompactionStart.
+    provider.requests.lock().unwrap().clear();
+    *provider.response.lock().unwrap() = Response::LengthThenDone;
+    let frames = run_summary(inputs.clone());
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+    assert!(matches!(
+        frames.as_slice(),
+        [
+            Frame::Output(HostFrame::CompactionStart { overflow: false, .. }),
+            Frame::Complete(c),
+        ] if matches!(&**c, Completion::Context(Ok(ContextAnswer::Compacted { .. })))
+    ));
+
+    // Unchanged run (no safe cut) emits no CompactionStart.
+    let (mut cp, mut request) = prepared_request();
+    request.frontier = 0;
+    cp.context.as_mut().unwrap().active = Some(request.clone());
+    let unchanged =
+        block_on(perform(inputs, Arc::new(cp), request, Arc::new(|| 123)).collect::<Vec<_>>());
+    assert!(matches!(
+        unchanged.as_slice(),
+        [Frame::Complete(c)] if matches!(&**c, Completion::Context(Ok(ContextAnswer::Unchanged)))
+    ));
+
+    // Disabled settings emit no CompactionStart.
+    let disabled = Arc::new(
+        Inputs::new(
+            model,
+            None,
+            Arc::default(),
+            StreamOptions::default(),
+            None,
+            prompts(),
+            |_, _| {},
+        )
+        .unwrap(),
+    );
+    let skipped = run_summary(disabled);
+    assert!(matches!(
+        skipped.as_slice(),
+        [Frame::Complete(c)] if matches!(&**c, Completion::Context(Ok(ContextAnswer::Unchanged)))
+    ));
 }
