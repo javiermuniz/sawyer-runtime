@@ -64,6 +64,9 @@ fn read_content<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Content>, 
 }
 
 /// The end of a nested call, in the result message of its parent call.
+///
+/// Exhaustive by design: a wildcard arm can hide a new end that means an
+/// effect can exist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NestedEnd {
@@ -147,6 +150,7 @@ pub(crate) fn validate_input_turns(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum Role {
     System,
     User,
@@ -154,6 +158,9 @@ pub enum Role {
     Tool,
 }
 
+/// Exhaustive by design: new host or provider content uses
+/// [`Content::Extension`], and streaming readers must decide a rule for each
+/// kernel variant.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Content {
     Text(String),
@@ -184,6 +191,7 @@ pub struct Call {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum Arguments {
     Complete(Value),
     /// Complete object arguments with their exact provider spelling. The
@@ -291,6 +299,7 @@ impl Arguments {
 mod argument_tests;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ControlKind {
     Steer(Record<Message>),
     FollowUp(Record<Message>),
@@ -306,6 +315,7 @@ pub enum ControlKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ControlClass {
     Steer,
     FollowUp,
@@ -453,6 +463,7 @@ pub struct ModelBudget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum BudgetReason {
     ModelRounds,
     ToolDispatches,
@@ -547,6 +558,8 @@ pub enum EffectClass {
     NonIdempotent,
 }
 
+/// Exhaustive by design: a wildcard arm can hide a new end that means an
+/// effect can exist.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToolOutcome {
     Completed {
@@ -582,6 +595,7 @@ pub struct UnknownRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum Terminal {
     Completed,
     Cancelled,
@@ -590,6 +604,7 @@ pub enum Terminal {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum AuthorizationAnswer {
     Granted,
     Waiting,
@@ -605,12 +620,14 @@ pub enum HistoryDisposition {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum HistoryEdit {
     Clear(HistoryDisposition),
     Retract,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum EventKind {
     ContextIntent {
         request: crate::context::ContextRequest,
@@ -765,6 +782,7 @@ pub struct Event {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("unsupported checkpoint schema {0}")]
     Schema(u32),
@@ -785,6 +803,7 @@ pub enum Error {
 /// Entry observation for a terminal lane, not a new terminal result. A later
 /// admission/reconciliation may change it; workers still recheck the revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SuccessorBlock {
     NoPendingMessage,
     Budget,

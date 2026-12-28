@@ -61,7 +61,8 @@ async fn final_output_is_lossless_for_every_byte_boundary() {
             &StreamOptions::default(),
             None,
             "http://localhost/v1/responses",
-        );
+        )
+        .unwrap();
         assert_eq!(&body["input"].as_array().unwrap()[..3], items());
         assert_eq!(body["input"][3]["call_id"], "call_1");
     }
@@ -120,7 +121,8 @@ fn request_keeps_only_first_matching_result_and_fills_missing_calls() {
         &StreamOptions::default(),
         None,
         "endpoint",
-    );
+    )
+    .unwrap();
     assert_eq!(
         body["input"],
         json!([
@@ -197,7 +199,8 @@ async fn replay_requires_identity_and_unchanged_projection() {
             &StreamOptions::default(),
             None,
             "http://localhost/v1/responses",
-        );
+        )
+        .unwrap();
         assert!(!body.to_string().contains("synthetic-placeholder"));
         assert!(!body.to_string().contains("fc_1"));
         assert!(body.to_string().contains("call_1"));
@@ -387,7 +390,8 @@ fn tool_results_are_unique_and_missing_results_are_synthesized() {
             &StreamOptions::default(),
             None,
             "endpoint",
-        );
+        )
+        .unwrap();
         let input = body["input"].as_array().unwrap();
         assert_eq!(input.len(), 2);
         assert_eq!(input[1]["call_id"], "call_1");
@@ -623,7 +627,8 @@ async fn large_replay_roundtrip_requires_consistent_projection() {
             &StreamOptions::default(),
             None,
             "http://localhost/v1/responses",
-        );
+        )
+        .unwrap();
         if stale {
             assert!(!body.to_string().contains(&text));
             assert!(body.to_string().contains("edited"));
@@ -662,7 +667,8 @@ fn request_is_stateless_and_uses_native_tools() {
         },
         Some(ThinkingLevel::Xhigh),
         "http://localhost/v1/responses",
-    );
+    )
+    .unwrap();
     assert_eq!(body["store"], false);
     assert_eq!(body["input"][0]["role"], "developer");
     assert_eq!(body["tools"][0]["strict"], false);

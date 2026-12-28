@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub mod legacy;
 pub const SESSION_VERSION: u32 = 3;
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ReadError {
     #[error("session entry {0} not found")]
     NotFound(String),
@@ -66,6 +67,7 @@ pub struct SessionMetadata {
 /// Internally tagged on `type`, with `id`, `parentId`, and `timestamp` base fields.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum SessionEntry {
     /// A conversation message.
     #[serde(rename_all = "camelCase")]

@@ -11,6 +11,7 @@ use std::{borrow::Cow, io};
 
 /// Equality compares the stored representation. Use [`Self::same_content`] to read pinned text.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum NamespaceRecord {
     Json(Record<Value>),
     Pinned(PinnedText),

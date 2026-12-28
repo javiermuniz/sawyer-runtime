@@ -59,6 +59,7 @@ pub struct SuccessorPolicy {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum UnknownOutcomePolicy {
     #[default]
     WaitForResolution,

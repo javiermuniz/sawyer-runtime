@@ -18,6 +18,7 @@ pub(crate) use calls::open_dispatches;
 use log::EventLog;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum Phase {
     Ready,
     Model {
@@ -42,6 +43,8 @@ pub enum Phase {
     Terminal(Terminal),
 }
 
+/// Exhaustive by design: a wildcard arm can hide a new end that means an
+/// effect can exist.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToolState {
     Pending,
@@ -73,6 +76,7 @@ pub struct ToolRecord {
 
 /// What a nested record keeps of the result value of its call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum NestedValue {
     /// The record keeps the receipt only. The runner gave the value to the
     /// parent call, and the model sees the value only in the parent's result.
@@ -81,6 +85,9 @@ pub enum NestedValue {
 
 /// The state of a nested call. It has the steps of [`ToolState`]. A completed
 /// nested call has no value field: see [`NestedValue`].
+///
+/// Exhaustive by design: a wildcard arm can hide a new end that means an
+/// effect can exist.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum NestedState {
     Pending,
@@ -528,6 +535,9 @@ pub enum BudgetState {
 }
 
 /// External operation that a host must execute after its intent commits.
+///
+/// Exhaustive by design: a custom host must handle each kernel operation, and
+/// a wildcard arm cannot execute a new operation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OperationEffect {
     PrepareContext(crate::context::ContextRequest),
@@ -566,6 +576,8 @@ pub enum NextAction {
     Finished(Terminal),
 }
 
+/// Exhaustive by design: a custom host must handle each kernel operation, and
+/// a wildcard arm cannot execute a new operation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     PrepareContext(crate::context::ContextRequest),

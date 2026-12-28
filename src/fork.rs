@@ -3,6 +3,7 @@
 use crate::{checkpoint::*, protocol::*};
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ForkError {
     #[error("invalid fork source: {0}")]
     InvalidSource(Error),

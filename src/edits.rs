@@ -16,6 +16,7 @@ pub struct EditTarget {
     pub event: u64,
 }
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum EditKind {
     Clear {
         disposition: HistoryDisposition,

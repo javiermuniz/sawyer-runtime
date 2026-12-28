@@ -11,6 +11,7 @@ use serde_json::Value;
 /// Its `messages` field holds the messages produced during this run.
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum AgentEvent {
     AgentStart,
     /// Pending work needs an explicit host action before a run can begin.

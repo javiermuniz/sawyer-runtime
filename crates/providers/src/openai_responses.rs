@@ -115,10 +115,17 @@ impl OpenAiResponsesProvider {
         reasoning: Option<ThinkingLevel>,
     ) -> AssistantMessageEventStream {
         let endpoint = format!("{}/v1/responses", self.base_url);
-        let body = request::build(model, context, &options, reasoning, &endpoint);
+        let metadata = RequestMetadata::new(
+            endpoint.clone(),
+            api::OPENAI_RESPONSES,
+            &model.provider,
+            &model.id,
+        );
+        let body = match request::build(model, context, &options, reasoning, &endpoint) {
+            Ok(body) => body,
+            Err(error) => return metadata.error_stream(error),
+        };
         let client = self.client.clone();
-        let metadata =
-            RequestMetadata::new(endpoint, api::OPENAI_RESPONSES, &model.provider, &model.id);
         match self.ws_url(model, &options) {
             Some(url) => ws::stream(
                 self.pool.clone(),

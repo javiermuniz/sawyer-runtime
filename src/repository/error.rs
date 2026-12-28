@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 /// Failure during read-only streaming projection of a framed session image.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ProjectionError {
     #[error("invalid projection: {0}")]
     Invalid(String),
@@ -26,6 +27,7 @@ impl From<&str> for ProjectionError {
 
 /// Failure while encoding, decoding, or checking a framed session file.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum CodecError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -79,6 +81,7 @@ impl From<CodecError> for crate::protocol::Error {
 
 /// Failure at the repository backend or storage boundary.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum RepositoryError {
     #[error(transparent)]
     Codec(#[from] CodecError),

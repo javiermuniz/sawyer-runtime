@@ -875,6 +875,7 @@ fn result_validation_agrees_with_the_wire_decoder_for_every_field() {
                 text.text_signature = Some(String::new());
             }
             InputContent::Image(image) => image.data.clear(),
+            _ => panic!("unexpected input content variant"),
         }
     }
     assert_eq!(validate_result(&wire).unwrap(), masked);

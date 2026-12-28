@@ -64,26 +64,30 @@ impl OpenAiCompletionsProvider {
         options: StreamOptions,
         reasoning: Option<ThinkingLevel>,
     ) -> AssistantMessageEventStream {
-        let body = build_openai_request_body_with_options(
+        let url = format!("{}/v1/chat/completions", self.base_url);
+        let metadata = RequestMetadata::new(
+            url,
+            self.options
+                .transport_error_api
+                .as_deref()
+                .unwrap_or_else(|| self.api()),
+            &model.provider,
+            &model.id,
+        );
+        let body = match build_openai_request_body_with_options(
             model,
             context,
             &options,
             reasoning,
             self.options.encrypted_reasoning_prefix.as_deref(),
-        );
-        let url = format!("{}/v1/chat/completions", self.base_url);
+        ) {
+            Ok(body) => body,
+            Err(error) => return metadata.error_stream(error),
+        };
         stream_http(
             HttpRequest {
                 client: self.client.clone(),
-                metadata: RequestMetadata::new(
-                    url,
-                    self.options
-                        .transport_error_api
-                        .as_deref()
-                        .unwrap_or_else(|| self.api()),
-                    &model.provider,
-                    &model.id,
-                ),
+                metadata,
                 body,
                 signal: options.signal,
                 timeout_ms: options.timeout_ms,
@@ -128,7 +132,7 @@ fn build_openai_request_body_with_options(
     options: &StreamOptions,
     reasoning: Option<ThinkingLevel>,
     encrypted_reasoning_prefix: Option<&str>,
-) -> Value {
+) -> Result<Value, String> {
     // Resolve the output-token cap: explicit option first, then model cap,
     // then the default.
     let max_tokens = options
@@ -143,7 +147,7 @@ fn build_openai_request_body_with_options(
 
     let mut body = json!({
         "model": model.id,
-        "messages": to_openai_messages_with_options(model, context, encrypted_reasoning_prefix),
+        "messages": to_openai_messages_with_options(model, context, encrypted_reasoning_prefix)?,
         "stream": true,
         // Ask the server to emit a terminal usage chunk (choices: [], usage: {...}).
         "stream_options": { "include_usage": true },
@@ -177,7 +181,7 @@ fn build_openai_request_body_with_options(
         == Some(true);
     if let Some(level) = reasoning {
         if supports_reasoning_effort {
-            body["reasoning_effort"] = json!(reasoning_effort(level));
+            body["reasoning_effort"] = json!(reasoning_effort(level)?);
         }
     }
 
@@ -195,17 +199,18 @@ fn build_openai_request_body_with_options(
         }
     }
 
-    body
+    Ok(body)
 }
 
 /// Map [`ThinkingLevel`] to an OpenAI `reasoning_effort` value.
 /// Map `Xhigh` to `"high"`, the strongest effort on this wire.
-fn reasoning_effort(level: ThinkingLevel) -> &'static str {
+fn reasoning_effort(level: ThinkingLevel) -> Result<&'static str, String> {
     match level {
-        ThinkingLevel::Minimal => "minimal",
-        ThinkingLevel::Low => "low",
-        ThinkingLevel::Medium => "medium",
-        ThinkingLevel::High | ThinkingLevel::Xhigh => "high",
+        ThinkingLevel::Minimal => Ok("minimal"),
+        ThinkingLevel::Low => Ok("low"),
+        ThinkingLevel::Medium => Ok("medium"),
+        ThinkingLevel::High | ThinkingLevel::Xhigh => Ok("high"),
+        _ => Err("unsupported thinking level".into()),
     }
 }
 
@@ -231,12 +236,12 @@ fn to_openai_messages_with_options(
     model: &Model,
     context: &Context,
     encrypted_reasoning_prefix: Option<&str>,
-) -> Vec<Value> {
+) -> Result<Vec<Value>, String> {
     // Transform first (drop errored/aborted turns, synthesize tool results for
     // orphaned calls), then convert to OpenAI's role structure. Unlike Anthropic,
     // chat-completions allows consecutive same-role messages and standalone tool
     // messages, so no role-merging is needed.
-    let transformed = transform_messages(&context.messages);
+    let transformed = transform_messages(&context.messages)?;
     let mut out: Vec<Value> = Vec::new();
 
     // System prompt leads. It rides the `developer` role only when the model
@@ -260,44 +265,49 @@ fn to_openai_messages_with_options(
     for message in transformed {
         match message.as_ref() {
             Message::User(u) => {
-                if let Some(m) = openai_user_message(&u.content) {
+                if let Some(m) = openai_user_message(&u.content)? {
                     out.push(m);
                 }
             }
             Message::ToolResult(tr) => out.push(openai_tool_message(tr)),
             Message::Assistant(a) => {
                 if let Some(m) =
-                    openai_assistant_message_with_options(&a.content, encrypted_reasoning_prefix)
+                    openai_assistant_message_with_options(&a.content, encrypted_reasoning_prefix)?
                 {
                     out.push(m);
                 }
             }
+            _ => return Err("unsupported message variant".into()),
         }
     }
-    out
+    Ok(out)
 }
 
-fn openai_content_part(block: &InputContent) -> Value {
+fn openai_content_part(block: &InputContent) -> Result<Value, String> {
     match block {
-        InputContent::Text(t) => json!({ "type": "text", "text": t.text }),
-        InputContent::Image(i) => json!({
+        InputContent::Text(t) => Ok(json!({ "type": "text", "text": t.text })),
+        InputContent::Image(i) => Ok(json!({
             "type": "image_url",
             "image_url": { "url": format!("data:{};base64,{}", i.mime_type, i.data) },
-        }),
+        })),
+        _ => Err("unsupported input content variant".into()),
     }
 }
 
 /// Convert a user message. A bare string becomes `content: "<text>"`; blocks
 /// become a content-part array. An empty block array yields `None` (skipped).
-fn openai_user_message(content: &UserContent) -> Option<Value> {
+fn openai_user_message(content: &UserContent) -> Result<Option<Value>, String> {
     match content {
-        UserContent::Text(s) => Some(json!({ "role": "user", "content": s })),
+        UserContent::Text(s) => Ok(Some(json!({ "role": "user", "content": s }))),
         UserContent::Blocks(blocks) => {
             if blocks.is_empty() {
-                return None;
+                return Ok(None);
             }
-            let parts: Vec<Value> = blocks.iter().map(openai_content_part).collect();
-            Some(json!({ "role": "user", "content": parts }))
+            let parts: Vec<Value> = blocks
+                .iter()
+                .map(openai_content_part)
+                .collect::<Result<_, _>>()?;
+            Ok(Some(json!({ "role": "user", "content": parts })))
         }
     }
 }
@@ -333,7 +343,7 @@ fn openai_tool_message(tr: &ToolResultMessage) -> Value {
 fn openai_assistant_message_with_options(
     content: &[AssistantContent],
     encrypted_reasoning_prefix: Option<&str>,
-) -> Option<Value> {
+) -> Result<Option<Value>, String> {
     let mut text = String::new();
     let mut tool_calls: Vec<Value> = Vec::new();
     let mut reasoning_details = Vec::new();
@@ -370,10 +380,11 @@ fn openai_assistant_message_with_options(
                     "function": { "name": tc.name, "arguments": arguments },
                 }));
             }
+            _ => return Err("unsupported assistant content variant".into()),
         }
     }
     if text.is_empty() && tool_calls.is_empty() && reasoning_details.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut msg = serde_json::Map::new();
     msg.insert("role".to_string(), json!("assistant"));
@@ -395,7 +406,7 @@ fn openai_assistant_message_with_options(
             Value::Array(reasoning_details),
         );
     }
-    Some(Value::Object(msg))
+    Ok(Some(Value::Object(msg)))
 }
 
 // --- SSE decoding ------------------------------------------------------------
@@ -973,6 +984,7 @@ fn build_openai_request_body(
     reasoning: Option<ThinkingLevel>,
 ) -> Value {
     build_openai_request_body_with_options(model, context, options, reasoning, Some("fixture1:"))
+        .unwrap()
 }
 
 #[cfg(test)]

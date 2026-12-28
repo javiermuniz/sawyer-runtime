@@ -268,6 +268,7 @@ fn execute(scenario: Scenario, parallel: bool) -> Observed {
                     observed.failure = true;
                     return observed;
                 }
+                std::task::Poll::Ready(Some(_)) => panic!("unexpected runner output"),
                 std::task::Poll::Ready(None) => panic!("generated runner ended without terminal"),
                 std::task::Poll::Pending => {
                     let release = {

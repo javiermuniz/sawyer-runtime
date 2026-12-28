@@ -18,6 +18,7 @@ use std::{
 };
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Authorization {
     Granted(Box<Grant>),
     Waiting,
@@ -32,6 +33,7 @@ pub struct PreparationFailure {
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Completion {
     Context(Result<ContextAnswer, PreparationFailure>),
     ModelOverflow(ModelFailure),
@@ -60,6 +62,9 @@ pub struct NestedRequest {
 }
 
 /// The committed end of a nested call, for the tool that made the call.
+///
+/// Exhaustive by design: a wildcard arm can hide a new end that means an
+/// effect can exist.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NestedResult {
     /// The call ran. The checkpoint keeps the receipt, and only this value
@@ -74,6 +79,7 @@ pub enum NestedResult {
     Unknown { reason: String },
 }
 
+#[non_exhaustive]
 pub enum Frame<E> {
     /// Presentation-only delta/progress. Never used as model context or control.
     Output(E),
@@ -160,6 +166,7 @@ struct NoopObserver;
 impl RunnerObserver for NoopObserver {}
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Output<E> {
     /// The claim is durable. This runner has not reserved an effect yet.
     /// Plain attribution only, never the execution token. Hosts may reconcile

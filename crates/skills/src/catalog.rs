@@ -14,6 +14,7 @@ pub struct Descriptor {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DiagnosticKind {
     Load(SkillLoadError),
     Parse(ParseError),

@@ -39,6 +39,7 @@ pub(crate) struct Inputs {
     classify: fn(&AssistantMessage) -> FailureKind,
 }
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum InputsError {
     #[error("provider API {provider} does not match model API {model}")]
     ApiMismatch { provider: String, model: String },

@@ -44,6 +44,7 @@ pub struct Request<'a> {
     pub check: ToolCheck,
 }
 // Constructed by the injected host policy, not by controller scheduling.
+#[non_exhaustive]
 pub enum Decision {
     Allow {
         effect: EffectClass,

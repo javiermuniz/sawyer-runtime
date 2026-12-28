@@ -14,6 +14,7 @@ use crate::{
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Mode {
     Absent,
     Legacy,
@@ -26,6 +27,7 @@ pub enum Mode {
 /// Why an identity could not be reserved for Create. This observation carries
 /// no lease or authority; another caller may change it after refusal returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ExistingSession {
     LiveImage,
     DeletedImage,

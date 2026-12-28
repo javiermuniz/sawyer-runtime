@@ -297,7 +297,7 @@ fn converts_tool_loop_to_anthropic_messages() {
         tools: None,
     };
 
-    let messages = to_anthropic_messages(&context, None);
+    let messages = to_anthropic_messages(&context, None).unwrap();
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[0]["role"], "user");
     assert_eq!(messages[1]["role"], "assistant");
@@ -323,7 +323,8 @@ fn request_body_has_required_fields_and_thinking() {
         &context,
         &StreamOptions::default(),
         Some(crate::types::ThinkingLevel::High),
-    );
+    )
+    .unwrap();
     assert_eq!(body["model"], "claude");
     assert_eq!(body["stream"], true);
     assert!(body["messages"].is_array());
@@ -372,13 +373,15 @@ fn xhigh_gets_a_larger_budget_than_high() {
         &ctx,
         &StreamOptions::default(),
         Some(crate::types::ThinkingLevel::High),
-    );
+    )
+    .unwrap();
     let xhigh = build_request_body(
         &model,
         &ctx,
         &StreamOptions::default(),
         Some(crate::types::ThinkingLevel::Xhigh),
-    );
+    )
+    .unwrap();
     assert_eq!(high["thinking"]["budget_tokens"], 16384);
     assert_eq!(xhigh["thinking"]["budget_tokens"], 32768);
     // Xhigh is strictly larger, not collapsed onto High.
@@ -402,10 +405,11 @@ fn temperature_omitted_when_reasoning_enabled() {
         &ctx,
         &options,
         Some(crate::types::ThinkingLevel::Medium),
-    );
+    )
+    .unwrap();
     assert!(with_thinking.get("temperature").is_none());
     // Without reasoning: temperature passes through.
-    let no_thinking = build_request_body(&model, &ctx, &options, None);
+    let no_thinking = build_request_body(&model, &ctx, &options, None).unwrap();
     assert_eq!(no_thinking["temperature"], 0.7);
 }
 
@@ -432,7 +436,7 @@ fn cache_control_placed_on_system_tools_and_tail() {
         ]),
     };
     // Default retention is "short" -> caching enabled.
-    let body = build_request_body(&model, &context, &StreamOptions::default(), None);
+    let body = build_request_body(&model, &context, &StreamOptions::default(), None).unwrap();
 
     // System block carries the breakpoint.
     assert_eq!(body["system"][0]["type"], "text");
@@ -462,7 +466,7 @@ fn cache_control_disabled_for_none_retention() {
         cache_retention: Some(CacheRetention::None),
         ..Default::default()
     };
-    let body = build_request_body(&model, &context, &options, None);
+    let body = build_request_body(&model, &context, &options, None).unwrap();
     assert!(body["system"][0].get("cache_control").is_none());
     let msgs = body["messages"].as_array().expect("messages array");
     let last_block = msgs
@@ -483,7 +487,7 @@ fn transform_borrows_long_history_payloads() {
             })
         })
         .collect();
-    let transformed = transform_messages(&history);
+    let transformed = transform_messages(&history).unwrap();
     assert_eq!(transformed.len(), history.len());
     let mut copied = 0;
     for (source, result) in history.iter().zip(&transformed) {
@@ -521,7 +525,7 @@ fn synthesizes_tool_result_for_orphaned_tool_call() {
             ..Default::default()
         }),
     ];
-    let transformed = transform_messages(&messages);
+    let transformed = transform_messages(&messages).unwrap();
     // A synthetic error tool result is appended.
     match transformed.last().expect("synthetic result") {
         std::borrow::Cow::Owned(Message::ToolResult(tr)) => {
@@ -567,7 +571,7 @@ fn skips_errored_and_aborted_assistant_messages() {
             timestamp: 0,
         }),
     ];
-    let transformed = transform_messages(&messages);
+    let transformed = transform_messages(&messages).unwrap();
     // Both incomplete assistant turns are dropped; only the two user turns remain.
     assert_eq!(transformed.len(), 2);
     assert!(transformed

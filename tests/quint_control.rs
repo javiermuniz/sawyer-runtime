@@ -100,6 +100,7 @@ impl State<RuntimeDriver> for ModelState {
                 _ => 1,
             },
             Phase::Ready | Phase::Finishing => 3,
+            _ => anyhow::bail!("unexpected phase"),
         };
         Ok(Self {
             phase,

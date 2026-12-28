@@ -46,6 +46,9 @@ pub struct NestedCall {
 }
 
 /// The end of one nested call.
+///
+/// Exhaustive by design: a wildcard arm can hide a new end that means an
+/// effect can exist.
 #[derive(Clone, Debug)]
 pub enum NestedOutcome {
     /// The called tool ran and returned a known result.
@@ -79,6 +82,9 @@ pub struct ClosedCall {
 }
 
 /// The end of one nested call in the answer of [`NestedCalls::close`].
+///
+/// Exhaustive by design: a wildcard arm can hide a new end that means an
+/// effect can exist.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClosedEnd {
     /// The called tool ran and returned a known receipt. `error` is true when
@@ -96,6 +102,9 @@ pub enum ClosedEnd {
 
 /// One request of a tool on its handle, for a host that made the handle with
 /// [`NestedCalls::requests`]. The requests come in the order of the tool.
+///
+/// Exhaustive by design: only [`NestedCalls`] constructs requests, and the
+/// host must handle each variant.
 pub enum HandleRequest {
     Call(NestedCall),
     /// The tool makes no more nested calls. The host answers with the list

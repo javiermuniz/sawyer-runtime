@@ -613,6 +613,7 @@ fn run_case(case: Case, n: usize, parallel: bool) -> BTreeSet<&'static str> {
                     seen.lock().unwrap().insert("store_failure");
                     return seen.lock().unwrap().clone();
                 }
+                _ => panic!("unexpected runner output"),
             }
         }
         panic!("scripted runner exceeded observation bound");

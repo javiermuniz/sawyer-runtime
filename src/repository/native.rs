@@ -139,6 +139,7 @@ impl<T: IoTrace + 'static> FsOps for TracingFs<T> {
 /// Classification only, under the identity lease. A failed path check retains
 /// the source without a diagnostic; this is not hostile-path exclusion.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum SourceRemoval {
     /// The caller could not establish an owned source location. Import may
     /// proceed, but cleanup has no authority over this file.
@@ -185,6 +186,7 @@ pub struct SelectedSource {
 /// Classification made under the identity lease. Refusal releases that lease;
 /// callers must never use the observation to authorize a later write.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum CreateError {
     #[error("session already exists: {0:?}")]
     Exists(ExistingSession),
@@ -195,6 +197,7 @@ pub enum CreateError {
 /// Classified under the same identity lease as the open. An error releases
 /// that lease; it is an observation, not authority for a subsequent write.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum OpenError {
     #[error(transparent)]
     InvalidImage(Error),
@@ -963,6 +966,7 @@ impl<F: FsOps> Native<F> {
 
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Fault {
     Certification,
     PartialAppend,
@@ -1405,6 +1409,7 @@ pub fn read_header_footer(
 /// Provenance is observable so consumers/tests distinguish fallback from a
 /// checked hint. No creation-time policy belongs in this shared reader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ListTime {
     Footer(u64),
     File(u64),

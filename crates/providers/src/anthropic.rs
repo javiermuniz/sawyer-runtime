@@ -63,12 +63,16 @@ impl AnthropicProvider {
         options: StreamOptions,
         reasoning: Option<crate::types::ThinkingLevel>,
     ) -> AssistantMessageEventStream {
-        let body = build_request_body(model, context, &options, reasoning);
         let url = format!("{}/v1/messages", self.base_url);
+        let metadata = RequestMetadata::new(url, self.api(), &model.provider, &model.id);
+        let body = match build_request_body(model, context, &options, reasoning) {
+            Ok(body) => body,
+            Err(error) => return metadata.error_stream(error),
+        };
         stream_http(
             HttpRequest {
                 client: self.client.clone(),
-                metadata: RequestMetadata::new(url, self.api(), &model.provider, &model.id),
+                metadata,
                 body,
                 signal: options.signal,
                 timeout_ms: options.timeout_ms,
@@ -112,7 +116,7 @@ fn build_request_body(
     context: &Context,
     options: &StreamOptions,
     reasoning: Option<crate::types::ThinkingLevel>,
-) -> Value {
+) -> Result<Value, String> {
     let mut max_tokens = options
         .max_tokens
         .or(if model.max_tokens > 0 {
@@ -132,7 +136,7 @@ fn build_request_body(
         "model": model.id,
         "max_tokens": max_tokens,
         "stream": true,
-        "messages": to_anthropic_messages(context, cache_control.as_ref()),
+        "messages": to_anthropic_messages(context, cache_control.as_ref())?,
     });
     if let Some(system) = &context.system_prompt {
         if !system.is_empty() {
@@ -164,7 +168,7 @@ fn build_request_body(
         }
     }
     if let Some(level) = reasoning {
-        let budget = thinking_budget(level);
+        let budget = thinking_budget(level)?;
         // Anthropic requires max_tokens to exceed the thinking budget.
         let needed = budget + 1024;
         if max_tokens < needed {
@@ -180,7 +184,7 @@ fn build_request_body(
             "display": "summarized",
         });
     }
-    body
+    Ok(body)
 }
 
 /// Resolve the prompt-cache retention preference from explicit options.
@@ -211,17 +215,18 @@ fn cache_control_value(model: &Model, options: &StreamOptions) -> Option<Value> 
     })
 }
 
-fn thinking_budget(level: crate::types::ThinkingLevel) -> u64 {
+fn thinking_budget(level: crate::types::ThinkingLevel) -> Result<u64, String> {
     use crate::types::ThinkingLevel::*;
     match level {
-        Minimal => 1024,
-        Low => 2048,
-        Medium => 8192,
-        High => 16384,
+        Minimal => Ok(1024),
+        Low => Ok(2048),
+        Medium => Ok(8192),
+        High => Ok(16384),
         // Xhigh gets a distinctly larger budget than High so the strongest
         // reasoning level actually thinks harder (it previously collapsed onto
         // High's 16384).
-        Xhigh => 32768,
+        Xhigh => Ok(32768),
+        _ => Err("unsupported thinking level".into()),
     }
 }
 
@@ -250,22 +255,26 @@ fn to_anthropic_tools(tools: &[Tool], cache_control: Option<&Value>) -> Value {
     )
 }
 
-fn to_anthropic_messages(context: &Context, cache_control: Option<&Value>) -> Vec<Value> {
+fn to_anthropic_messages(
+    context: &Context,
+    cache_control: Option<&Value>,
+) -> Result<Vec<Value>, String> {
     // Drop errored or aborted assistant turns and synthesize tool_result
     // blocks for orphaned tool_use blocks before building Anthropic messages.
-    let transformed = transform_messages(&context.messages);
+    let transformed = transform_messages(&context.messages)?;
     let mut out: Vec<Value> = Vec::new();
     for message in transformed {
         match message.as_ref() {
             crate::types::Message::User(u) => {
-                append_role(&mut out, "user", user_blocks(&u.content))
+                append_role(&mut out, "user", user_blocks(&u.content)?)
             }
             crate::types::Message::ToolResult(tr) => {
-                append_role(&mut out, "user", vec![tool_result_block(tr)])
+                append_role(&mut out, "user", vec![tool_result_block(tr)?])
             }
             crate::types::Message::Assistant(a) => {
-                append_role(&mut out, "assistant", assistant_blocks(&a.content))
+                append_role(&mut out, "assistant", assistant_blocks(&a.content)?)
             }
+            _ => return Err("unsupported message variant".into()),
         }
     }
     // Place a cache breakpoint on the last block of the final message when it
@@ -286,7 +295,7 @@ fn to_anthropic_messages(context: &Context, cache_control: Option<&Value>) -> Ve
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Append `blocks` to the last message if it has the same role, else start a new
@@ -306,30 +315,31 @@ fn append_role(out: &mut Vec<Value>, role: &str, mut blocks: Vec<Value>) {
     out.push(json!({ "role": role, "content": blocks }));
 }
 
-fn input_block(block: &InputContent) -> Value {
+fn input_block(block: &InputContent) -> Result<Value, String> {
     match block {
-        InputContent::Text(t) => json!({ "type": "text", "text": t.text }),
-        InputContent::Image(i) => json!({
+        InputContent::Text(t) => Ok(json!({ "type": "text", "text": t.text })),
+        InputContent::Image(i) => Ok(json!({
             "type": "image",
             "source": { "type": "base64", "media_type": i.mime_type, "data": i.data },
-        }),
+        })),
+        _ => Err("unsupported input content variant".into()),
     }
 }
 
-fn user_blocks(content: &UserContent) -> Vec<Value> {
+fn user_blocks(content: &UserContent) -> Result<Vec<Value>, String> {
     match content {
         UserContent::Text(s) => {
             if s.is_empty() {
-                Vec::new()
+                Ok(Vec::new())
             } else {
-                vec![json!({ "type": "text", "text": s })]
+                Ok(vec![json!({ "type": "text", "text": s })])
             }
         }
         UserContent::Blocks(blocks) => blocks.iter().map(input_block).collect(),
     }
 }
 
-fn assistant_blocks(content: &[AssistantContent]) -> Vec<Value> {
+fn assistant_blocks(content: &[AssistantContent]) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
     for block in content {
         match block {
@@ -360,19 +370,24 @@ fn assistant_blocks(content: &[AssistantContent]) -> Vec<Value> {
                     "input": tc.arguments,
                 }));
             }
+            _ => return Err("unsupported assistant content variant".into()),
         }
     }
-    out
+    Ok(out)
 }
 
-fn tool_result_block(tr: &ToolResultMessage) -> Value {
-    let content: Vec<Value> = tr.content.iter().map(input_block).collect();
-    json!({
+fn tool_result_block(tr: &ToolResultMessage) -> Result<Value, String> {
+    let content: Vec<Value> = tr
+        .content
+        .iter()
+        .map(input_block)
+        .collect::<Result<_, _>>()?;
+    Ok(json!({
         "type": "tool_result",
         "tool_use_id": tr.tool_call_id,
         "content": content,
         "is_error": tr.is_error,
-    })
+    }))
 }
 
 // --- SSE decoding ------------------------------------------------------------

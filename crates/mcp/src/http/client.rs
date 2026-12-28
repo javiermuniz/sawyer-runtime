@@ -71,6 +71,7 @@ impl Default for Config {
     }
 }
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("invalid MCP connection configuration")]
     Configuration,

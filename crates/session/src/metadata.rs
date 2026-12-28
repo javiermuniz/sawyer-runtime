@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 /// Metadata record kinds that can attach to the active session chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MetadataUpdate {
     SessionInfo {
         id: String,
@@ -35,6 +36,7 @@ pub enum MetadataUpdate {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum MetadataError {
     #[error("metadata entry needs an unused, nonempty id: {0}")]
     DuplicateId(String),

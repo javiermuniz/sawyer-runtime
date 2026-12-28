@@ -17,6 +17,7 @@ pub struct SkillDocument {
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SkillLoadError {
     #[error("unknown skill: {0}")]
     NotFound(String),

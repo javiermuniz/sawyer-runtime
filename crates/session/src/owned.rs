@@ -41,6 +41,7 @@ pub struct Initial {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ServiceError {
     #[error("session {identity} was not found in {folder}")]
     NotFound { identity: String, folder: PathBuf },
@@ -96,6 +97,7 @@ fn open_error(identity: &str, error: native::OpenError) -> ServiceError {
             problem: error.to_string(),
         },
         native::OpenError::Failure(error) => ServiceError::Runtime(error),
+        other => ServiceError::Runtime(Error::Storage(other.to_string())),
     }
 }
 
@@ -117,7 +119,11 @@ fn create_error(identity: &str, error: CreateError) -> ServiceError {
                 identity: identity.into(),
                 problem,
             },
+            other => ServiceError::Runtime(Error::Operation(format!(
+                "session already exists: {other:?}"
+            ))),
         },
+        other => ServiceError::Runtime(Error::Storage(other.to_string())),
     }
 }
 
@@ -467,6 +473,11 @@ impl SessionService {
                     "session did not open ready".into(),
                 )))
             }
+            _ => {
+                return Err(ServiceError::Runtime(Error::Operation(
+                    "session did not open ready".into(),
+                )))
+            }
         }
         Ok(repo)
     }
@@ -551,6 +562,7 @@ mod platform_tests;
 /// Receiver errors carry no downloaded strings. Only a local filesystem error
 /// retains detail; validators and the existing-image classifier can quote data.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum InstallError {
     Invalid,
     Exists,
@@ -582,6 +594,7 @@ impl ServiceError {
                 RuntimeError::Storage(error) => Safe::LocalIo(error),
                 RuntimeError::Schema(_) | RuntimeError::Operation(_) => Safe::Invalid,
                 RuntimeError::Admission | RuntimeError::StaleOwner => Safe::Refused,
+                _ => Safe::Refused,
             },
             ServiceError::NotFound { .. }
             | ServiceError::SourceFolder { .. }

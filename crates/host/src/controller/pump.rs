@@ -678,10 +678,19 @@ impl<'a> Observation<'a> {
                             },
                         }
                     }
-                    Terminal::Failed(error) if !state.end.failure_shown() => {
-                        yield AgentEvent::RunError { error };
+                    Terminal::Budget | Terminal::Completed | Terminal::Cancelled => {}
+                    Terminal::Failed(error) => {
+                        if !state.end.failure_shown() {
+                            yield AgentEvent::RunError { error };
+                        }
                     }
-                    _ => {}
+                    _ => {
+                        if !state.end.failure_shown() {
+                            yield AgentEvent::RunError {
+                                error: "unsupported terminal outcome".into(),
+                            };
+                        }
+                    }
                 }
             }
             match state.presentation.end(cp) {
@@ -762,6 +771,7 @@ impl Invocation {
                             break;
                         }
                     }
+                    _ => Err("unsupported runner output".to_string())?,
                 }
             }
         }

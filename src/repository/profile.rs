@@ -44,6 +44,7 @@ pub struct Format {
 /// ImportCallOnly retains surviving source bytes without a later obligation,
 /// so it forbids Erase and Delete, including absent and damaged-image paths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SourceCleanup {
     RetryAtOpen,
     ImportCallOnly,

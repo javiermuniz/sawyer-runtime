@@ -36,6 +36,7 @@ pub enum VisitAction {
 
 /// Wire encoding kind of a host namespace value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NamespaceValueKind {
     Json,
     Text { bytes: usize, chunks: usize },
@@ -458,6 +459,7 @@ pub(crate) fn snapshot_with_count(
 }
 /// Encoding errors discard the stage. Storage errors fence the repository.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum SnapshotError {
     #[error(transparent)]
     Encode(CodecError),

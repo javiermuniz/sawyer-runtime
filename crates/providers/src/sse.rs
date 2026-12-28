@@ -47,6 +47,10 @@ impl RequestMetadata {
         self.stopped(StopReason::Error, message)
     }
 
+    pub(crate) fn error_stream(self: Arc<Self>, message: String) -> AssistantMessageEventStream {
+        AssistantMessageEventStream::new(futures::stream::once(async move { self.error(message) }))
+    }
+
     fn stopped(&self, reason: StopReason, message: String) -> E {
         E::Error {
             reason,
@@ -66,7 +70,7 @@ impl RequestMetadata {
 /// results for orphaned tool calls so every `tool_use` has a `tool_result`.
 pub(crate) fn transform_messages<'a>(
     messages: impl IntoIterator<Item = &'a Message>,
-) -> Vec<Cow<'a, Message>> {
+) -> Result<Vec<Cow<'a, Message>>, String> {
     let mut result = Vec::new();
     let mut pending = Vec::new();
     let mut existing = HashSet::new();
@@ -95,12 +99,13 @@ pub(crate) fn transform_messages<'a>(
                 // for any still-orphaned calls before pushing it.
                 flush_synthetic(&mut pending, &mut existing, &mut result);
             }
+            _ => return Err("unsupported message variant".into()),
         }
         result.push(Cow::Borrowed(msg));
     }
     // A conversation ending on unresolved tool calls gets synthetic results too.
     flush_synthetic(&mut pending, &mut existing, &mut result);
-    result
+    Ok(result)
 }
 
 /// Splits an SSE byte stream into event blocks.

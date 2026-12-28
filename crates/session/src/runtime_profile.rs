@@ -335,6 +335,7 @@ pub fn prepare_edit(
             archive::prepare_retract(cp, settings, principal).map_err(Into::into)
         }
         HistoryEdit::Clear(HistoryDisposition::Erase) => Err(Error::Operation(LOSSLESS.into())),
+        _ => Err(Error::Operation("unsupported history edit".into())),
     }
 }
 

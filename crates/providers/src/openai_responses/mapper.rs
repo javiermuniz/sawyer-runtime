@@ -294,7 +294,7 @@ impl<'a> Mapper<'a> {
             return Ok(Vec::new());
         }
         match self.positions.binary_search(&(index, part)) {
-            Ok(content_index) => Ok(self.append(content_index, delta)),
+            Ok(content_index) => self.append(content_index, delta),
             // A new part can also introduce empty blocks before it.
             Err(_) => self.refresh(index, first),
         }
@@ -302,26 +302,27 @@ impl<'a> Mapper<'a> {
 
     // Both the replay string and the published block grow by the same suffix.
     // No earlier byte or block can change on this path.
-    fn append(&mut self, content_index: usize, delta: String) -> Vec<E> {
+    fn append(&mut self, content_index: usize, delta: String) -> Result<Vec<E>, String> {
         if delta.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         match &mut self.message.content[content_index] {
             AssistantContent::Text(t) => {
                 t.text.push_str(&delta);
-                vec![E::TextDelta {
+                Ok(vec![E::TextDelta {
                     content_index,
                     delta,
-                }]
+                }])
             }
             AssistantContent::Thinking(t) => {
                 t.thinking.push_str(&delta);
-                vec![E::ThinkingDelta {
+                Ok(vec![E::ThinkingDelta {
                     content_index,
                     delta,
-                }]
+                }])
             }
-            AssistantContent::ToolCall(_) => Vec::new(),
+            AssistantContent::ToolCall(_) => Ok(Vec::new()),
+            _ => Err("unsupported assistant content variant".into()),
         }
     }
 
@@ -387,6 +388,7 @@ impl<'a> Mapper<'a> {
                         tool_call: t.clone(),
                     }
                 }
+                _ => return Err("unsupported assistant content variant".into()),
             });
         }
         // Attach replay only to Done, not to incremental partial messages.

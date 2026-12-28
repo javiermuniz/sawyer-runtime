@@ -68,6 +68,7 @@ pub struct Scan {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Kind {
     UserText,
     AssistantText,
