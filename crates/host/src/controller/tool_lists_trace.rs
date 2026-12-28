@@ -229,6 +229,11 @@ struct Began {
     epoch: u64,
     at: u64,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+struct UnrunEnded {
+    nested: bool,
+    call: usize,
+}
 /// The variable `l` of tool_list.qnt. The driver compares actual starts and
 /// refusals, not the gate history or the fields of the fault modules.
 /// `checks` gives `checked` for each reservation and start.
@@ -244,6 +249,9 @@ struct ListState {
     kids_begun: BTreeSet<usize>,
     unrun: BTreeSet<usize>,
     kids_unrun: BTreeSet<usize>,
+    unrun_causes: BTreeMap<usize, String>,
+    kids_unrun_causes: BTreeMap<usize, String>,
+    unrun_ended: BTreeSet<UnrunEnded>,
     requests: Vec<Requested>,
     answers: Vec<Answered>,
     reserved: Vec<Reserved>,
@@ -272,6 +280,10 @@ struct ListDriver {
     /// The calls with a dispatch reservation that the controller did not
     /// start: a nested call or a model call, and its number.
     unrun: BTreeSet<(bool, usize)>,
+    /// The stable cause code for each call that did not start.
+    unrun_causes: BTreeMap<(bool, usize), String>,
+    /// The calls that committed their not_run receipt.
+    unrun_ended: BTreeSet<UnrunEnded>,
     /// The result that the controller gave for such a call. The kernel
     /// takes it in the step that ends the call.
     results: BTreeMap<(bool, usize), ToolOutcome>,
@@ -302,6 +314,8 @@ impl ListDriver {
             policy,
             starts,
             unrun: BTreeSet::new(),
+            unrun_causes: BTreeMap::new(),
+            unrun_ended: BTreeSet::new(),
             results: BTreeMap::new(),
             executing: vec![],
             before_seal: BTreeMap::new(),
@@ -537,10 +551,12 @@ impl ListDriver {
                 } else {
                     dispatch::NotRun::Sealed
                 };
-                let named = matches!(&outcome, ToolOutcome::Completed { value, error: true, .. }
-                    if value.to_string().contains(cause.text()));
+                let named = matches!(&outcome, ToolOutcome::NotRun { value, code }
+                    if *code == cause.code() && value.to_string().contains(cause.text()));
                 anyhow::ensure!(named, "the result {outcome:?} does not name {cause:?}");
                 self.unrun.insert((nested, call));
+                self.unrun_causes
+                    .insert((nested, call), cause.code().as_str().to_owned());
                 self.results.insert((nested, call), outcome);
                 self.nested.count(match cause {
                     dispatch::NotRun::ListChanged => "NotRunAfterChange",
@@ -578,8 +594,17 @@ impl ListDriver {
             None
         };
         match given {
-            Some(outcome) if nested => self.nested.complete_with(call, outcome),
-            Some(outcome) => self.nested.parent_end_with(call, outcome),
+            Some(outcome) if nested => {
+                self.unrun_ended.insert(UnrunEnded { nested: true, call });
+                self.nested.complete_with(call, outcome)
+            }
+            Some(outcome) => {
+                self.unrun_ended.insert(UnrunEnded {
+                    nested: false,
+                    call,
+                });
+                self.nested.parent_end_with(call, outcome)
+            }
             None => self.nested.apply_step(step),
         }
     }
@@ -794,6 +819,22 @@ impl ListState {
             let calls = d.unrun.iter().filter(move |(kind, _)| *kind == nested);
             calls.map(|(_, call)| *call).collect()
         };
+        let unrun_causes = (0..2)
+            .map(|p| {
+                (
+                    p,
+                    d.unrun_causes.get(&(false, p)).cloned().unwrap_or_default(),
+                )
+            })
+            .collect();
+        let kids_unrun_causes = (0..SLOTS)
+            .map(|c| {
+                (
+                    c,
+                    d.unrun_causes.get(&(true, c)).cloned().unwrap_or_default(),
+                )
+            })
+            .collect();
         Ok(Self {
             first,
             version,
@@ -804,6 +845,9 @@ impl ListState {
             kids_begun: begun(true),
             unrun: unrun(false),
             kids_unrun: unrun(true),
+            unrun_causes,
+            kids_unrun_causes,
+            unrun_ended: d.unrun_ended.clone(),
             requests: d.requests.clone(),
             answers,
             reserved,

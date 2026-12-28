@@ -107,6 +107,7 @@ fn describe(outcome: NestedOutcome) -> String {
             };
             format!("{text} error={error}")
         }
+        NestedOutcome::NotRun { code, text } => format!("not_run {code}: {text}"),
         NestedOutcome::Skipped { code, text } => format!("{code}: {text}"),
         NestedOutcome::Unknown { reason } => format!("unknown: {reason}"),
     }
@@ -530,6 +531,190 @@ fn a_run_with_no_nested_call_has_the_stored_form_of_v0_2_0() {
     assert_eq!(stored("nested.json", paths(&["a.txt"])), 1);
 }
 
+/// `tests/compat/check-v0.5.1-reader.sh` gives the checkpoints and messages of
+/// this test to the reader of tag v0.5.1. That reader reads the session with
+/// no call that did not run, and it refuses each session that has one.
+#[test]
+fn a_run_with_no_not_run_call_has_the_stored_form_of_v0_5_1() {
+    let write_file = |name: &str, bytes: Vec<u8>| {
+        if let Some(directory) = std::env::var_os("V060_SESSIONS") {
+            let file = std::path::Path::new(&directory).join(name);
+            std::fs::write(file, bytes).unwrap();
+        }
+    };
+
+    // 1. A real run with a model call and a nested call, and no not_run call.
+    let f = fixture(
+        paths(&["a.txt"]),
+        Order::OneAtATime,
+        ToolExecutionMode::Parallel,
+        "read",
+    );
+    f.run();
+    let plain = f.runtime.snapshot_shared().unwrap();
+    crate::codec::validate_checkpoint(None, &plain).unwrap();
+    write_file("plain.json", serde_json::to_vec(&*plain).unwrap());
+    let plain_messages: Vec<_> = plain.messages.iter().collect();
+    write_file(
+        "messages-plain.json",
+        serde_json::to_vec(&plain_messages).unwrap(),
+    );
+
+    // 2. A real run with a sealed nested call that did not run.
+    let (f, _aborted, _release) = closing(Before::Seal, Ending::Stopped);
+    let mut run = f.start();
+    assert!(!run.settle());
+    f.policy
+        .question
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(())
+        .unwrap();
+    assert!(run.settle());
+    let sealed_cp = f.runtime.snapshot_shared().unwrap();
+    crate::codec::validate_checkpoint(None, &sealed_cp).unwrap();
+    let sealed_messages: Vec<_> = sealed_cp.messages.iter().collect();
+    assert!(sealed_messages.iter().any(|message| {
+        sawyer_runtime::protocol::nested_calls(message)
+            .unwrap()
+            .iter()
+            .any(|summary| {
+                summary.end == sawyer_runtime::protocol::NestedEnd::NotRun(NotRunCode::ParentSealed)
+            })
+    }));
+    write_file(
+        "messages-not-run-nested.json",
+        serde_json::to_vec(&sealed_messages).unwrap(),
+    );
+
+    // 3. A live checkpoint with NestedState::NotRun still in `nested`.
+    let mut live_nested = Checkpoint::new(
+        Id("v060-nested".into()),
+        "scope".into(),
+        vec![],
+        Limits::default(),
+    );
+    let owner = live_nested.claim_owner().unwrap();
+    let Effect::Model { operation, .. } = live_nested.request_model(&owner).unwrap() else {
+        panic!("expected model effect");
+    };
+    live_nested
+        .model_result(
+            &operation,
+            ModelResult {
+                message: sawyer_runtime::protocol::Message {
+                    id: Id("assistant".into()),
+                    role: Role::Assistant,
+                    content: vec![Content::ToolCall(Call {
+                        id: Id("parent".into()),
+                        name: "script".into(),
+                        arguments: Arguments::Complete(json!({})),
+                        metadata: Default::default(),
+                    })],
+                    metadata: Default::default(),
+                },
+                usage: Value::Null,
+                truncated: false,
+            },
+        )
+        .unwrap();
+    let parent_dispatch = sawyer_runtime::conformance::calls::run_next(
+        &mut (&mut live_nested, &owner),
+        EffectClass::NonIdempotent,
+        true,
+    );
+    live_nested
+        .nest_call(
+            &parent_dispatch,
+            "read".into(),
+            Arguments::Complete(json!({})),
+        )
+        .unwrap();
+    let child_dispatch = sawyer_runtime::conformance::calls::run_next(
+        &mut (&mut live_nested, &owner),
+        EffectClass::NonIdempotent,
+        true,
+    );
+    assert!(live_nested
+        .tool_result(
+            &child_dispatch,
+            ToolOutcome::NotRun {
+                value: json!("not run"),
+                code: NotRunCode::ParentSealed,
+            },
+        )
+        .unwrap());
+    live_nested.validate().unwrap();
+    assert!(matches!(
+        live_nested.nested[0].state,
+        NestedState::NotRun(NotRunCode::ParentSealed)
+    ));
+    write_file(
+        "not-run-nested.json",
+        serde_json::to_vec(&live_nested).unwrap(),
+    );
+
+    // 4. A live checkpoint with ToolOutcome::NotRun in `tools`.
+    let mut live_model = Checkpoint::new(
+        Id("v060-model".into()),
+        "scope".into(),
+        vec![],
+        Limits::default(),
+    );
+    let owner = live_model.claim_owner().unwrap();
+    let Effect::Model { operation, .. } = live_model.request_model(&owner).unwrap() else {
+        panic!("expected model effect");
+    };
+    live_model
+        .model_result(
+            &operation,
+            ModelResult {
+                message: sawyer_runtime::protocol::Message {
+                    id: Id("assistant".into()),
+                    role: Role::Assistant,
+                    content: vec![Content::ToolCall(Call {
+                        id: Id("call".into()),
+                        name: "write".into(),
+                        arguments: Arguments::Complete(json!({})),
+                        metadata: Default::default(),
+                    })],
+                    metadata: Default::default(),
+                },
+                usage: Value::Null,
+                truncated: false,
+            },
+        )
+        .unwrap();
+    let dispatch = sawyer_runtime::conformance::calls::run_next(
+        &mut (&mut live_model, &owner),
+        EffectClass::NonIdempotent,
+        true,
+    );
+    assert!(live_model
+        .tool_result(
+            &dispatch,
+            ToolOutcome::NotRun {
+                value: json!("The tool did not run because the tool list changed."),
+                code: NotRunCode::ListChanged,
+            },
+        )
+        .unwrap());
+    live_model.validate().unwrap();
+    assert!(matches!(
+        live_model.tools[0].state,
+        ToolState::Done(ToolOutcome::NotRun {
+            code: NotRunCode::ListChanged,
+            ..
+        })
+    ));
+    write_file(
+        "not-run-model.json",
+        serde_json::to_vec(&live_model).unwrap(),
+    );
+}
+
 #[test]
 fn a_nested_call_of_an_unknown_tool_is_refused_before_the_policy() {
     let f = fixture(
@@ -557,7 +742,7 @@ fn a_nested_grant_that_the_verifier_refuses_does_not_run_the_tool() {
     );
     let wire = f.run();
     let result = script_result(&wire);
-    assert!(result.ends_with("error=true"), "{result}");
+    assert!(result.starts_with("not_run mismatch: "), "{result}");
     assert!(f.read_calls().is_empty());
     assert_eq!(f.host.dispatch.diagnostics.mismatches(), 1);
 }
@@ -1279,11 +1464,13 @@ fn a_seal_blocks_late_approval_but_only_close_aborts_the_running_tool() {
     let trace = f.starts();
     assert_eq!(
         trace[1],
-        "The parent stopped new calls before this tool started. error=true"
+        "not_run parent_sealed: The parent stopped new calls before this tool started."
     );
     assert_eq!(trace[2], stored_list(&f));
     assert_eq!(trace[3], trace[2]);
-    assert!(trace[2].ends_with(r#"call.3 read {"path":"ask.txt"} Completed { error: true }"#));
+    assert!(
+        trace[2].ends_with(r#"call.3 read {"path":"ask.txt"} NotRun { code: "parent_sealed" }"#)
+    );
     assert_eq!(f.host.dispatch.diagnostics.mismatches(), 0);
 }
 

@@ -50,7 +50,7 @@ module tool_list_protocol {
   const FAULT: str
   // Each constant of the nested model is one old rule. All are off here.
   // `nested_gen.py` writes this list, and the gate checks it.
-  import nested_protocol(SKIP_GRANT=false,RUN_DENIED=false,IGNORE_BARRIER=false,IGNORE_PAUSE=false,IGNORE_PARENT=false,KEEP_UNSTARTED=false,END_WITH_RUNNING=false,KEEP_PARENT=false,EARLY_UNKNOWN=false,IGNORE_UNKNOWN=false,WAIT_FOR_SIBLING=false,REPLAY_ON_RESTART=false,ACCEPT_STALE=false,IGNORE_ORDER=false,PARENT_SCOPE=false,WAIT_EXCLUSIVE=false,NO_NEST_LIMIT=false,EARLY_RECONCILE=false,CLOSE_WAITS=false,ABORT_IS_DONE=false,SILENT_RECOVERY=false,RECONCILE_PARENT=false,DROP_HELD=false,ABORT_BEFORE_CLOSE=false,RECONCILE_RUNNING=false,LIST_BY_TOOL=false,LIST_FROM_LOG=false,REFUSE_EXCLUSIVE=false,INHERIT_MODE=false,BESIDE_NESTED=false,BESIDE_MODEL=false,START_NESTED_BESIDE=false,START_MODEL_BESIDE=false,WAITS_UNGRANTED=false,LATER_FIRST=false,BESIDE_CLOSED=false,ABORT_ON_SEAL=false,LIST_AT_CLOSE=false,POLICY_CHANGES=2) as rt from "./nested"
+  import nested_protocol(SKIP_GRANT=false,RUN_DENIED=false,IGNORE_BARRIER=false,IGNORE_PAUSE=false,IGNORE_PARENT=false,KEEP_UNSTARTED=false,END_WITH_RUNNING=false,KEEP_PARENT=false,EARLY_UNKNOWN=false,IGNORE_UNKNOWN=false,WAIT_FOR_SIBLING=false,REPLAY_ON_RESTART=false,ACCEPT_STALE=false,IGNORE_ORDER=false,PARENT_SCOPE=false,WAIT_EXCLUSIVE=false,NO_NEST_LIMIT=false,EARLY_RECONCILE=false,CLOSE_WAITS=false,ABORT_IS_DONE=false,SILENT_RECOVERY=false,RECONCILE_PARENT=false,DROP_HELD=false,ABORT_BEFORE_CLOSE=false,RECONCILE_RUNNING=false,LIST_BY_TOOL=false,LIST_FROM_LOG=false,REFUSE_EXCLUSIVE=false,INHERIT_MODE=false,BESIDE_NESTED=false,BESIDE_MODEL=false,START_NESTED_BESIDE=false,START_MODEL_BESIDE=false,START_BESIDE_UNKNOWN=false,WAITS_UNGRANTED=false,LATER_FIRST=false,BESIDE_CLOSED=false,ABORT_ON_SEAL=false,LIST_AT_CLOSE=false,NOT_RUN_AS_ERROR=false,POLICY_CHANGES=2) as rt from "./nested"
   // The tools. "kept": each list has it, with one implementation. "removed":
   // only the complete list has it, and the reduced list withholds it.
   // "swapped": each list has a tool with this name, and each list has its
@@ -96,13 +96,17 @@ module tool_list_protocol {
   // early: reservations that the faulty controller checked before the seal.
   type State = {first:int, version:int, text:int, names:int->str, kids:int->str,
     dispatched:int->int, begun:Set[int], kidsBegun:Set[int], beganAt:int->int,
-    unrun:Set[int], kidsUnrun:Set[int], gates:Set[{call:int, sealed:bool}], early:Set[int],
+    unrun:Set[int], kidsUnrun:Set[int], unrunCauses:int->str, kidsUnrunCauses:int->str,
+    unrunEnded:Set[{nested:bool, call:int}],
+    gates:Set[{call:int, sealed:bool}], early:Set[int],
     requests:List[Request], answers:List[Answered], reserved:List[Reserved],
     starts:List[Began], checks:List[Checked]}
   var l: State
   pure def empty(first:int):State = {first:first,version:0,text:0,names:rt::CALLS.mapBy(_=>"kept"),
     kids:rt::SLOTS.mapBy(_=>"kept"),dispatched:rt::CALLS.mapBy(_=>0),begun:Set(),kidsBegun:Set(),
-    beganAt:rt::CALLS.mapBy(_=>0),unrun:Set(),kidsUnrun:Set(),gates:Set(),early:Set(),requests:[{version:0,tools:first,text:first}],answers:[],reserved:[],
+    beganAt:rt::CALLS.mapBy(_=>0),unrun:Set(),kidsUnrun:Set(),
+    unrunCauses:rt::CALLS.mapBy(_=>""),kidsUnrunCauses:rt::SLOTS.mapBy(_=>""),unrunEnded:Set(),
+    gates:Set(),early:Set(),requests:[{version:0,tools:first,text:first}],answers:[],reserved:[],
     starts:[],checks:[]}
   // The run starts with a model request. It has the first list.
   action initWith(first:int,exclusive0:bool,exclusive1:bool):bool = all {rt::initWith(exclusive0,exclusive1),l'=empty(first)}
@@ -206,8 +210,9 @@ module tool_list_protocol {
     nondet g=rt::modelOffers(p).oneOf()
     ModelAnswer(g,kind)
   }
-  // The kernel refuses the reservation while an exclusive nested call runs:
-  // `rt::ModelReserve` changes nothing then, and the lists keep their state.
+  // The kernel refuses the reservation while an exclusive nested call runs or
+  // has an unknown result: `rt::ModelReserve` changes nothing then, and the
+  // lists keep their state.
   action ModelReserve(p:int):bool = all {rt::ModelReserve(p),
     l'=if(not(rt::canModelReserve(p))) l else l.with("dispatched",l.dispatched.set(p,rt::round.policy))
       .with("reserved",l.reserved.append({nested:false,call:p,name:l.names.get(p),
@@ -230,8 +235,10 @@ module tool_list_protocol {
     val name=l.names.get(p)
     val grant=rt::round.approvals.get(p)
     val list=if(FAULT=="latest_at_start") current else used(grant.policy,false,0)
+    val cause=if(grant.policy!=rt::round.policy) "list_changed" else "interrupted"
     all {begins(p),rt::Idle,
       l'=if(late(grant.policy,grant.epoch)) l.with("unrun",l.unrun.union(Set(p)))
+          .with("unrunCauses",l.unrunCauses.set(p,cause))
         else l.with("begun",l.begun.union(Set(p))).with("beganAt",l.beganAt.set(p,l.version))
           .with("starts",l.starts.append({nested:false,call:p,name:name,impl:entry(list,name),checked:checkedBy(grant.ticket),
             grant:grant.policy,revision:rt::round.policy,epoch:grant.epoch,at:rt::round.epoch}))}
@@ -275,8 +282,12 @@ module tool_list_protocol {
     val stale=late(k.grant.policy,k.grant.epoch)
     val checked=if(stale) l else l.with("gates",l.gates.union(Set({call:c,sealed:rt::sealed(k.parent)})))
     val allowed=rt::startAllowed(c) or FAULT=="ignore_seal" or l.early.contains(c)
+    val cause=if(k.grant.policy!=rt::round.policy) "list_changed"
+      else if(k.grant.epoch!=rt::round.epoch) "interrupted"
+      else "parent_sealed"
     all {kidBegins(c),rt::Idle,
       l'=if(stale or not(allowed)) checked.with("kidsUnrun",l.kidsUnrun.union(Set(c)))
+          .with("kidsUnrunCauses",l.kidsUnrunCauses.set(c,cause))
         else checked.with("kidsBegun",l.kidsBegun.union(Set(c)))
           .with("starts",l.starts.append({nested:true,call:c,name:name,impl:entry(list,name),checked:checkedBy(k.grant.ticket),
             grant:k.grant.policy,revision:rt::round.policy,epoch:k.grant.epoch,at:rt::round.epoch}))}
@@ -287,16 +298,30 @@ module tool_list_protocol {
   // The controller gives the result "not run" to a call that it did not
   // start. The result is a known result. The action and the progress
   // invariant read this one definition.
-  // Old rule: the controller gave no result for such a call.
+  // Old rules: the controller gave no result, or gave the end of a tool error.
   def ends(p:int):bool = l.unrun.contains(p) and rt::runs(p) and FAULT!="hold_unrun"
   def kidEnds(c:int):bool = l.kidsUnrun.contains(c) and rt::status(c)=="running" and FAULT!="hold_unrun"
     and not(FAULT=="lose_sealed" and l.gates.contains({call:c,sealed:true}))
   // The steps of a tool that started, and the end of a call that the
   // controller did not start.
-  action Complete(c:int,gave:bool):bool = all {l.kidsBegun.contains(c) or (gave and kidEnds(c)),rt::Complete(c,gave),keep}
+  action Complete(c:int,gave:bool):bool = all {
+    l.kidsBegun.contains(c) or (gave and kidEnds(c)),
+    if(l.kidsBegun.contains(c)) all {rt::Complete(c,gave),keep}
+    else all {
+      if(FAULT=="not_run_as_error") rt::Complete(c,true) else rt::NotRunNested(c),
+      l'=l.with("unrunEnded",l.unrunEnded.union(Set({nested:true,call:c})))
+    }
+  }
   action Close(p:int):bool = all {l.begun.contains(p),rt::Close(p),keep}
   action ToolEnds(p:int):bool = all {l.begun.contains(p),rt::ToolEnds(p),keep}
-  action ParentEnd(p:int,known:bool):bool = all {l.begun.contains(p) or (known and ends(p)),rt::ParentEnd(p,known),keep}
+  action ParentEnd(p:int,known:bool):bool = all {
+    l.begun.contains(p) or (known and ends(p)),
+    if(l.begun.contains(p)) all {rt::ParentEnd(p,known),keep}
+    else all {
+      if(FAULT=="not_run_as_error") rt::ParentEnd(p,true) else rt::NotRunParent(p),
+      l'=l.with("unrunEnded",l.unrunEnded.union(Set({nested:false,call:p})))
+    }
+  }
   // The steps of nested.qnt that read no list.
   action Reconcile(p:int):bool = all {rt::Reconcile(p),keep}
   action ReconcileNested(c:int):bool = all {rt::ReconcileNested(c),keep}
@@ -418,7 +443,11 @@ module tool_list_protocol {
   // A later seal cannot change the decision at an earlier entry.
   val NoStartAfterSeal = l.gates.forall(g=>not(g.sealed) or l.kidsUnrun.contains(g.call))
   val SealIsLocal = l.gates.forall(g=>g.sealed or l.kidsBegun.contains(g.call))
-  val ListSafe = NoStartAfterSeal and SealIsLocal and DispatchInCurrentList and GrantOfCurrentList and StartedAsChecked and OneStartPerDispatch
+  // A call that the controller did not start gets the known end "not_run",
+  // not the end "done" of a tool that ran.
+  val UnrunHasOwnEnd = l.unrunEnded.forall(e=>
+    if(e.nested) rt::status(e.call)=="not_run" else rt::tool(e.call).status=="not_run")
+  val ListSafe = NoStartAfterSeal and SealIsLocal and UnrunHasOwnEnd and DispatchInCurrentList and GrantOfCurrentList and StartedAsChecked and OneStartPerDispatch
     and StartWhileGrantBinds and UnrunGetsEnd
     and RequestShowsItsList and RequestIsOneList and RefusedOnlyIfAbsent and CauseTellsWithheld
     and GrantedOnlyIfPresent and OfferedGetsAnswer
@@ -439,21 +468,23 @@ module tool_list_protocol {
   action kidGranted(c:int):bool = Authorize(c).then(AnswerCurrent(c,0))
   action kidBegun(c:int):bool = kidGranted(c).then(Reserve(c)).then(BeginNested(c))
   // A seal between reservation and entry must refuse the tool. The known
-  // receipt releases the exclusive reservation for the next model call.
+  // "not_run" receipt releases the exclusive reservation for the next model call.
   pure val MISSED_SEAL = Set("ignore_seal","reserve_only").contains(FAULT)
   run sealReservedTest = called(0,"kept","kept").then(begun(0)).then(Nest(0,true,"kept"))
     .then(kidGranted(0)).then(Reserve(0)).then(Seal(0)).then(BeginNested(0))
     .expect(NoStartAfterSeal==not(MISSED_SEAL) and UnrunGetsEnd==(FAULT!="lose_sealed")
-      and l.kidsBegun.contains(0)==MISSED_SEAL)
+      and l.kidsBegun.contains(0)==MISSED_SEAL
+      and (MISSED_SEAL or l.kidsUnrunCauses.get(0)=="parent_sealed"))
     .then(if(FAULT=="lose_sealed") Idle else Complete(0,true).then(ParentEnd(0,true)).then(begun(1)))
-    .expect(FAULT=="lose_sealed" or (status(0)=="done" and l.begun.contains(1)))
+    .expect(FAULT=="lose_sealed" or (UnrunHasOwnEnd==(FAULT!="not_run_as_error")
+      and (MISSED_SEAL or FAULT=="not_run_as_error" or status(0)=="not_run") and l.begun.contains(1)))
   // A second parent can start a tool after the seal. The sealed parent
   // can still get a dispatch after approval, but its tool does not start.
   run sealLocalTest = called(0,"kept","kept").then(begun(0)).then(begun(1))
     .then(Nest(0,false,"kept")).then(Authorize(0)).then(Seal(0)).then(AnswerCurrent(0,0))
     .then(Reserve(0)).then(BeginNested(0)).then(Nest(1,false,"kept")).then(kidBegun(1))
-    .expect(Safe and l.kidsUnrun==Set(0) and l.kidsBegun==Set(1))
-    .then(Complete(0,true)).expect(Safe and status(0)=="done" and status(1)=="running")
+    .expect(Safe and l.kidsUnrun==Set(0) and l.kidsUnrunCauses.get(0)=="parent_sealed" and l.kidsBegun==Set(1))
+    .then(Complete(0,true)).expect(Safe and status(0)=="not_run" and status(1)=="running")
   // The automatic steps take a run to each state in which it waits for an
   // input: the two tools run, the list refuses a nested call, and the run
   // ends after the last answer of the model.
@@ -509,9 +540,11 @@ module tool_list_protocol {
   run swappedTest = called(0,"swapped","kept").then(granted(0)).then(ModelReserve(0)).then(Change).then(Begin(0))
     .expect(StartWhileGrantBinds==not(STARTS_LATE.contains(FAULT)) and StartedAsChecked==(FAULT!="latest_at_start")
       and (l.starts.length()==0 and l.unrun==Set(0))==not(STARTS_LATE.contains(FAULT))
-      and UnrunGetsEnd==(FAULT!="hold_unrun") and ends(0)==(FAULT=="none"))
+      and (STARTS_LATE.contains(FAULT) or l.unrunCauses.get(0)=="list_changed")
+      and UnrunGetsEnd==(FAULT!="hold_unrun") and ends(0)==(not(STARTS_LATE.contains(FAULT)) and FAULT!="hold_unrun"))
     .then(if(ends(0)) ParentEnd(0,true) else Idle)
-    .expect(FAULT!="none" or (Safe and rt::tool(0).status=="done" and not(begins(0))))
+    .expect(UnrunHasOwnEnd==(FAULT!="not_run_as_error")
+      and (FAULT!="none" or (Safe and rt::tool(0).status=="not_run" and not(begins(0)))))
   // The same order for a tool that the reduced list does not have. The
   // result "not run" is a known result: the other call runs with the new
   // list, the round pairs, and the next model request has the new list.
@@ -519,23 +552,26 @@ module tool_list_protocol {
     .expect(DispatchInCurrentList and StartWhileGrantBinds==not(STARTS_LATE.contains(FAULT))
       and StartedAsChecked==(FAULT!="latest_at_start") and (l.starts.length()==0)==not(STARTS_LATE.contains(FAULT)))
     .then(if(FAULT=="none") ParentEnd(0,true).then(begun(1)).then(ParentEnd(1,true)) else Idle)
-    .expect(FAULT!="none" or (Safe and rt::tool(0).status=="done" and rt::canPair))
+    .expect(FAULT!="none" or (Safe and rt::tool(0).status=="not_run" and rt::canPair))
     .then(if(FAULT=="none") Pair.then(NextModel) else Idle)
     .expect(FAULT!="none" or (Safe and lastRequest=={version:1,tools:1,text:1}))
   // A steer between the dispatch reservation and the start. The epoch of
   // the grant is not the epoch of the session, so the tool does not start.
   run steeredTest = called(0,"kept","kept").then(granted(0)).then(ModelReserve(0)).then(Steer).then(Begin(0))
-    .expect(StartWhileGrantBinds==(FAULT!="stale_start") and (l.unrun==Set(0))==(FAULT!="stale_start"))
-    .then(if(ends(0)) ParentEnd(0,true) else Idle).expect(FAULT!="none" or (Safe and rt::tool(0).status=="done"))
+    .expect(StartWhileGrantBinds==(FAULT!="stale_start") and (l.unrun==Set(0))==(FAULT!="stale_start")
+      and (FAULT=="stale_start" or l.unrunCauses.get(0)=="interrupted"))
+    .then(if(ends(0)) ParentEnd(0,true) else Idle).expect(FAULT!="none" or (Safe and rt::tool(0).status=="not_run"))
   // A change between the dispatch reservation and the start of a nested
   // call. The tool of the nested call does not start. The script gets the
   // result "not run" for that call, and it runs on.
   run scriptReservedTest = called(0,"kept","kept").then(begun(0)).then(Nest(0,false,"swapped")).then(kidGranted(0))
     .then(Reserve(0)).then(Change).then(BeginNested(0))
     .expect(StartWhileGrantBinds==(FAULT!="stale_start") and (l.kidsUnrun==Set(0))==(FAULT!="stale_start")
-      and UnrunGetsEnd==(FAULT!="hold_unrun") and kidEnds(0)==(FAULT=="none"))
+      and (FAULT=="stale_start" or l.kidsUnrunCauses.get(0)=="list_changed")
+      and UnrunGetsEnd==(FAULT!="hold_unrun") and kidEnds(0)==(FAULT!="stale_start" and FAULT!="hold_unrun"))
     .then(if(kidEnds(0)) Complete(0,true) else Idle).then(if(FAULT=="none") ParentEnd(0,true) else Idle)
-    .expect(FAULT!="none" or (Safe and rt::status(0)=="done" and rt::tool(0).status=="done"))
+    .expect(UnrunHasOwnEnd==(FAULT!="not_run_as_error")
+      and (FAULT!="none" or (Safe and rt::status(0)=="not_run" and rt::tool(0).status=="done")))
   // A call that waits behind a change gets the implementation of the new
   // list: the check and the start.
   run swappedQueuedTest = called(0,"kept","swapped").then(begun(0)).then(granted(1)).then(Change)
@@ -673,36 +709,36 @@ module tool_list_protocol {
   // real actions reach the seed.
   // The complete list. The first call runs. The second call has a grant, and its tool is not in the reduced list.
   pure val SEED_QUEUED = {top:{approvals:Map(0->{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}},1->{call:1,epoch:0,payload:1,policy:0,scope:0,ticket:{operation:4,owner:1,runId:1}}),authAccepted:[{expected:{operation:2,owner:1,runId:1},expectedPolicy:0,kind:0,policy:0,supplied:{operation:2,owner:1,runId:1}},{expected:{operation:4,owner:1,runId:1},expectedPolicy:0,kind:0,policy:0,supplied:{operation:4,owner:1,runId:1}}],cancelled:false,completed:Set(),contexts:[],epoch:0,followAccepted:false,followApplied:false,heldGrant:{operation:0,owner:0,runId:0},modelEpoch:0,offers:Set({call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}},{call:1,epoch:0,payload:1,policy:0,scope:0,ticket:{operation:4,owner:1,runId:1}}),operation:4,owner:1,paired:Set(),pauseAccepted:false,pauseEpochs:[],pauseUsed:false,paused:false,phase:"tools",policy:0,reservations:[{before:["prepared","pending"],call:0,cancelled:false,epoch:0,exclusive:false,expected:{operation:2,owner:1,runId:1},grant:{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}},owner:1,paused:false,policy:0}],resumed:false,steerAccepted:false,steerApplied:false,tools:Map(0->{auth:{operation:2,owner:1,runId:1},epoch:0,exclusive:false,execution:{operation:3,owner:1,runId:1},status:"running"},1->{auth:{operation:4,owner:1,runId:1},epoch:0,exclusive:false,execution:{operation:0,owner:0,runId:0},status:"prepared"})},
-    nested:{aborted:Set(),accepted:[],announced:Set(),answered:Set(),children:Map(0->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},1->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},2->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},3->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},4->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"}),closed:Map(0->[],1->[]),closing:Set(),denied:Set(),dropped:Set(),ended:Map(0->"none",1->"none"),ending:Set(),ends:[],executing:Set(0),gave:Set(),held:Set(),log:true,lost:Set(),made:0,messages:Set(),nests:[],offers:Set(),orphaned:Set(),receipts:[],reconciled:[],refused:Set(),results:Map(0->[],1->[]),saw:Set(),sealed:Set(),sequential:Set(),starts:[],waited:Map(0->0,1->0,2->0,3->0,4->0)},
-    lists:{answers:[{call:0,cause:"policy",kind:0,name:"kept",nested:false,revision:0},{call:1,cause:"policy",kind:0,name:"removed",nested:false,revision:0}],beganAt:Map(0->0,1->0),begun:Set(0),checks:[{impl:1,ticket:{operation:2,owner:1,runId:1}},{impl:1,ticket:{operation:4,owner:1,runId:1}}],dispatched:Map(0->0,1->0),early:Set(),first:0,gates:Set(),kids:Map(0->"kept",1->"kept",2->"kept",3->"kept",4->"kept"),kidsBegun:Set(),kidsUnrun:Set(),names:Map(0->"kept",1->"removed"),requests:[{text:0,tools:0,version:0}],reserved:[{call:0,checked:1,grant:0,name:"kept",nested:false,version:0}],starts:[{at:0,call:0,checked:1,epoch:0,grant:0,impl:1,name:"kept",nested:false,revision:0}],text:0,unrun:Set(),version:0}}
+    nested:{aborted:Set(),accepted:[],announced:Set(),answered:Set(),children:Map(0->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},1->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},2->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},3->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},4->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"}),closed:Map(0->[],1->[]),closing:Set(),denied:Set(),dropped:Set(),ended:Map(0->"none",1->"none"),ending:Set(),ends:[],executing:Set(0),gave:Set(),held:Set(),log:true,lost:Set(),made:0,messages:Set(),nests:[],notRun:Set(),notRunParents:Set(),offers:Set(),orphaned:Set(),receipts:[],reconciled:[],refused:Set(),results:Map(0->[],1->[]),saw:Set(),sealed:Set(),sequential:Set(),starts:[],unknownStarts:Set(),waited:Map(0->0,1->0,2->0,3->0,4->0)},
+    lists:{answers:[{call:0,cause:"policy",kind:0,name:"kept",nested:false,revision:0},{call:1,cause:"policy",kind:0,name:"removed",nested:false,revision:0}],beganAt:Map(0->0,1->0),begun:Set(0),checks:[{impl:1,ticket:{operation:2,owner:1,runId:1}},{impl:1,ticket:{operation:4,owner:1,runId:1}}],dispatched:Map(0->0,1->0),early:Set(),first:0,gates:Set(),kids:Map(0->"kept",1->"kept",2->"kept",3->"kept",4->"kept"),kidsBegun:Set(),kidsUnrun:Set(),kidsUnrunCauses:Map(0->"",1->"",2->"",3->"",4->""),names:Map(0->"kept",1->"removed"),requests:[{text:0,tools:0,version:0}],reserved:[{call:0,checked:1,grant:0,name:"kept",nested:false,version:0}],starts:[{at:0,call:0,checked:1,epoch:0,grant:0,impl:1,name:"kept",nested:false,revision:0}],text:0,unrun:Set(),unrunCauses:Map(0->"",1->""),unrunEnded:Set(),version:0}}
   action initQueued = all {rt::initAt({top:SEED_QUEUED.top,nested:SEED_QUEUED.nested}),l'=SEED_QUEUED.lists}
   run seedQueuedTest = called(0,"kept","removed").then(begun(0)).then(granted(1))
     .expect(view==SEED_QUEUED and Safe)
   // The complete list. The tool of that list runs, and it has two nested calls: one with a grant, and one that waits. The second call waits.
   pure val SEED_SCRIPT = {top:{approvals:Map(0->{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}},1->{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:0,owner:0,runId:0}}),authAccepted:[{expected:{operation:2,owner:1,runId:1},expectedPolicy:0,kind:0,policy:0,supplied:{operation:2,owner:1,runId:1}}],cancelled:false,completed:Set(),contexts:[],epoch:0,followAccepted:false,followApplied:false,heldGrant:{operation:0,owner:0,runId:0},modelEpoch:0,offers:Set({call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}}),operation:4,owner:1,paired:Set(),pauseAccepted:false,pauseEpochs:[],pauseUsed:false,paused:false,phase:"tools",policy:0,reservations:[{before:["prepared","pending"],call:0,cancelled:false,epoch:0,exclusive:false,expected:{operation:2,owner:1,runId:1},grant:{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}},owner:1,paused:false,policy:0}],resumed:false,steerAccepted:false,steerApplied:false,tools:Map(0->{auth:{operation:2,owner:1,runId:1},epoch:0,exclusive:false,execution:{operation:3,owner:1,runId:1},status:"running"},1->{auth:{operation:0,owner:0,runId:0},epoch:0,exclusive:false,execution:{operation:0,owner:0,runId:0},status:"pending"})},
-    nested:{aborted:Set(),accepted:[{current:0,epoch:0,expected:{operation:4,owner:1,runId:1},expectedPolicy:0,kind:0,parent:"running",policy:0,supplied:{operation:4,owner:1,runId:1}}],announced:Set(),answered:Set(),children:Map(0->{auth:{operation:4,owner:1,runId:1},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:4,owner:1,runId:1}},parent:0,status:"prepared"},1->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"pending"},2->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},3->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},4->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"}),closed:Map(0->[],1->[]),closing:Set(),denied:Set(),dropped:Set(),ended:Map(0->"none",1->"none"),ending:Set(),ends:[],executing:Set(0),gave:Set(),held:Set(),log:true,lost:Set(),made:2,messages:Set(),nests:[{owner:0,parent:"running",stale:false,unknown:false},{owner:0,parent:"running",stale:false,unknown:false}],offers:Set({call:0,epoch:0,policy:0,ticket:{operation:4,owner:1,runId:1}}),orphaned:Set(),receipts:[],reconciled:[],refused:Set(),results:Map(0->[],1->[]),saw:Set(),sealed:Set(),sequential:Set(),starts:[],waited:Map(0->0,1->0,2->0,3->0,4->0)},
-    lists:{answers:[{call:0,cause:"policy",kind:0,name:"swapped",nested:false,revision:0},{call:0,cause:"policy",kind:0,name:"removed",nested:true,revision:0}],beganAt:Map(0->0,1->0),begun:Set(0),checks:[{impl:1,ticket:{operation:2,owner:1,runId:1}},{impl:1,ticket:{operation:4,owner:1,runId:1}}],dispatched:Map(0->0,1->0),early:Set(),first:0,gates:Set(),kids:Map(0->"removed",1->"swapped",2->"kept",3->"kept",4->"kept"),kidsBegun:Set(),kidsUnrun:Set(),names:Map(0->"swapped",1->"removed"),requests:[{text:0,tools:0,version:0}],reserved:[{call:0,checked:1,grant:0,name:"swapped",nested:false,version:0}],starts:[{at:0,call:0,checked:1,epoch:0,grant:0,impl:1,name:"swapped",nested:false,revision:0}],text:0,unrun:Set(),version:0}}
+    nested:{aborted:Set(),accepted:[{current:0,epoch:0,expected:{operation:4,owner:1,runId:1},expectedPolicy:0,kind:0,parent:"running",policy:0,supplied:{operation:4,owner:1,runId:1}}],announced:Set(),answered:Set(),children:Map(0->{auth:{operation:4,owner:1,runId:1},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:4,owner:1,runId:1}},parent:0,status:"prepared"},1->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"pending"},2->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},3->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},4->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"}),closed:Map(0->[],1->[]),closing:Set(),denied:Set(),dropped:Set(),ended:Map(0->"none",1->"none"),ending:Set(),ends:[],executing:Set(0),gave:Set(),held:Set(),log:true,lost:Set(),made:2,messages:Set(),nests:[{owner:0,parent:"running",stale:false,unknown:false},{owner:0,parent:"running",stale:false,unknown:false}],notRun:Set(),notRunParents:Set(),offers:Set({call:0,epoch:0,policy:0,ticket:{operation:4,owner:1,runId:1}}),orphaned:Set(),receipts:[],reconciled:[],refused:Set(),results:Map(0->[],1->[]),saw:Set(),sealed:Set(),sequential:Set(),starts:[],unknownStarts:Set(),waited:Map(0->0,1->0,2->0,3->0,4->0)},
+    lists:{answers:[{call:0,cause:"policy",kind:0,name:"swapped",nested:false,revision:0},{call:0,cause:"policy",kind:0,name:"removed",nested:true,revision:0}],beganAt:Map(0->0,1->0),begun:Set(0),checks:[{impl:1,ticket:{operation:2,owner:1,runId:1}},{impl:1,ticket:{operation:4,owner:1,runId:1}}],dispatched:Map(0->0,1->0),early:Set(),first:0,gates:Set(),kids:Map(0->"removed",1->"swapped",2->"kept",3->"kept",4->"kept"),kidsBegun:Set(),kidsUnrun:Set(),kidsUnrunCauses:Map(0->"",1->"",2->"",3->"",4->""),names:Map(0->"swapped",1->"removed"),requests:[{text:0,tools:0,version:0}],reserved:[{call:0,checked:1,grant:0,name:"swapped",nested:false,version:0}],starts:[{at:0,call:0,checked:1,epoch:0,grant:0,impl:1,name:"swapped",nested:false,revision:0}],text:0,unrun:Set(),unrunCauses:Map(0->"",1->""),unrunEnded:Set(),version:0}}
   action initScript = all {rt::initAt({top:SEED_SCRIPT.top,nested:SEED_SCRIPT.nested}),l'=SEED_SCRIPT.lists}
   run seedScriptTest = called(0,"swapped","removed").then(begun(0)).then(Nest(0,false,"removed")).then(Nest(0,false,"swapped")).then(kidGranted(0))
     .expect(view==SEED_SCRIPT and Safe)
   // The reduced list. The first call runs and has a nested call. The second call waits, and its tool is not in the list.
   pure val SEED_REDUCED = {top:{approvals:Map(0->{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}},1->{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:0,owner:0,runId:0}}),authAccepted:[{expected:{operation:2,owner:1,runId:1},expectedPolicy:0,kind:0,policy:0,supplied:{operation:2,owner:1,runId:1}}],cancelled:false,completed:Set(),contexts:[],epoch:0,followAccepted:false,followApplied:false,heldGrant:{operation:0,owner:0,runId:0},modelEpoch:0,offers:Set({call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}}),operation:3,owner:1,paired:Set(),pauseAccepted:false,pauseEpochs:[],pauseUsed:false,paused:false,phase:"tools",policy:0,reservations:[{before:["prepared","pending"],call:0,cancelled:false,epoch:0,exclusive:false,expected:{operation:2,owner:1,runId:1},grant:{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}},owner:1,paused:false,policy:0}],resumed:false,steerAccepted:false,steerApplied:false,tools:Map(0->{auth:{operation:2,owner:1,runId:1},epoch:0,exclusive:false,execution:{operation:3,owner:1,runId:1},status:"running"},1->{auth:{operation:0,owner:0,runId:0},epoch:0,exclusive:false,execution:{operation:0,owner:0,runId:0},status:"pending"})},
-    nested:{aborted:Set(),accepted:[],announced:Set(),answered:Set(),children:Map(0->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"pending"},1->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},2->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},3->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},4->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"}),closed:Map(0->[],1->[]),closing:Set(),denied:Set(),dropped:Set(),ended:Map(0->"none",1->"none"),ending:Set(),ends:[],executing:Set(0),gave:Set(),held:Set(),log:true,lost:Set(),made:1,messages:Set(),nests:[{owner:0,parent:"running",stale:false,unknown:false}],offers:Set(),orphaned:Set(),receipts:[],reconciled:[],refused:Set(),results:Map(0->[],1->[]),saw:Set(),sealed:Set(),sequential:Set(),starts:[],waited:Map(0->0,1->0,2->0,3->0,4->0)},
-    lists:{answers:[{call:0,cause:"policy",kind:0,name:"swapped",nested:false,revision:0}],beganAt:Map(0->0,1->0),begun:Set(0),checks:[{impl:2,ticket:{operation:2,owner:1,runId:1}}],dispatched:Map(0->0,1->0),early:Set(),first:1,gates:Set(),kids:Map(0->"removed",1->"kept",2->"kept",3->"kept",4->"kept"),kidsBegun:Set(),kidsUnrun:Set(),names:Map(0->"swapped",1->"removed"),requests:[{text:1,tools:1,version:0}],reserved:[{call:0,checked:2,grant:0,name:"swapped",nested:false,version:0}],starts:[{at:0,call:0,checked:2,epoch:0,grant:0,impl:2,name:"swapped",nested:false,revision:0}],text:0,unrun:Set(),version:0}}
+    nested:{aborted:Set(),accepted:[],announced:Set(),answered:Set(),children:Map(0->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"pending"},1->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},2->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},3->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},4->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"}),closed:Map(0->[],1->[]),closing:Set(),denied:Set(),dropped:Set(),ended:Map(0->"none",1->"none"),ending:Set(),ends:[],executing:Set(0),gave:Set(),held:Set(),log:true,lost:Set(),made:1,messages:Set(),nests:[{owner:0,parent:"running",stale:false,unknown:false}],notRun:Set(),notRunParents:Set(),offers:Set(),orphaned:Set(),receipts:[],reconciled:[],refused:Set(),results:Map(0->[],1->[]),saw:Set(),sealed:Set(),sequential:Set(),starts:[],unknownStarts:Set(),waited:Map(0->0,1->0,2->0,3->0,4->0)},
+    lists:{answers:[{call:0,cause:"policy",kind:0,name:"swapped",nested:false,revision:0}],beganAt:Map(0->0,1->0),begun:Set(0),checks:[{impl:2,ticket:{operation:2,owner:1,runId:1}}],dispatched:Map(0->0,1->0),early:Set(),first:1,gates:Set(),kids:Map(0->"removed",1->"kept",2->"kept",3->"kept",4->"kept"),kidsBegun:Set(),kidsUnrun:Set(),kidsUnrunCauses:Map(0->"",1->"",2->"",3->"",4->""),names:Map(0->"swapped",1->"removed"),requests:[{text:1,tools:1,version:0}],reserved:[{call:0,checked:2,grant:0,name:"swapped",nested:false,version:0}],starts:[{at:0,call:0,checked:2,epoch:0,grant:0,impl:2,name:"swapped",nested:false,revision:0}],text:0,unrun:Set(),unrunCauses:Map(0->"",1->""),unrunEnded:Set(),version:0}}
   action initReduced = all {rt::initAt({top:SEED_REDUCED.top,nested:SEED_REDUCED.nested}),l'=SEED_REDUCED.lists}
   run seedReducedTest = called(1,"swapped","removed").then(begun(0)).then(Nest(0,false,"removed"))
     .expect(view==SEED_REDUCED and Safe)
   // The reduced list. The tool of that list runs, and it has a nested call to a tool of that list. The second call waits, and its tool is not in the list.
   pure val SEED_LIMITED = {top:{approvals:Map(0->{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}},1->{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:0,owner:0,runId:0}}),authAccepted:[{expected:{operation:2,owner:1,runId:1},expectedPolicy:0,kind:0,policy:0,supplied:{operation:2,owner:1,runId:1}}],cancelled:false,completed:Set(),contexts:[],epoch:0,followAccepted:false,followApplied:false,heldGrant:{operation:0,owner:0,runId:0},modelEpoch:0,offers:Set({call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}}),operation:3,owner:1,paired:Set(),pauseAccepted:false,pauseEpochs:[],pauseUsed:false,paused:false,phase:"tools",policy:0,reservations:[{before:["prepared","pending"],call:0,cancelled:false,epoch:0,exclusive:false,expected:{operation:2,owner:1,runId:1},grant:{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}},owner:1,paused:false,policy:0}],resumed:false,steerAccepted:false,steerApplied:false,tools:Map(0->{auth:{operation:2,owner:1,runId:1},epoch:0,exclusive:false,execution:{operation:3,owner:1,runId:1},status:"running"},1->{auth:{operation:0,owner:0,runId:0},epoch:0,exclusive:false,execution:{operation:0,owner:0,runId:0},status:"pending"})},
-    nested:{aborted:Set(),accepted:[],announced:Set(),answered:Set(),children:Map(0->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"pending"},1->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},2->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},3->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},4->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"}),closed:Map(0->[],1->[]),closing:Set(),denied:Set(),dropped:Set(),ended:Map(0->"none",1->"none"),ending:Set(),ends:[],executing:Set(0),gave:Set(),held:Set(),log:true,lost:Set(),made:1,messages:Set(),nests:[{owner:0,parent:"running",stale:false,unknown:false}],offers:Set(),orphaned:Set(),receipts:[],reconciled:[],refused:Set(),results:Map(0->[],1->[]),saw:Set(),sealed:Set(),sequential:Set(),starts:[],waited:Map(0->0,1->0,2->0,3->0,4->0)},
-    lists:{answers:[{call:0,cause:"policy",kind:0,name:"swapped",nested:false,revision:0}],beganAt:Map(0->0,1->0),begun:Set(0),checks:[{impl:2,ticket:{operation:2,owner:1,runId:1}}],dispatched:Map(0->0,1->0),early:Set(),first:1,gates:Set(),kids:Map(0->"swapped",1->"kept",2->"kept",3->"kept",4->"kept"),kidsBegun:Set(),kidsUnrun:Set(),names:Map(0->"swapped",1->"removed"),requests:[{text:1,tools:1,version:0}],reserved:[{call:0,checked:2,grant:0,name:"swapped",nested:false,version:0}],starts:[{at:0,call:0,checked:2,epoch:0,grant:0,impl:2,name:"swapped",nested:false,revision:0}],text:0,unrun:Set(),version:0}}
+    nested:{aborted:Set(),accepted:[],announced:Set(),answered:Set(),children:Map(0->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"pending"},1->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},2->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},3->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},4->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"}),closed:Map(0->[],1->[]),closing:Set(),denied:Set(),dropped:Set(),ended:Map(0->"none",1->"none"),ending:Set(),ends:[],executing:Set(0),gave:Set(),held:Set(),log:true,lost:Set(),made:1,messages:Set(),nests:[{owner:0,parent:"running",stale:false,unknown:false}],notRun:Set(),notRunParents:Set(),offers:Set(),orphaned:Set(),receipts:[],reconciled:[],refused:Set(),results:Map(0->[],1->[]),saw:Set(),sealed:Set(),sequential:Set(),starts:[],unknownStarts:Set(),waited:Map(0->0,1->0,2->0,3->0,4->0)},
+    lists:{answers:[{call:0,cause:"policy",kind:0,name:"swapped",nested:false,revision:0}],beganAt:Map(0->0,1->0),begun:Set(0),checks:[{impl:2,ticket:{operation:2,owner:1,runId:1}}],dispatched:Map(0->0,1->0),early:Set(),first:1,gates:Set(),kids:Map(0->"swapped",1->"kept",2->"kept",3->"kept",4->"kept"),kidsBegun:Set(),kidsUnrun:Set(),kidsUnrunCauses:Map(0->"",1->"",2->"",3->"",4->""),names:Map(0->"swapped",1->"removed"),requests:[{text:1,tools:1,version:0}],reserved:[{call:0,checked:2,grant:0,name:"swapped",nested:false,version:0}],starts:[{at:0,call:0,checked:2,epoch:0,grant:0,impl:2,name:"swapped",nested:false,revision:0}],text:0,unrun:Set(),unrunCauses:Map(0->"",1->""),unrunEnded:Set(),version:0}}
   action initLimited = all {rt::initAt({top:SEED_LIMITED.top,nested:SEED_LIMITED.nested}),l'=SEED_LIMITED.lists}
   run seedLimitedTest = called(1,"swapped","removed").then(begun(0)).then(Nest(0,false,"swapped"))
     .expect(view==SEED_LIMITED and Safe)
   // The complete list. Each call of the round has its end, and the round has its result messages.
   pure val SEED_PAIRED = {top:{approvals:Map(0->{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}},1->{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:0,owner:0,runId:0}}),authAccepted:[{expected:{operation:2,owner:1,runId:1},expectedPolicy:0,kind:0,policy:0,supplied:{operation:2,owner:1,runId:1}},{expected:{operation:4,owner:1,runId:1},expectedPolicy:0,kind:2,policy:0,supplied:{operation:4,owner:1,runId:1}}],cancelled:false,completed:Set(0),contexts:[],epoch:0,followAccepted:false,followApplied:false,heldGrant:{operation:0,owner:0,runId:0},modelEpoch:0,offers:Set({call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}},{call:1,epoch:0,payload:1,policy:0,scope:0,ticket:{operation:4,owner:1,runId:1}}),operation:4,owner:1,paired:Set(0,1),pauseAccepted:false,pauseEpochs:[],pauseUsed:false,paused:false,phase:"ready",policy:0,reservations:[{before:["prepared","pending"],call:0,cancelled:false,epoch:0,exclusive:false,expected:{operation:2,owner:1,runId:1},grant:{call:0,epoch:0,payload:0,policy:0,scope:0,ticket:{operation:2,owner:1,runId:1}},owner:1,paused:false,policy:0}],resumed:false,steerAccepted:false,steerApplied:false,tools:Map(0->{auth:{operation:2,owner:1,runId:1},epoch:0,exclusive:false,execution:{operation:3,owner:1,runId:1},status:"done"},1->{auth:{operation:4,owner:1,runId:1},epoch:0,exclusive:false,execution:{operation:0,owner:0,runId:0},status:"suppressed"})},
-    nested:{aborted:Set(),accepted:[],announced:Set(),answered:Set(),children:Map(0->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},1->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},2->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},3->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},4->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"}),closed:Map(0->[],1->[]),closing:Set(),denied:Set(),dropped:Set(),ended:Map(0->"tool",1->"none"),ending:Set(),ends:[{known:true,parent:0,saw:false}],executing:Set(),gave:Set(0),held:Set(),log:true,lost:Set(),made:0,messages:Set(0,1),nests:[],offers:Set(),orphaned:Set(0),receipts:[],reconciled:[],refused:Set(),results:Map(0->[],1->[]),saw:Set(),sealed:Set(),sequential:Set(),starts:[],waited:Map(0->0,1->0,2->0,3->0,4->0)},
-    lists:{answers:[{call:0,cause:"policy",kind:0,name:"kept",nested:false,revision:0},{call:1,cause:"policy",kind:2,name:"removed",nested:false,revision:0}],beganAt:Map(0->0,1->0),begun:Set(0),checks:[{impl:1,ticket:{operation:2,owner:1,runId:1}}],dispatched:Map(0->0,1->0),early:Set(),first:0,gates:Set(),kids:Map(0->"kept",1->"kept",2->"kept",3->"kept",4->"kept"),kidsBegun:Set(),kidsUnrun:Set(),names:Map(0->"kept",1->"removed"),requests:[{text:0,tools:0,version:0}],reserved:[{call:0,checked:1,grant:0,name:"kept",nested:false,version:0}],starts:[{at:0,call:0,checked:1,epoch:0,grant:0,impl:1,name:"kept",nested:false,revision:0}],text:0,unrun:Set(),version:0}}
+    nested:{aborted:Set(),accepted:[],announced:Set(),answered:Set(),children:Map(0->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},1->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},2->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},3->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"},4->{auth:{operation:0,owner:0,runId:0},exclusive:false,grant:{call:0,epoch:0,policy:0,ticket:{operation:0,owner:0,runId:0}},parent:0,status:"absent"}),closed:Map(0->[],1->[]),closing:Set(),denied:Set(),dropped:Set(),ended:Map(0->"tool",1->"none"),ending:Set(),ends:[{known:true,parent:0,saw:false}],executing:Set(),gave:Set(0),held:Set(),log:true,lost:Set(),made:0,messages:Set(0,1),nests:[],notRun:Set(),notRunParents:Set(),offers:Set(),orphaned:Set(0),receipts:[],reconciled:[],refused:Set(),results:Map(0->[],1->[]),saw:Set(),sealed:Set(),sequential:Set(),starts:[],unknownStarts:Set(),waited:Map(0->0,1->0,2->0,3->0,4->0)},
+    lists:{answers:[{call:0,cause:"policy",kind:0,name:"kept",nested:false,revision:0},{call:1,cause:"policy",kind:2,name:"removed",nested:false,revision:0}],beganAt:Map(0->0,1->0),begun:Set(0),checks:[{impl:1,ticket:{operation:2,owner:1,runId:1}}],dispatched:Map(0->0,1->0),early:Set(),first:0,gates:Set(),kids:Map(0->"kept",1->"kept",2->"kept",3->"kept",4->"kept"),kidsBegun:Set(),kidsUnrun:Set(),kidsUnrunCauses:Map(0->"",1->"",2->"",3->"",4->""),names:Map(0->"kept",1->"removed"),requests:[{text:0,tools:0,version:0}],reserved:[{call:0,checked:1,grant:0,name:"kept",nested:false,version:0}],starts:[{at:0,call:0,checked:1,epoch:0,grant:0,impl:1,name:"kept",nested:false,revision:0}],text:0,unrun:Set(),unrunCauses:Map(0->"",1->""),unrunEnded:Set(),version:0}}
   action initPaired = all {rt::initAt({top:SEED_PAIRED.top,nested:SEED_PAIRED.nested}),l'=SEED_PAIRED.lists}
   run seedPairedTest = called(0,"kept","removed").then(begun(0)).then(ParentEnd(0,true)).then(ModelAuthorize(1)).then(ModelCurrent(1,2)).then(Pair)
     .expect(view==SEED_PAIRED and Safe)

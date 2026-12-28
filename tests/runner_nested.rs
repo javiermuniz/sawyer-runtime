@@ -139,6 +139,9 @@ fn committed(runtime: &Runtime, number: usize) -> String {
 fn describe(end: Result<NestedResult, oneshot::Canceled>) -> String {
     match end {
         Ok(NestedResult::Completed { value, error }) => format!("{value} error={error}"),
+        Ok(NestedResult::NotRun { value, code }) => {
+            format!("not_run {} {value}", code.as_str())
+        }
         Ok(NestedResult::Skipped(cause)) => format!("skipped {:?}", cause.projection().0),
         Ok(NestedResult::Unknown { reason }) => format!("unknown {reason}"),
         Err(_) => "no answer".into(),

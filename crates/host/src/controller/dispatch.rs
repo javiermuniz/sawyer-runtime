@@ -10,7 +10,7 @@ use super::{
 use futures::{stream::BoxStream, StreamExt};
 use sawyer_runtime::{
     checkpoint::Checkpoint,
-    protocol::{Dispatch, Grant, OperationId, ToolOutcome},
+    protocol::{Dispatch, Grant, NotRunCode, OperationId, ToolOutcome},
     runner::{Completion, Frame},
 };
 use sawyer_runtime_interfaces::{
@@ -122,6 +122,17 @@ pub(crate) enum NotRun {
     Mismatch,
 }
 impl NotRun {
+    /// Return the stable public cause code for this unstarted dispatch.
+    pub(crate) fn code(self) -> NotRunCode {
+        match self {
+            Self::ListChanged => NotRunCode::ListChanged,
+            Self::Interrupted => NotRunCode::Interrupted,
+            Self::ParentEnded => NotRunCode::ParentEnded,
+            Self::Sealed => NotRunCode::ParentSealed,
+            Self::Mismatch => NotRunCode::Mismatch,
+        }
+    }
+
     /// The one text of each cause. The model gets it as the result of the
     /// call.
     pub(crate) fn text(self) -> &'static str {
@@ -198,10 +209,9 @@ fn not_run(dispatch: &Dispatch, cause: NotRun, timestamp: i64) -> ToolOutcome {
     };
     let value = serde_json::to_value(&message)
         .unwrap_or_else(|_| serde_json::Value::String(text.to_string()));
-    ToolOutcome::Completed {
+    ToolOutcome::NotRun {
         value,
-        error: true,
-        terminate: false,
+        code: cause.code(),
     }
 }
 /// Set `own` when the run signal is set, or when the tool of the parent

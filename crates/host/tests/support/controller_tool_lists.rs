@@ -91,6 +91,9 @@ impl Tool for Script {
                 let name = name.as_str().unwrap_or_default().to_owned();
                 let line = match calls.begin(name.clone(), json!({})).outcome().await {
                     NestedOutcome::Completed { error, .. } => format!("{name}: error={error}"),
+                    NestedOutcome::NotRun { code, text } => {
+                        format!("{name}: not_run {code}: {text}")
+                    }
                     NestedOutcome::Skipped { code, text } => format!("{name}: {code}: {text}"),
                     NestedOutcome::Unknown { reason } => format!("{name}: unknown: {reason}"),
                 };

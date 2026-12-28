@@ -93,6 +93,8 @@ pub enum NestedState {
         error: bool,
         value: NestedValue,
     },
+    /// The call received a dispatch reservation, and its tool did not run.
+    NotRun(NotRunCode),
     Suppressed(SuppressionCause),
     Uncertain {
         dispatch: Dispatch,
@@ -140,6 +142,7 @@ impl NestedRecord {
     pub fn end(&self) -> Option<NestedEnd> {
         match &self.state {
             NestedState::Completed { error, .. } => Some(NestedEnd::Completed { error: *error }),
+            NestedState::NotRun(code) => Some(NestedEnd::NotRun(*code)),
             NestedState::Suppressed(cause) => Some(NestedEnd::Skipped(cause.projection().0)),
             NestedState::Uncertain { .. } => Some(NestedEnd::Unknown),
             _ => None,
@@ -265,9 +268,10 @@ pub(crate) trait CallRecord: Clone {
 }
 
 /// The two state types have the same names for the steps that they share.
-/// They differ in the known end: `$settled` matches it, and `$known` makes it.
+/// They differ in the known end: `$settled` matches it, `$not_run` matches a
+/// call that did not run after dispatch, and `$known` makes it.
 macro_rules! call_record {
-    ($record:ident in $list:ident, $state:ident, parent: $parent:expr, settled: $settled:pat, known: $known:expr) => {
+    ($record:ident in $list:ident, $state:ident, parent: $parent:expr, settled: $settled:pat, not_run: $not_run:pat, known: $known:expr) => {
         impl $state {
             pub(crate) fn step(&self) -> Step<'_> {
                 match self {
@@ -285,6 +289,7 @@ macro_rules! call_record {
             pub fn name(&self) -> &'static str {
                 match self {
                     Self::Suppressed(_) => "suppressed",
+                    $not_run => "not_run",
                     state => state.step().name(),
                 }
             }
@@ -366,20 +371,32 @@ call_record!(
     ToolRecord in tools, ToolState,
     parent: |_| None,
     settled: Self::Done(_),
+    not_run: Self::Done(ToolOutcome::NotRun { .. }),
     known: ToolState::Done
 );
 // The record of a nested call does not keep a result value.
 call_record!(
     NestedRecord in nested, NestedState,
     parent: |nested| Some(&nested.parent),
-    settled: Self::Completed { .. },
-    known: |outcome| nested_receipt(matches!(outcome, ToolOutcome::Completed { error: true, .. }))
+    settled: Self::Completed { .. } | Self::NotRun(_),
+    not_run: Self::NotRun(_),
+    known: nested_outcome_state
 );
 
 fn nested_receipt(error: bool) -> NestedState {
     NestedState::Completed {
         error,
         value: NestedValue::NotKept,
+    }
+}
+
+fn nested_outcome_state(outcome: ToolOutcome) -> NestedState {
+    match outcome {
+        ToolOutcome::Completed { error, .. } => nested_receipt(error),
+        ToolOutcome::NotRun { code, .. } => NestedState::NotRun(code),
+        ToolOutcome::Uncertain { .. } => {
+            unreachable!("Next::Known never holds an unknown outcome")
+        }
     }
 }
 
@@ -1223,7 +1240,8 @@ impl Checkpoint {
                 !tool.paired
                     || !matches!(
                         tool.state,
-                        ToolState::Done(ToolOutcome::Completed { .. }) | ToolState::Suppressed(_)
+                        ToolState::Done(ToolOutcome::Completed { .. } | ToolOutcome::NotRun { .. })
+                            | ToolState::Suppressed(_)
                     )
             })
             .map(|tool| tool.round)
@@ -1665,11 +1683,17 @@ impl Checkpoint {
             .filter(move |nested| nested.parent == *parent)
     }
 
-    /// A nested call of this round runs with an exclusive grant.
+    /// A nested call of this round runs or has an unknown result with an
+    /// exclusive grant.
     pub(crate) fn exclusive_nested_runs(&self) -> bool {
         self.nested.iter().any(|nested| {
             nested.round == self.rounds
-                && matches!(&nested.state, NestedState::Running(dispatch) if !dispatch.grant.parallel)
+                && match &nested.state {
+                    NestedState::Running(dispatch) | NestedState::Uncertain { dispatch, .. } => {
+                        !dispatch.grant.parallel
+                    }
+                    _ => false,
+                }
         })
     }
 
@@ -1688,10 +1712,12 @@ impl Checkpoint {
     /// of the model has none.
     ///
     /// - No call starts while an exclusive nested call of a different
-    ///   parent runs: no nested call, and no call of the model.
+    ///   parent runs or has an unknown result: no nested call, and no call
+    ///   of the model.
     /// - An exclusive nested call starts only if no nested call of a
-    ///   different parent runs, and each other call of the model that runs
-    ///   waits for an exclusive nested call of its own.
+    ///   different parent runs, no exclusive nested call of a different
+    ///   parent has an unknown result, and each other call of the model that
+    ///   runs waits for an exclusive nested call of its own.
     ///
     /// The exception for a call that waits prevents a deadlock. Without it,
     /// two parallel parents that each ask for an exclusive nested call never
@@ -1702,13 +1728,15 @@ impl Checkpoint {
     /// itself. A tool that makes nested calls must make each effect through
     /// a nested call. See specs/nested-tool-calls.md.
     pub(crate) fn round_allows(&self, parent: Option<&OperationId>, grant: &Grant) -> bool {
-        // The modes of the nested calls of the other parents that run.
+        // The modes of the nested calls of the other parents that hold starts:
+        // each call that runs, and each exclusive call with an unknown result.
         let mut strangers = self
             .nested
             .iter()
             .filter(|nested| nested.round == self.rounds && Some(&nested.parent) != parent)
             .filter_map(|nested| match &nested.state {
                 NestedState::Running(dispatch) => Some(dispatch.grant.parallel),
+                NestedState::Uncertain { dispatch, .. } if !dispatch.grant.parallel => Some(false),
                 _ => None,
             });
         let Some(parent) = parent.filter(|_| !grant.parallel) else {
@@ -1933,9 +1961,9 @@ impl Checkpoint {
                 if paused || cancel_requested {
                     return Ok(false);
                 }
-                // No call of the model takes a step of the scheduler while
-                // an exclusive call runs: a call of the model, or a nested
-                // call.
+                // No call of the model takes a step of the scheduler while an
+                // exclusive call runs, or while an exclusive nested call has an
+                // unknown result.
                 if has_exclusive || self.exclusive_nested_runs() || running >= self.limits.parallel
                 {
                     return Ok(false);
@@ -2059,8 +2087,8 @@ impl Checkpoint {
                     if self.paused || self.cancel_requested {
                         return Ok(NextAction::Wait);
                     }
-                    // An exclusive call runs alone in the round: a call of
-                    // the model, or a nested call.
+                    // An exclusive call runs alone in the round: a call of the
+                    // model, or a nested call that runs or has an unknown result.
                     let exclusive = self.exclusive_nested_runs()
                         || self.tools.iter().any(|t| {
                             t.round == self.rounds
@@ -2111,8 +2139,8 @@ impl Checkpoint {
     /// Reserve exactly one external effect after all earlier barriers. This is
     /// the same transition used by advance, not a second scheduler for tests.
     ///
-    /// The answer is `None` while a nested call with an exclusive grant
-    /// runs: no call of the model starts beside it.
+    /// The answer is `None` while a nested call with an exclusive grant runs
+    /// or has an unknown result: no call of the model starts beside it.
     pub fn reserve_call(
         &mut self,
         owner: &OwnerToken,
@@ -2149,12 +2177,13 @@ impl Checkpoint {
     ///
     /// The exclusive rule of the round applies between calls with different
     /// parents, so the answer can be `None` for a call with a grant. No
-    /// nested call starts while a nested call of a different parent runs
-    /// with an exclusive grant. A call with an exclusive grant starts only
-    /// if no nested call of a different parent runs, and each other call of
-    /// the model that runs has a nested call with an exclusive grant and no
-    /// dispatch. See "An exclusive call runs alone" in
-    /// `specs/nested-tool-calls.md`.
+    /// nested call starts while a nested call of a different parent runs or
+    /// has an unknown result with an exclusive grant. A call with an
+    /// exclusive grant starts only if no nested call of a different parent
+    /// runs, no exclusive nested call of a different parent has an unknown
+    /// result, and each other call of the model that runs has a nested call
+    /// with an exclusive grant and no dispatch. See "An exclusive call runs
+    /// alone" in `specs/nested-tool-calls.md`.
     pub fn reserve_nested_call(
         &mut self,
         owner: &OwnerToken,
@@ -2321,9 +2350,7 @@ impl Checkpoint {
         };
         // The end of a call is the end of its nested calls. One that runs has
         // no receipt yet, so a known result of the parent cannot commit.
-        if matches!(outcome, ToolOutcome::Completed { .. })
-            && self.has_running_nested(&dispatch.operation)
-        {
+        if outcome.is_known() && self.has_running_nested(&dispatch.operation) {
             return Err(Error::Operation(
                 "tool result while a nested call runs".into(),
             ));
@@ -2337,7 +2364,7 @@ impl Checkpoint {
         // reconciles the nested call, and then this call: that
         // reconciliation uses the held result, so the host invents no value.
         let (outcome, held) = match (outcome, self.nested_unknown_reason(&dispatch.operation)) {
-            (given @ ToolOutcome::Completed { .. }, Some(reason)) => {
+            (given, Some(reason)) if given.is_known() => {
                 (ToolOutcome::Uncertain { reason }, Some(given))
             }
             (outcome, _) => (outcome, None),
@@ -2386,10 +2413,18 @@ impl Checkpoint {
         };
         let parent = self.tools.parent_call(&record.parent);
         let mut log = self.events.log(&mut self.next_event, self.run, self.epoch);
-        if let ToolOutcome::Completed { value, error, .. } = outcome {
-            record.state = nested_receipt(error);
-            log.result_event(dispatch, parent);
-            return Ok((true, Some(value)));
+        match outcome {
+            ToolOutcome::Completed { value, error, .. } => {
+                record.state = nested_receipt(error);
+                log.result_event(dispatch, parent);
+                return Ok((true, Some(value)));
+            }
+            ToolOutcome::NotRun { value, code } => {
+                record.state = NestedState::NotRun(code);
+                log.result_event(dispatch, parent);
+                return Ok((true, Some(value)));
+            }
+            ToolOutcome::Uncertain { .. } => {}
         }
         log.end(&mut **record, dispatch, outcome, parent.clone());
         log.suppress_unstarted_nested(
@@ -2567,6 +2602,7 @@ impl Checkpoint {
                 ToolState::Done(ToolOutcome::Completed { value, error, .. }) => {
                     (value.clone(), *error)
                 }
+                ToolState::Done(ToolOutcome::NotRun { value, .. }) => (value.clone(), true),
                 ToolState::Suppressed(cause) => {
                     let (code, text, error) = cause.projection();
                     metadata.insert(SUPPRESSION_METADATA.into(), serde_json::json!(code));
@@ -2724,7 +2760,7 @@ impl Checkpoint {
         }
         let original = dispatch.operation.run == self.run
             && dispatch.operation.lane == self.lane
-            && matches!(outcome, ToolOutcome::Completed { .. });
+            && outcome.is_known();
         let tool = match nested {
             Some(_) => None,
             None => {

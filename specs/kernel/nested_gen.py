@@ -79,11 +79,13 @@ FAULTS = [
     ("BESIDE_MODEL", "beside_model", "exclusiveNestedTest", "ExclusiveAtDispatch", "Alone"),
     ("START_NESTED_BESIDE", "start_nested_beside", "startNestedBesideTest", "ExclusiveAlone", "Beside"),
     ("START_MODEL_BESIDE", "start_model_beside", "startModelBesideTest", "ExclusiveAlone", "Alone"),
+    ("START_BESIDE_UNKNOWN", "start_beside_unknown", "unknownExclusiveModelTest|unknownExclusiveWriterTest", "NoStartWithUnknownExclusive", "Beside"),
     ("WAITS_UNGRANTED", "waits_ungranted", "waitsUngrantedTest", "ExclusiveAtDispatch", "Approval"),
     ("LATER_FIRST", "later_first", "orderExclusiveTest", "ScheduleOrder", "Approval"),
     ("BESIDE_CLOSED", "beside_closed", "besideClosedTest", "ExclusiveAtDispatch", "Alone"),
     ("ABORT_ON_SEAL", "abort_on_seal", "sealTest", "SealDoesNotAbort", "Running"),
     ("LIST_AT_CLOSE", "list_at_close", "closeListTest", "CloseListIsResultList", "Running"),
+    ("NOT_RUN_AS_ERROR", "not_run_as_error", "notRunNestedTest|notRunParentTest|sealedExclusiveTest", "NotRunHasOwnEnd", "Running"),
 ]
 SEEDS = [
     ("Parents", "Two parents run, and each one has a nested call that waits for its authorization.",

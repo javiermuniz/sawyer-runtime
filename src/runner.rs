@@ -65,6 +65,8 @@ pub enum NestedResult {
     /// The call ran. The checkpoint keeps the receipt, and only this value
     /// carries the result.
     Completed { value: Value, error: bool },
+    /// The call received a dispatch reservation, and its tool did not run.
+    NotRun { value: Value, code: NotRunCode },
     /// The call did not run.
     Skipped(SuppressionCause),
     /// The call started, and its result is not known. The kernel then records
@@ -218,6 +220,10 @@ impl NestedWaiter {
             (NestedEnd::Completed { error }, _) => NestedResult::Completed {
                 value: self.value.take().unwrap_or(Value::Null),
                 error,
+            },
+            (NestedEnd::NotRun(code), _) => NestedResult::NotRun {
+                value: self.value.take().unwrap_or(Value::Null),
+                code,
             },
             (_, NestedState::Uncertain { reason, .. }) => NestedResult::Unknown {
                 reason: reason.clone(),
@@ -736,12 +742,14 @@ fn apply_completion(
         (OperationEffect::ResolveStream { operation, .. }, Completion::StreamResolved) => {
             state.stream_resolved(&operation)?;
         }
-        (
-            OperationEffect::Execute(parent),
-            result @ Completion::Tool(ToolOutcome::Completed { .. }),
-        ) if state.has_running_nested(&parent.operation) => {
+        (OperationEffect::Execute(parent), Completion::Tool(outcome))
+            if outcome.is_known() && state.has_running_nested(&parent.operation) =>
+        {
             state.close_nested(&parent)?;
-            return Ok((AfterCommit::Hold(Box::new((parent, result))), None));
+            return Ok((
+                AfterCommit::Hold(Box::new((parent, Completion::Tool(outcome)))),
+                None,
+            ));
         }
         (OperationEffect::Execute(dispatch), Completion::Tool(result)) => {
             let (_, reply) = state.tool_result_with_reply(&dispatch, result)?;

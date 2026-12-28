@@ -24,10 +24,11 @@ The `Authorizer` request tells a policy that a call is nested. `Identity::parent
 | Runner | `Frame::Nested(request)`, `Frame::CloseNested(sender)`, and `Frame::CloseNestedList(sender)`. Only the operation of an `Execute` effect can send them. |
 | Kernel | `Checkpoint::nest_call(parent, name, arguments)`, `Checkpoint::close_nested(parent)`, and `Checkpoint::closed_nested(parent)`. |
 
-`NestedOutcome` has three cases:
+`NestedOutcome` has four cases:
 
-- `Completed`: the call has a known result. A refusal at tool entry after dispatch is a known error.
-- `Skipped`: the called tool did not run. The code is a public skip cause, for example `policy_denied`, `control_cancel`, `nested_unknown`, or `budget`.
+- `Completed`: the called tool ran and returned a known result.
+- `NotRun`: the call received a dispatch reservation, and the host did not enter the tool. The code is a stable cause code (`list_changed`, `interrupted`, `parent_ended`, `parent_sealed`, or `mismatch`).
+- `Skipped`: the called tool did not run because the call ended before dispatch. The code is a public skip cause, for example `policy_denied`, `control_cancel`, `nested_unknown`, or `budget`.
 - `Unknown`: the result is not known. The call can have an effect.
 
 `started()` reports dispatch, not tool entry. It returns `true` when the kernel commits dispatch. It returns `false` if the call ends without dispatch. The controller decides entry at the first poll. The host can refuse entry even after dispatch. `outcome()` reports the end of the call.
@@ -45,7 +46,7 @@ The checkpoint has a list `nested`. It holds one `NestedRecord` for each nested 
 - A nested call has no nested calls of its own. The kernel refuses a call that a nested call makes, with the cause `NestedInNested`.
 - A nested call gets no model message. The model sees only the result of the parent call.
 - The identity of a nested call is `<parent call id>.<number>`. The numbers start at 1. The kernel uses the next free number if a different call has the same identity.
-- A nested record has its own state type, `NestedState`. A completed call has the state `Completed { error, value: NotKept }`. The record has no value field, so a reader cannot take a missing value for a null result. The runner gives the value to the parent tool after the receipt commits.
+- A nested record has its own state type, `NestedState`. A completed call has the state `Completed { error, value: NotKept }`. A call that received a dispatch reservation and did not enter its tool has the state `NotRun(NotRunCode)`. The record has no value field, so a reader cannot take a missing value for a null result. The runner gives the value to the parent tool after the receipt commits.
 - A nested record stays as long as the round of its parent stays in `tools`. Both leave the checkpoint at the release of the owner, at a reopen, and at the start of a successor.
 
 A change of one nested call writes one record. The record of the model's call does not change when the call makes a nested call.
@@ -59,7 +60,7 @@ Six events have a field `parent`: `AuthorizationIntent`, `ApprovalWaiting`, `Too
 The nested records and the events of a round do not stay. The records leave the checkpoint with the round of their parent. An edit of the history, Retract or Clear, removes the records and the events. Thus the kernel writes the list of the nested calls of a call into the result message of that call.
 
 - The list is the metadata key `runtime.nested_calls` (`NESTED_METADATA`) of the tool message. `protocol::nested_calls` reads it.
-- Each entry is a `NestedSummary`: the call, with the identity that the kernel made, its name and its arguments, and the end of the call. The end is `completed` with its error flag, `skipped` with the public code of the cause, or `unknown`.
+- Each entry is a `NestedSummary`: the call, with the identity that the kernel made, its name and its arguments, and the end of the call. The end is `completed` with its error flag, `not_run` with the public cause code, `skipped` with the public code of the cause, or `unknown`.
 - The entries are in the order of the calls. The list has no result value of a nested call.
 - The kernel writes the list in the commit that writes the message, `Checkpoint::append_results`: when the round pairs, at a cancel, and when a successor gives a call with an unknown result its message. Thus a result and an error both have the list, and the list is written one time.
 - A message of a call with no nested call has no such key.
@@ -76,7 +77,7 @@ The nested records and the events of a round do not stay. The records leave the 
 | The parent call ends | Each nested call with no dispatch reservation is suppressed with the cause `ParentEnded`. |
 | The parent call has `Limits::nested` nested records | The kernel refuses the call with the cause `Budget`, and it records nothing. The default limit is 1000. |
 | The grant is exclusive | The nested call waits until it can run alone. See "An exclusive call runs alone". The kernel does not suppress it because of the mode of its parent. |
-| An exclusive nested call runs | No call starts: no nested call of a parent, and no call of the model. |
+| An exclusive nested call runs or has an unknown result | No call starts: no nested call of a parent, and no call of the model. The hold ends when the call completes or the host reconciles it. |
 | A nested call of the same parent has an unknown result | Each nested call with no dispatch reservation is suppressed with the cause `NestedUnknown`. The kernel refuses a call that the tool makes later with the same cause, and it records nothing. A nested call that runs continues. |
 | A different call of the model has an unknown result | No effect. The parent call runs, so its nested calls still get their authorization and their dispatch. |
 | A nested call runs when the parent tool ends | A known result of the parent cannot commit. The tool sends `Frame::CloseNested` and waits. The runner answers when each nested call has a known end. A known completion with no close frame is a close too: the runner holds it, and commits it after the receipt of each nested call. |
@@ -92,9 +93,9 @@ A nested call is exclusive only if its own tool is exclusive. The mode of the pa
 
 An exclusive call of the model runs alone among the calls of the model, as before. The rules for an exclusive nested call X of the parent P are:
 
-1. X starts only when no nested call of a different parent runs.
+1. X starts only when no nested call of a different parent runs, and no exclusive nested call of a different parent has an unknown result.
 2. X starts only when each other call of the model that runs waits. A call of the model waits when one of its nested calls has an exclusive grant and no dispatch.
-3. While X runs, no call starts: no nested call of a parent, and no call of the model. The nested calls of P are in this rule too, by the order rule.
+3. While X runs or has an unknown result, no call starts: no nested call of a parent, and no call of the model. The nested calls of P are in this rule too, by the order rule and by `UnknownEndsNested`.
 4. The order rule between the nested calls of one parent, the capacity of the round, and each suppression rule do not change.
 
 The calls beside X are thus its ancestor P, and the other calls of the model that wait for an exclusive nested call of their own.
@@ -124,7 +125,7 @@ The kernel and the controller cannot check this contract. The documentation comm
 
 The kernel gives no bound on the time. An exclusive nested call waits while a different call of the model works, and that call can make parallel nested calls up to `Limits::nested`. After X ends, its parent P works again, so the exclusive nested call of a different parent waits until P ends or P makes its next exclusive nested call. [Issue #18](https://github.com/javiermuniz/sawyer-runtime/issues/18) has a better rule for a tool that declares that it makes each effect through a nested call. The wait ends at the end of that call of the model at the latest. Thus a host must give each tool that makes nested calls a limit on its calls or on its time. The clock of such a tool runs during this wait. `NestedPending::started` tells the tool when the wait ended.
 
-**An unknown result.** An unknown result is an end. The exclusive rule is for calls that run, so an exclusive nested call with an unknown result holds no later start. An example: the parallel parents A and B run, and the exclusive nested call X of A runs. X gets an unknown result. A still runs. From that commit a call of the model that has its grant starts. When A ends, its result is unknown too, and the exclusive nested call of B starts. The host did not reconcile X at that time. For this one case the rule is weaker than the rule before this release: an exclusive nested call then ran only below an exclusive parent, and the unknown result of that parent stopped each later start of the round. A host that needs the old behavior ends the run at the first unknown result. [Issue #23](https://github.com/javiermuniz/sawyer-runtime/issues/23) has the stronger rule: a hold until the host reconciles the call. The fixed runs `unknownExclusiveModelTest` and `unknownExclusiveWriterTest`, and the kernel test `an_unknown_result_of_an_exclusive_nested_call_holds_no_later_start`, show the behavior of this release.
+**An unknown result.** An exclusive nested call with an unknown result holds each later start until the host reconciles it. No nested call of a different parent starts, and no call of the model starts. An example: the parallel parents A and B run, and the exclusive nested call X of A runs. X gets an unknown result. A still runs. A prepared call of the model waits. When A ends, its result is unknown too, and a waiting nested call of B still waits until the host reconciles X. Because a host reconciles a nested call only after the end of its parent, B stays held until reconciliation, a cancel of the run, or its own limit. `Checkpoint::reconcile` releases the hold when it gives X a known outcome. A cancel suppresses the held call of B and releases B while X stays unknown. This rule changes no stored form: an older kernel that takes over a live run applies the weaker rule and holds only while X runs. The fixed runs `unknownExclusiveModelTest`, `unknownExclusiveWriterTest`, and `unknownExclusiveCancelTest`, the invariant `NoStartWithUnknownExclusive`, the fault `START_BESIDE_UNKNOWN`, and the kernel tests `an_unknown_result_of_an_exclusive_nested_call_holds_later_starts`, `a_cancel_releases_a_nested_call_held_by_an_unknown_exclusive_call`, and `an_unknown_exclusive_nested_call_holds_a_parallel_nested_call_until_reconcile` check this rule.
 
 **A change of the tool list.** A change of the list is a new policy revision. An exclusive nested call that has a grant and waits returns to authorization at that commit, as each call with no dispatch does. The change gives it no end. Its parent does not wait from that commit, because the call has no grant. At the second authorization, the controller refuses a call to a tool that the new list withholds, with the cause `tool_withheld`. A call to a tool that the new list has gets a grant of the new list, and it waits again. The composed model `specs/kernel/tool_list.qnt` has both cases as the fixed runs `waitingWithheldTest` and `waitingSwappedTest`, and the trace test of that model takes them on the real controller.
 
@@ -161,7 +162,7 @@ The seal takes effect synchronously on all clones. A repeat returns `true`. Ther
 
 An earlier request can still reach the kernel. An approval can stay open until an answer or close. The kernel can still reserve a dispatch. Thus `started()` can return `true` even if the tool does not run.
 
-The controller checks the gate immediately before tool entry. This atomic read orders entry and seal. A tool that passed the check can finish. Otherwise, the controller gives a known error without invoking the tool. The text is “The parent stopped new calls before this tool started.” The receipt is `Completed { error: true }`. The list has no separate code for this refusal. See [issue #19](https://github.com/javiermuniz/sawyer-runtime/issues/19).
+The controller checks the gate immediately before tool entry. This atomic read orders entry and seal. A tool that passed the check can finish. Otherwise, the controller gives a known `NotRun` outcome without invoking the tool. The text is "The parent stopped new calls before this tool started." The receipt is `ToolOutcome::NotRun { code: NotRunCode::ParentSealed, .. }`, the nested state is `NestedState::NotRun(NotRunCode::ParentSealed)`, and the list end is `NestedEnd::NotRun(NotRunCode::ParentSealed)` (`parent_sealed`).
 
 A seal requires no session write and adds no list to the checkpoint. A pause preserves the live gate. A restart discards it. Recovery suppresses unreserved calls and marks interrupted dispatches as unknown. It replays no call.
 
@@ -169,7 +170,7 @@ A seal requires no session write and adds no list to the checkpoint. A pause pre
 
 A tool can need the end of each nested call before it gives its own result. A script that failed is an example: its result tells the model which calls ended, and how. The tool has only the answers that it waited for. It has no answer for a call that runs when the script stops.
 
-`NestedCalls::close()` gives the tool the list of the kernel. The list has each nested call of the tool that the kernel recorded, in the order of the records, with its identity, its name, its arguments, and its end: `Completed`, `Skipped` with the cause code, or `Unknown`. The list has no result value. A call that the kernel refused has no record, so it is not in the list: the tool got a skipped outcome for it. A refusal at tool entry also gives the end `Completed` with an error ([sawyer-runtime#19](https://github.com/javiermuniz/sawyer-runtime/issues/19)).
+`NestedCalls::close()` gives the tool the list of the kernel. The list has each nested call of the tool that the kernel recorded, in the order of the records, with its identity, its name, its arguments, and its end: `Completed`, `NotRun` with the cause code, `Skipped` with the cause code, or `Unknown`. The list has no result value. A call that the kernel refused has no record, so it is not in the list: the tool got a skipped outcome for it. A refusal at tool entry after dispatch has the end `NotRun` with its stable cause code (`list_changed`, `interrupted`, `parent_ended`, `parent_sealed`, or `mismatch`).
 
 - The close is the same close as at the end of the tool. The kernel suppresses each call with no dispatch. The controller then sends an abort request to each call that runs.
 - The answer comes when each call has an end. It is the list of `Checkpoint::closed_nested`, which reads the records with the function that writes the list of the result message. The kernel stores nothing for a close.
@@ -234,6 +235,17 @@ A tool message can have one new metadata key, `runtime.nested_calls`. The checkp
 | --- | --- |
 | A run with no nested call | Reads the checkpoint |
 | A run in which a tool made a nested call | `unknown message metadata key: runtime.nested_calls` |
+
+A call that received a dispatch reservation and did not enter its tool has a new variant: `ToolOutcome::NotRun` in `tools`, `NestedState::NotRun` in `nested`, and `NestedEnd::NotRun` (`{"not_run": "<code>"}`) in `runtime.nested_calls`. The checkpoint version stays 19. A session with no such call reads as before in `v0.5.1`. A session with one is refused by `v0.5.1`. The stronger unknown-exclusive hold needs no stored form change: an older kernel that takes over a live run applies the weaker rule.
+
+`tests/compat/check-v0.5.1-reader.sh` runs the reader of tag `v0.5.1` on checkpoints and messages of this revision:
+
+| Artifact of this revision | The v0.5.1 reader |
+| --- | --- |
+| A run with completed model and nested calls and no `NotRun` call | Reads the checkpoint and its messages |
+| A live checkpoint with `ToolOutcome::NotRun` in `tools` | ``unknown variant `NotRun`, expected `Completed` or `Uncertain` `` |
+| A live checkpoint with `NestedState::NotRun` in `nested` | ``unknown variant `NotRun`, expected one of `Pending`, `Authorizing`, `WaitingApproval`, `Prepared`, `Running`, `Completed`, `Suppressed`, `Uncertain` `` |
+| A result message with `not_run` in `runtime.nested_calls` | ``stale or invalid operation: invalid nested call list: unknown variant `not_run`, expected one of `completed`, `skipped`, `unknown` `` |
 
 The session file has one new section, `nested`. It holds the nested records as rows, one row for each record.
 
@@ -322,7 +334,9 @@ Apalache is too slow for this model. `specs/kernel/nested_gen.py` writes the see
 | `BoundedWait` | Progress, with a number. See "An exclusive call runs alone". |
 | `Capacity` | The nested calls that run are within the capacity of the round, for all parents. |
 | `NoCrossingUnresolved`, `ExclusiveWaitsForEarlier` | The order rule between the nested calls of one parent. |
-| `NestedNotStuck` | Progress, as enabledness. A nested call that waits for the scheduler is not stuck: the scheduler has an effect, or a nested call runs, or an earlier call of the same parent waits for the host, or the call waits behind an exclusive grant for a different call of the model that runs and does not wait. |
+| `NestedNotStuck` | Progress, as enabledness. A nested call that waits for the scheduler is not stuck: the scheduler has an effect, or a nested call runs, or an earlier call of the same parent waits for the host, or the call waits behind an exclusive grant for a different call of the model that runs and does not wait, or the call has a grant and waits while an exclusive nested call of a different parent has an unknown result. |
+| `NoStartWithUnknownExclusive` | No call starts while an exclusive nested call of a different parent has an unknown result: no nested call of another parent, and no call of the model. |
+| `NotRunHasOwnEnd` | A call that did not run after dispatch has the known end `not_run`, never the end `done` of a tool that ran. |
 | `EndedParentAborts` | Progress, as enabledness. Each nested call that runs for a parent whose tool ended has an abort request. |
 | `UnknownHasUnknownParent` | A nested call with an unknown result has a parent that runs or has an unknown result. |
 | `NoUnknownDropped` | No record of a nested call with an unknown result leaves the checkpoint with the retention of a round. |
@@ -339,9 +353,9 @@ Two old rules break `ResultListsEachCall`. With `LIST_BY_TOOL`, the tool of the 
 
 One old rule breaks `CloseListIsResultList`. With `LIST_AT_CLOSE`, the tool gets the list at the commit of the close, before the receipt of a call that runs. That call has no end in the list, and the message then has a different end.
 
-`sealedExclusiveTest` keeps the exclusive rule active after a seal. An exclusive call waits for the other parent. The known refusal then releases the reservation. The [tool list model](live-tool-list.md) checks actual entry after reservation.
+`sealedExclusiveTest` keeps the exclusive rule active after a seal. An exclusive call waits for the other parent. Its known `not_run` end then releases the reservation. The [tool list model](live-tool-list.md) checks actual entry after reservation.
 
-The exclusive rule has these fault modules. Each one is a rule that the kernel does not have.
+The exclusive rule and the `not_run` end have these fault modules. Each one is a rule that the kernel does not have.
 
 | Fault | The wrong rule | Broken invariant |
 | --- | --- | --- |
@@ -354,6 +368,8 @@ The exclusive rule has these fault modules. Each one is a rule that the kernel d
 | `BESIDE_NESTED` | An exclusive nested call starts beside a nested call of a different parent. | `ExclusiveAlone` |
 | `START_NESTED_BESIDE` | A nested call of a different parent starts while an exclusive nested call runs. | `ExclusiveAlone` |
 | `START_MODEL_BESIDE` | A call of the model starts while an exclusive nested call runs. | `ExclusiveAlone` |
+| `START_BESIDE_UNKNOWN` | A call starts while an exclusive nested call of a different parent has an unknown result. | `NoStartWithUnknownExclusive` |
+| `NOT_RUN_AS_ERROR` | A call that did not run after dispatch gets the end `done` of a tool error. | `NotRunHasOwnEnd` |
 | `LATER_FIRST` | The scheduler takes the last record with an effect. | `ScheduleOrder` |
 
 The kernel has one place that writes a result message, `Checkpoint::append_results`, and three callers. The model has each one:
