@@ -218,7 +218,7 @@ impl From<OpenError> for Error {
 /// This is local exclusion, not a transaction across two locations.
 pub struct LeasedLocation {
     identity: String,
-    sessions: Directory,
+    sessions: PathBuf,
     image: PathBuf,
     lease: Lease,
 }
@@ -229,7 +229,7 @@ pub use relocation::{move_locations, move_locations_with_fs, MoveError, MoveOutc
 
 impl LeasedLocation {
     pub fn sessions_path(&self) -> &Path {
-        self.sessions.path()
+        &self.sessions
     }
 
     pub fn image_path(&self) -> &Path {
@@ -388,9 +388,9 @@ impl LeasedLocation {
             lease,
         } = self;
         let source = source.unwrap_or_else(|| SelectedSource {
-            path: sessions.path().join(format!("{identity}.jsonl")),
+            path: sessions.join(format!("{identity}.jsonl")),
             removal: if profile.source_cleanup() == SourceCleanup::ImportCallOnly {
-                SourceRemoval::WithinSessionsRoot(sessions.path().to_owned())
+                SourceRemoval::WithinSessionsRoot(sessions)
             } else {
                 SourceRemoval::AnyImportedSource
             },
@@ -436,11 +436,14 @@ fn acquire_location_with_sync(
     anchor: &Path,
     relative: &Path,
     identity: &str,
-    mut sync: impl FnMut(&Directory) -> io::Result<()>,
+    sync: impl FnOnce(&Directory) -> io::Result<()>,
 ) -> Result<LeasedLocation, Error> {
     check_identity(identity)?;
-    let sessions = Directory::prepare(anchor, relative).map_err(storage)?;
     let images = Directory::prepare(anchor, &relative.join(".runtime")).map_err(storage)?;
+    let sessions = images
+        .name_parent()
+        .ok_or_else(|| Error::Storage("missing parent of .runtime".into()))?
+        .to_owned();
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -449,7 +452,7 @@ fn acquire_location_with_sync(
         .open(images.path().join(format!("{identity}.lock")))
         .map_err(storage)?;
     let lease = Lease::acquire(lock)?;
-    sync(&sessions).map_err(storage)?;
+    // The image chain includes the session directory even when `.runtime` is an alias.
     sync(&images).map_err(storage)?;
     Ok(LeasedLocation {
         identity: identity.into(),

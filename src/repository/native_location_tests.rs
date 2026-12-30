@@ -256,15 +256,17 @@ fn refused_create_preserves_a_real_append_cut_in_the_middle() {
 fn lease_only_sync_error_and_unwind_release_the_lock() {
     let root = tempfile::tempdir().unwrap();
     let relative = Path::new("folder");
-    for fail_at in [1, 2] {
+    for fail_at in 1..=3 {
         let mut calls = 0;
-        let result = acquire_location_with_sync(root.path(), relative, "one", |_| {
-            calls += 1;
-            if calls == fail_at {
-                Err(io::Error::other("directory sync failed"))
-            } else {
-                Ok(())
-            }
+        let result = acquire_location_with_sync(root.path(), relative, "one", |directory| {
+            directory.sync_with(|_| {
+                calls += 1;
+                if calls == fail_at {
+                    Err(io::Error::other("directory sync failed"))
+                } else {
+                    Ok(())
+                }
+            })
         });
         assert!(matches!(result, Err(Error::Storage(_))));
         assert_eq!(calls, fail_at);
@@ -276,6 +278,37 @@ fn lease_only_sync_error_and_unwind_release_the_lock() {
     });
     assert!(result.is_err());
     drop(acquire_location(root.path(), relative, "one").unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn lease_sync_includes_both_alias_parents_once() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir()?;
+    let anchor = root.path().canonicalize()?;
+    fs::create_dir(anchor.join("aliases"))?;
+    fs::create_dir(anchor.join("sessions"))?;
+    fs::create_dir_all(anchor.join("store/images"))?;
+    symlink("../sessions", anchor.join("aliases/link"))?;
+    symlink("../store/images", anchor.join("sessions/.runtime"))?;
+    let mut flushed = Vec::new();
+    let location = acquire_location_with_sync(&anchor, Path::new("aliases/link"), "one", |dir| {
+        dir.sync_with(|path| {
+            flushed.push(path.to_owned());
+            Ok(())
+        })
+    })?;
+    assert_eq!(location.sessions_path(), anchor.join("sessions"));
+    assert_eq!(
+        location.image_path(),
+        anchor.join("store/images/one.session")
+    );
+    flushed.sort();
+    assert_eq!(
+        flushed,
+        ["", "aliases", "sessions", "store", "store/images"].map(|path| anchor.join(path))
+    );
+    Ok(())
 }
 
 #[test]
