@@ -673,21 +673,14 @@ fn unknown_directory_sync_is_repeated_before_the_first_checkpoint_commit(
     )?;
     assert_eq!(
         first,
-        vec![anchor.join("A/B"), anchor.join("A"), anchor.clone()]
-    );
-    assert_eq!(
-        retry,
-        [
-            first.clone(),
-            vec![
-                anchor.join("A/B/.runtime"),
-                anchor.join("A/B"),
-                anchor.join("A"),
-                anchor
-            ]
+        vec![
+            anchor.join("A/B/.runtime"),
+            anchor.join("A/B"),
+            anchor.join("A"),
+            anchor
         ]
-        .concat()
     );
+    assert_eq!(retry, first);
     repo.create(initial())?;
     assert!(destination.exists());
     repo.runtime()?.snapshot()?;

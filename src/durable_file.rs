@@ -58,6 +58,11 @@ impl Directory {
             alias_parents,
         })
     }
+    /// The resolved directory that contains the last name, before following that name.
+    /// This can differ from `path().parent()` when the last name is a symlink.
+    pub(crate) fn name_parent(&self) -> Option<&Path> {
+        self.alias_parents.last().map(PathBuf::as_path)
+    }
     pub fn path(&self) -> &Path {
         &self.path
     }
