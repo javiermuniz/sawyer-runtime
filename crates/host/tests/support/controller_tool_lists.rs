@@ -186,7 +186,7 @@ fn build(started: &Log) -> Vec<(Arc<dyn Tool>, ToolExecutionMode)> {
 fn plan(tools: Vec<(Arc<dyn Tool>, ToolExecutionMode)>) -> ToolList {
     ToolList {
         label: Some("plan".into()),
-        tools,
+        tools: tools.into_iter().map(Into::into).collect(),
         system: Some(Arc::from(PLAN_TEXT)),
         withheld: vec![Withheld {
             name: "write".into(),

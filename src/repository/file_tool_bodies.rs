@@ -39,14 +39,18 @@ impl<'a> Payload<'a> {
             Field::Call => Some(Self::arguments(&tool.call.arguments)),
             Field::Done => match &tool.state {
                 ToolState::Done(
-                    ToolOutcome::Completed { value, .. } | ToolOutcome::NotRun { value, .. },
+                    ToolOutcome::Completed { value, .. }
+                    | ToolOutcome::Backgrounded { value, .. }
+                    | ToolOutcome::NotRun { value, .. },
                 ) => Some(Self::Json(value)),
                 _ => None,
             },
             Field::Held => match &tool.held {
-                Some(ToolOutcome::Completed { value, .. } | ToolOutcome::NotRun { value, .. }) => {
-                    Some(Self::Json(value))
-                }
+                Some(
+                    ToolOutcome::Completed { value, .. }
+                    | ToolOutcome::Backgrounded { value, .. }
+                    | ToolOutcome::NotRun { value, .. },
+                ) => Some(Self::Json(value)),
                 _ => None,
             },
         }
@@ -452,6 +456,10 @@ pub(super) trait Map<'a> {
                 value: self.result(value)?,
                 error: *error,
                 terminate: *terminate,
+            },
+            ToolOutcome::Backgrounded { job, value } => ToolOutcome::Backgrounded {
+                job: job.clone(),
+                value: self.result(value)?,
             },
             ToolOutcome::NotRun { value, code } => ToolOutcome::NotRun {
                 value: self.result(value)?,

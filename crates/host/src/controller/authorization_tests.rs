@@ -246,6 +246,7 @@ fn complete_json_preflight_coerces_without_changing_the_stored_call_or_grant() {
             identity,
             catalog,
             ToolExecutionMode::Parallel,
+            false,
             policy.clone(),
         ));
         let Ok(Authorization::Granted(grant)) = result else {
@@ -308,6 +309,7 @@ fn coerced_argument_copy_is_gone_before_a_waiting_policy_is_polled() {
             identity,
             catalog,
             ToolExecutionMode::Parallel,
+            false,
             policy.clone(),
         );
         let mut cx = Context::from_waker(futures::task::noop_waker_ref());
@@ -368,6 +370,7 @@ fn preflight_errors_are_typed_data_and_never_call_the_policy() {
             identity,
             catalog,
             ToolExecutionMode::Parallel,
+            false,
             policy.clone(),
         ));
         assert!(match (case, result) {
@@ -422,6 +425,7 @@ fn tool_check_error_is_preserved_without_calling_policy() {
         identity,
         catalog,
         ToolExecutionMode::Parallel,
+        false,
         policy.clone(),
     ));
     assert!(

@@ -1,9 +1,9 @@
 //! One ordinary tool over a captured catalog. No publication, opened-key state,
 //! body cache or admission authority lives here. Source reads are cooperative.
-use super::{api::SkillConfiguration, catalog::ModedTool};
+use super::{api::SkillConfiguration, catalog::ToolRegistration};
 use sawyer_runtime_interfaces::{
-    skills::SkillLoadError, AbortSignal, Tool, ToolCompletion, ToolDefinition, ToolEvent,
-    ToolEventStream, ToolExecutionMode, ToolInvocation, ToolOutput,
+    skills::SkillLoadError, AbortSignal, Tool, ToolBehavior, ToolCompletion, ToolDefinition,
+    ToolEvent, ToolEventStream, ToolExecutionMode, ToolInvocation, ToolOutput,
 };
 use sawyer_runtime_skills::{format_prompt, Access, Catalog, PromptEntry};
 use serde_json::json;
@@ -16,7 +16,7 @@ pub(super) const NAME: &str = "open_skill";
 /// The tool of the skills with its execution mode, and the block of the
 /// system text. `None`: the catalog exposes no model entry. Each tool list
 /// of the controller gets the tool.
-pub(super) fn configure(configuration: SkillConfiguration) -> Option<(ModedTool, Arc<str>)> {
+pub(super) fn configure(configuration: SkillConfiguration) -> Option<(ToolRegistration, Arc<str>)> {
     let catalog = configuration.catalog;
     let prompt = format_prompt(
         include_str!("../../prompts/skills-opener.md"),
@@ -33,7 +33,10 @@ pub(super) fn configure(configuration: SkillConfiguration) -> Option<(ModedTool,
             catalog,
             max_body_bytes: configuration.max_body_bytes,
         });
-        ((opener, ToolExecutionMode::Parallel), Arc::from(prompt))
+        (
+            ToolRegistration::new(opener).with_execution_mode(ToolExecutionMode::Parallel),
+            Arc::from(prompt),
+        )
     })
 }
 
@@ -59,6 +62,14 @@ impl Tool for Opener {
             parameters: json!({"type":"object","properties":{"name":{"type":"string"}},
                 "required":["name"],"additionalProperties":false}),
         }
+    }
+
+    fn behavior(&self) -> ToolBehavior {
+        ToolBehavior::Sync
+    }
+
+    fn abort_by_drop(&self) -> bool {
+        true
     }
 
     // Keep Tool's conservative effect advice: the injected source contract

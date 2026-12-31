@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 mod authorization;
 mod calls;
 mod controls;
+mod jobs;
 mod log;
 mod model;
 mod schedule;
@@ -401,8 +402,8 @@ fn nested_outcome_state(outcome: ToolOutcome) -> NestedState {
     match outcome {
         ToolOutcome::Completed { error, .. } => nested_receipt(error),
         ToolOutcome::NotRun { code, .. } => NestedState::NotRun(code),
-        ToolOutcome::Uncertain { .. } => {
-            unreachable!("Next::Known never holds an unknown outcome")
+        ToolOutcome::Backgrounded { .. } | ToolOutcome::Uncertain { .. } => {
+            unreachable!("Next::Known never holds an unknown or backgrounded nested outcome")
         }
     }
 }
@@ -509,6 +510,9 @@ pub struct Checkpoint {
     /// stays as long as the round of its parent call stays in `tools`.
     #[serde(default, skip_serializing_if = "Records::is_empty")]
     pub nested: Records<NestedRecord>,
+    /// Durable background jobs started by async tool calls.
+    #[serde(default, skip_serializing_if = "Records::is_empty")]
+    pub jobs: Records<JobRecord>,
     /// Historical uncertainty is retained independently of the active batch.
     #[serde(default)]
     pub unknown_archive: Records<UnknownRecord>,
@@ -762,6 +766,7 @@ impl Checkpoint {
             controls: Records::new(),
             tools: Records::new(),
             nested: Records::new(),
+            jobs: Records::new(),
             unknown_archive: Records::new(),
             erased_unknown: Vec::new(),
             interrupted: Records::new(),
@@ -865,6 +870,7 @@ impl Checkpoint {
             ));
         }
         self.validate_nested()?;
+        self.validate_jobs()?;
         self.validate_barriers()?;
         for control in &self.controls {
             crate::input::validate_control(&control.kind)?;
@@ -1252,8 +1258,11 @@ impl Checkpoint {
                 !tool.paired
                     || !matches!(
                         tool.state,
-                        ToolState::Done(ToolOutcome::Completed { .. } | ToolOutcome::NotRun { .. })
-                            | ToolState::Suppressed(_)
+                        ToolState::Done(
+                            ToolOutcome::Completed { .. }
+                                | ToolOutcome::Backgrounded { .. }
+                                | ToolOutcome::NotRun { .. },
+                        ) | ToolState::Suppressed(_)
                     )
             })
             .map(|tool| tool.round)
@@ -2381,6 +2390,9 @@ impl Checkpoint {
             }
             (outcome, _) => (outcome, None),
         };
+        if let ToolOutcome::Backgrounded { ref job, .. } = outcome {
+            self.register_background_job(dispatch, job)?;
+        }
         let tool = &mut self.tools[index];
         tool.held = held;
         self.events
@@ -2435,6 +2447,11 @@ impl Checkpoint {
                 record.state = NestedState::NotRun(code);
                 log.result_event(dispatch, parent);
                 return Ok((true, Some(value)));
+            }
+            ToolOutcome::Backgrounded { .. } => {
+                return Err(Error::Operation(
+                    "nested call cannot run in background".into(),
+                ));
             }
             ToolOutcome::Uncertain { .. } => {}
         }
@@ -2614,6 +2631,7 @@ impl Checkpoint {
                 ToolState::Done(ToolOutcome::Completed { value, error, .. }) => {
                     (value.clone(), *error)
                 }
+                ToolState::Done(ToolOutcome::Backgrounded { value, .. }) => (value.clone(), false),
                 ToolState::Done(ToolOutcome::NotRun { value, .. }) => (value.clone(), true),
                 ToolState::Suppressed(cause) => {
                     let (code, text, error) = cause.projection();

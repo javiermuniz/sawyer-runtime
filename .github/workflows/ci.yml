@@ -198,6 +198,8 @@ jobs:
           - {model: edits, minutes: 240}
           - {model: store, minutes: 240}
           - {model: cancellation, minutes: 60}
+          - {model: jobs, minutes: 60}
+          - {model: async_dispatch, minutes: 60}
           # One bounded check of this gate has a deadline of 3600 seconds.
           - {model: mcp, minutes: 240}
           - {model: host, minutes: 180}

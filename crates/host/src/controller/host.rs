@@ -102,6 +102,7 @@ impl Host for ControllerHost {
                     identity,
                     list.catalog.clone(),
                     mode,
+                    self.dispatch.jobs.is_some(),
                     self.authorizer.clone(),
                 );
                 stream::once(async move {
@@ -168,6 +169,7 @@ pub(super) fn run_owned(
     host: Arc<ControllerHost>,
     compaction: Option<Arc<pump::Prompts>>,
 ) -> (AgentEventStream, Arc<pump::Diagnostics>) {
+    let jobs = host.dispatch.jobs.clone();
     let options = pump::Options {
         diagnostics: host.dispatch.diagnostics.clone(),
         lists: host.dispatch.lists.clone(),
@@ -175,7 +177,34 @@ pub(super) fn run_owned(
         max_tokens: host.model.max_tokens(),
         compaction,
     };
-    pump::run(owner, host, options)
+    let (stream, stats) = pump::run(owner, host, options);
+    let Some(jobs) = jobs else {
+        return (stream, stats);
+    };
+    struct ClearDeferredOnDrop(super::jobs::JobSupervisor);
+    impl Drop for ClearDeferredOnDrop {
+        fn drop(&mut self) {
+            self.0.clear_deferred();
+        }
+    }
+    let notified = AgentEventStream::new(async_stream::stream! {
+        let guard = ClearDeferredOnDrop(jobs);
+        let mut stream = stream;
+        while let Some(event) = futures::StreamExt::next(&mut stream).await {
+            if let crate::AgentEvent::ToolExecutionEnd { result, .. } = &event {
+                if result.details.get("kind").and_then(serde_json::Value::as_str)
+                    == Some("background_job")
+                {
+                    if let Some(id) = result.details.get("id").and_then(serde_json::Value::as_str) {
+                        guard.0.on_backgrounded_committed(id);
+                    }
+                }
+            }
+            yield event;
+        }
+        drop(guard);
+    });
+    (notified, stats)
 }
 
 #[cfg(test)]

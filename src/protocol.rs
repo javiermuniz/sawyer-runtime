@@ -9,6 +9,12 @@ mod suppression;
 pub use suppression::{NotRunCode, SkipCauseCode, SuppressionCause};
 
 pub const SCHEMA_VERSION: u32 = 19;
+/// Principal assigned to runtime background job observations.
+pub const JOB_PRINCIPAL: &str = "runtime:job";
+/// Control identifier prefix for runtime background job observations.
+pub const JOB_RECEIPT_PREFIX: &str = "job-result:";
+/// Message identifier prefix for runtime background job observations.
+pub const JOB_MESSAGE_PREFIX: &str = "job-message:";
 /// Public cause code on a paired tool message. Historical messages can omit it.
 pub const SUPPRESSION_METADATA: &str = "runtime.skip_cause";
 /// The nested calls of a call, on the paired tool message of that call: a
@@ -558,6 +564,58 @@ pub enum EffectClass {
     NonIdempotent,
 }
 
+/// Lifecycle state of a durable background job.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Queued,
+    Running,
+    Completed { error: bool },
+    Cancelled,
+    Interrupted,
+}
+
+impl JobState {
+    /// Return true while this job can still complete or be cancelled.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+
+    /// Return true once this job reached a final state.
+    pub fn is_terminal(self) -> bool {
+        !self.is_active()
+    }
+}
+
+/// One background job recorded in a checkpoint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JobRecord {
+    pub id: Id,
+    pub short_id: String,
+    pub call_id: Id,
+    pub tool_name: String,
+    pub label: String,
+    pub round: u64,
+    pub branch: u64,
+    pub state: JobState,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub metadata: Value,
+}
+
+/// Return true if `control` is a runtime background job observation.
+pub fn is_job_observation(control: &ControlRecord) -> bool {
+    let ControlKind::Observation(message) = &control.kind else {
+        return false;
+    };
+    control.principal == JOB_PRINCIPAL
+        && control
+            .id
+            .0
+            .strip_prefix(JOB_RECEIPT_PREFIX)
+            .is_some_and(|id| message.id.0.strip_prefix(JOB_MESSAGE_PREFIX) == Some(id))
+}
+
 /// Exhaustive by design: a wildcard arm can hide a new end that means an
 /// effect can exist.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -567,6 +625,9 @@ pub enum ToolOutcome {
         error: bool,
         terminate: bool,
     },
+    /// The call detached into a durable background job.
+    /// `value` is the immediate handle result message for the model.
+    Backgrounded { job: Box<JobRecord>, value: Value },
     /// The call received a dispatch reservation, and its tool did not run.
     /// `value` is the result message for the model.
     NotRun { value: Value, code: NotRunCode },
@@ -768,6 +829,15 @@ pub enum EventKind {
     HistoryEdited {
         kind: HistoryEdit,
         retained: usize,
+    },
+    JobStarted {
+        job: Id,
+        call: Id,
+        tool: String,
+    },
+    JobCompleted {
+        job: Id,
+        state: JobState,
     },
     Paused,
     Finished(Terminal),

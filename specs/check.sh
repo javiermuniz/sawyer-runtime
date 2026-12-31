@@ -6,8 +6,8 @@ source "$script_dir/check-lib.sh"
 require_tools
 selected=${1:-all}
 python3 "$script_dir/check_gate_test.py"
-case "$selected" in all|control|lane|scheduling|nested|tool_list|effects|context|delivery|unknown_successor|edits|store|cancellation|mcp|host|tool_retention|control_cut|responses_ws) ;; *) echo "unknown runtime model: $selected" >&2; exit 2;; esac
-for model in control lane scheduling nested tool_list effects context delivery unknown_successor edits store cancellation mcp host tool_retention control_cut responses_ws; do
+case "$selected" in all|control|lane|scheduling|nested|tool_list|effects|context|delivery|unknown_successor|edits|store|cancellation|jobs|async_dispatch|mcp|host|tool_retention|control_cut|responses_ws) ;; *) echo "unknown runtime model: $selected" >&2; exit 2;; esac
+for model in control lane scheduling nested tool_list effects context delivery unknown_successor edits store cancellation jobs async_dispatch mcp host tool_retention control_cut responses_ws; do
   if [[ "$selected" != all && "$selected" != "$model" && !( "$selected" == lane && "$model" == control ) ]]; then continue; fi
   start=$SECONDS
   # A model with a gate script of its own.
@@ -47,6 +47,32 @@ isolated ClonesAgree
 drop DropsDoNotCancel
 CANCELLATION_CASES
     quint test "$source" --main=cancellation_reset --match=latePollCounterexampleTest --max-samples=1 | require_quint_tests
+    echo "$model: $((SECONDS-start)) s"
+    continue
+  fi
+  if [[ "$model" == async_dispatch ]]; then
+    source=specs/host/async_dispatch.qnt
+    quint typecheck "$source"
+    bounded_verify "$source" --main=async_dispatch_fixed --max-steps=8 --invariant=Safe
+    quint test "$source" --main=async_dispatch_fixed --max-samples=1 | require_quint_tests
+    quint run "$source" --main=async_dispatch_fixed --max-samples=20000 --max-steps=40 --seed=0x51a7 --invariant=Safe
+    while read -r variant invariant; do
+      quint test "$source" --main="async_dispatch_$variant" --match=counterexampleTest --max-samples=1 | require_quint_tests
+      if output=$(quint run "$source" --main="async_dispatch_$variant" --invariant="$invariant" --max-samples=20000 --max-steps=40 --seed=0x51a7 2>&1); then
+        echo "expected async_dispatch counterexample: $variant" >&2
+        exit 1
+      fi
+      if ! grep -q '^\[violation\]' <<< "$output"; then echo "$output" >&2; exit 1; fi
+      echo "$output"
+    done <<'ASYNC_DISPATCH_CASES'
+signal_leak HandoffSeversRunAbort
+drop_non_idempotent NonIdempotentSyncTimeoutIsUncertain
+over_capacity CapacityRespected
+double_deliver SingleDelivery
+deliver_before_commit NoLostCompletion
+stuck_deferred NoStuckDeferred
+partial_failure NoLostCompletion
+ASYNC_DISPATCH_CASES
     echo "$model: $((SECONDS-start)) s"
     continue
   fi
@@ -311,7 +337,29 @@ delivery delivery_cursor cursorLossTest
 delivery delivery_duplicate unknownWriteTest
 delivery delivery_unfenced fenceTest
 delivery delivery_conflict conflictTest
+jobs jobs_duplicate_delivery counterexampleTest
+jobs jobs_stale_branch counterexampleTest
+jobs jobs_reopen_wakes counterexampleTest
+jobs jobs_consumed_delivers counterexampleTest
+jobs jobs_complete_before_register counterexampleTest
 CASES
+
+  if [[ "$model" == jobs ]]; then
+    while read -r variant invariant; do
+      if output=$(quint run specs/kernel/jobs.qnt --main="jobs_$variant" --invariant="$invariant" --max-samples=20000 --max-steps=40 --seed=0x51a7 2>&1); then
+        echo "expected jobs counterexample: $variant" >&2
+        exit 1
+      fi
+      if ! grep -q '^\[violation\]' <<< "$output"; then echo "$output" >&2; exit 1; fi
+      echo "$output"
+    done <<'JOBS_CASES'
+duplicate_delivery AtMostOneDelivery
+stale_branch StaleNeverCompletes
+reopen_wakes ReopenNeverWakes
+consumed_delivers ConsumedSuppressesDelivery
+complete_before_register CompletionRequiresRegistration
+JOBS_CASES
+  fi
 
   if [[ "$model" == control ]]; then
     for item in 'control_old NoStaleDispatch' 'control_fixed NoCompletion' 'control_fixed NoSuccessor'; do

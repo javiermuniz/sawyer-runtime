@@ -49,6 +49,7 @@ impl Checkpoint {
             controls,
             tools: _,
             nested: _,
+            jobs: _,
             unknown_archive: _,
             erased_unknown: _,
             interrupted,

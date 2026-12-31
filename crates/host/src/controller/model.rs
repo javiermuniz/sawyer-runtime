@@ -34,6 +34,7 @@ pub(crate) struct Inputs {
     model: Model,
     system: Arc<str>,
     skill_prompt: Option<Arc<str>>,
+    background_enabled: bool,
     options: SimpleStreamOptions,
     truncated_calls: TruncatedCalls,
     classify: fn(&AssistantMessage) -> FailureKind,
@@ -70,6 +71,7 @@ impl Inputs {
             model,
             system,
             skill_prompt: None,
+            background_enabled: false,
             options,
             truncated_calls,
             classify,
@@ -80,6 +82,10 @@ impl Inputs {
     }
     pub(super) fn with_skill_prompt(mut self, prompt: Option<Arc<str>>) -> Self {
         self.skill_prompt = prompt;
+        self
+    }
+    pub(super) fn with_background_enabled(mut self, enabled: bool) -> Self {
+        self.background_enabled = enabled;
         self
     }
     /// Append shared display guidance only when the request offers tools.
@@ -172,9 +178,12 @@ pub(crate) fn perform(
             let prompt = inputs.system_prompt(system.as_deref(), !catalog.entries().is_empty());
             let mut options = inputs.options.clone();
             options.base.signal = Some(signal);
-            let mut stream = catalog.with_model_context(prompt, messages, |context| {
-                inputs.provider.stream_simple(&inputs.model, context, options)
-            });
+            let mut stream = catalog.with_model_context_for_background(
+                prompt,
+                messages,
+                inputs.background_enabled,
+                |context| inputs.provider.stream_simple(&inputs.model, context, options),
+            );
             let mut started = false;
             while let Some(event) = stream.next().await {
                 let message = match event {

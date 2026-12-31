@@ -6,9 +6,8 @@
 //! controller finds the list of each effect by the revision of that effect.
 //! `specs/kernel/tool_list.qnt` has the rules, and `specs/live-tool-list.md`
 //! has the stored form.
-use super::catalog::{CatalogError, ModedTool, ToolCatalog};
+use super::catalog::{CatalogError, ToolCatalog, ToolRegistration};
 use sawyer_runtime::{checkpoint::Checkpoint, protocol::Error, store::Runtime};
-use sawyer_runtime_interfaces::{Tool, ToolExecutionMode};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The text between the policy text and the label, in a stored revision.
@@ -31,7 +30,7 @@ pub struct ToolList {
     /// session has. Use 1 to 32 of the characters `a-z`, `0-9`, `_`, and `-`.
     /// Only the first list of a session can have no label.
     pub label: Option<String>,
-    pub tools: Vec<(Arc<dyn Tool>, ToolExecutionMode)>,
+    pub tools: Vec<ToolRegistration>,
     /// A text for the model, for this list only. The controller adds it
     /// after the system text of the model configuration.
     pub system: Option<Arc<str>>,
@@ -40,10 +39,10 @@ pub struct ToolList {
 }
 impl ToolList {
     /// A list with no label: the one list of a host that never changes it.
-    pub fn unlabeled(tools: Vec<(Arc<dyn Tool>, ToolExecutionMode)>) -> Self {
+    pub fn unlabeled(tools: impl IntoIterator<Item = impl Into<ToolRegistration>>) -> Self {
         Self {
             label: None,
-            tools,
+            tools: tools.into_iter().map(Into::into).collect(),
             system: None,
             withheld: vec![],
         }
@@ -51,7 +50,7 @@ impl ToolList {
     /// A list with a label, no system text, and no withheld tool.
     pub fn labeled(
         label: impl Into<String>,
-        tools: Vec<(Arc<dyn Tool>, ToolExecutionMode)>,
+        tools: impl IntoIterator<Item = impl Into<ToolRegistration>>,
     ) -> Self {
         Self {
             label: Some(label.into()),
@@ -165,7 +164,7 @@ fn entry(policy: &str, serial: u64, list: ToolList) -> Result<Entry, ToolListErr
         Some(label) => write(policy, &label, serial),
         None => policy.to_owned(),
     };
-    let catalog = ToolCatalog::new(tools)?;
+    let catalog = ToolCatalog::from_registrations(tools)?;
     if let Some(both) = withheld
         .iter()
         .find(|withheld| catalog.get(&withheld.name).is_some())
@@ -393,16 +392,14 @@ impl ToolLists {
 }
 
 /// The lists of one controller: the lists of the session, each one with the
-/// tool of the skills of this controller. Each reader of a tool or of the
-/// system text asks here, with the policy revision of its effect.
+/// controller-owned built-in tools (such as `open_skill` and `manage_job`).
 pub(crate) struct Lists {
     source: Source,
-    /// A tool name that the controller reserves. A list of the host with a
-    /// tool of that name is not a list of this controller.
-    reserved: Option<&'static str>,
-    /// The tool of the controller, with the reserved name.
-    extra: Option<ModedTool>,
-    /// The lists with the tool `extra`, by their revision.
+    /// Tool names that the controller reserves.
+    reserved: Vec<&'static str>,
+    /// Controller-owned tools injected into each resolved list.
+    extras: Vec<ToolRegistration>,
+    /// The lists with `extras` merged, by their revision.
     merged: Mutex<Vec<Arc<Entry>>>,
 }
 enum Source {
@@ -414,13 +411,13 @@ enum Source {
 impl Lists {
     pub(crate) fn new(
         session: ToolLists,
-        reserved: Option<&'static str>,
-        extra: Option<ModedTool>,
+        reserved: Vec<&'static str>,
+        extras: Vec<ToolRegistration>,
     ) -> Self {
         Self {
             source: Source::Session(session),
             reserved,
-            extra,
+            extras,
             merged: Mutex::new(vec![]),
         }
     }
@@ -448,8 +445,8 @@ impl Lists {
         });
         Arc::new(Self {
             source: Source::Fixed(revision, entry),
-            reserved: None,
-            extra: None,
+            reserved: Vec::new(),
+            extras: Vec::new(),
             merged: Mutex::new(vec![]),
         })
     }
@@ -470,26 +467,29 @@ impl Lists {
         self.merge(session, session.of(revision)?)
     }
 
-    /// The list `entry` of the session, with the tool of this controller.
+    /// The list `entry` of the session, with the tools of this controller.
     /// It does not read `entry` from the session again: a change after the
     /// read of `entry` does not change the result.
     fn merge(&self, session: &ToolLists, entry: Arc<Entry>) -> Option<Arc<Entry>> {
         if self
             .reserved
-            .is_some_and(|name| entry.catalog.get(name).is_some())
+            .iter()
+            .any(|name| entry.catalog.get(name).is_some())
         {
             return None;
         }
-        let Some((tool, mode)) = &self.extra else {
+        if self.extras.is_empty() {
             return Some(entry);
-        };
+        }
         let mut merged = lock(&self.merged);
         if let Some(found) = merged.iter().find(|made| made.revision == entry.revision) {
             return Some(found.clone());
         }
         merged.retain(|made| session.of(&made.revision).is_some());
         let mut catalog = (*entry.catalog).clone();
-        catalog.insert(tool.clone(), *mode).ok()?;
+        for extra in &self.extras {
+            catalog.insert(extra.clone()).ok()?;
+        }
         let made = Arc::new(Entry {
             revision: entry.revision.clone(),
             catalog: Arc::new(catalog),

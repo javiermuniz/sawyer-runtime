@@ -94,14 +94,20 @@ impl ToolSurface {
 pub(super) fn has_final(tool: &ToolRecord) -> bool {
     matches!(
         tool.state,
-        ToolState::Done(ToolOutcome::Completed { .. } | ToolOutcome::NotRun { .. })
-            | ToolState::Suppressed(_)
+        ToolState::Done(
+            ToolOutcome::Completed { .. }
+                | ToolOutcome::Backgrounded { .. }
+                | ToolOutcome::NotRun { .. }
+        ) | ToolState::Suppressed(_)
     )
 }
 pub(super) fn completed_message(tool: &ToolRecord) -> Result<ToolResultMessage, String> {
     match &tool.state {
         ToolState::Done(ToolOutcome::Completed { value, error, .. }) => {
             crate::projection::decode_tool_result(&tool.call.id, value, *error, &tool.call.name)
+        }
+        ToolState::Done(ToolOutcome::Backgrounded { value, .. }) => {
+            crate::projection::decode_tool_result(&tool.call.id, value, false, &tool.call.name)
         }
         ToolState::Done(ToolOutcome::NotRun { value, .. }) => {
             crate::projection::decode_tool_result(&tool.call.id, value, true, &tool.call.name)
@@ -152,6 +158,16 @@ impl ToolFinal {
                     is_error: message.is_error,
                 }
             }
+            ToolState::Done(ToolOutcome::Backgrounded { .. }) => AgentEvent::ToolExecutionEnd {
+                tool_call_id,
+                tool_name,
+                result: ToolOutput {
+                    content: message.content.clone(),
+                    details: message.details.clone().unwrap_or(Value::Null),
+                    terminate: false,
+                },
+                is_error: false,
+            },
             ToolState::Done(ToolOutcome::NotRun { .. }) => AgentEvent::ToolExecutionEnd {
                 tool_call_id,
                 tool_name,

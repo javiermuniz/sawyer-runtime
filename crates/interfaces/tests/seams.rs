@@ -185,6 +185,7 @@ fn tool_flags_and_uncertainty_survive_the_seam_without_becoming_authority() {
             ToolInvocation {
                 call_id: "call".into(),
                 arguments: json!({}),
+                job_id: None,
             },
             signal,
         )
@@ -205,6 +206,7 @@ fn tool_flags_and_uncertainty_survive_the_seam_without_becoming_authority() {
             ToolInvocation {
                 call_id: "uncertain".into(),
                 arguments: json!({"unknown":true}),
+                job_id: None,
             },
             AbortSignal::new(),
         )

@@ -1,6 +1,6 @@
 //! Model content and presentation details returned by a tool.
 use sawyer_runtime_messages::{ImageContent, InputContent, TextContent};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// How the tool calls in one assistant message are executed.
@@ -12,6 +12,37 @@ pub enum ToolExecutionMode {
     /// Allowed tool calls execute concurrently.
     #[default]
     Parallel,
+}
+
+/// Execution lifecycle of a registered tool.
+///
+/// Exhaustive for safety: adding a new execution behavior must cause a compile
+/// error in controller dispatch and schema projection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolBehavior {
+    /// Can block up to the runtime job timeout before moving to the background,
+    /// or move to the background immediately when requested.
+    #[default]
+    Async,
+    /// Blocks the turn up to the runtime job timeout, then times out.
+    Sync,
+    /// Moves to the background immediately on every call.
+    AlwaysAsync,
+}
+
+/// Timeout policy when a `Sync` tool runs.
+///
+/// Exhaustive for safety: adding a new timeout policy must cause a compile
+/// error in controller dispatch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeoutPolicy {
+    /// Apply the runtime job timeout.
+    #[default]
+    RuntimeDefault,
+    /// The tool enforces its own internal timeout.
+    ToolManaged,
 }
 
 /// Final or partial result produced by a tool.
