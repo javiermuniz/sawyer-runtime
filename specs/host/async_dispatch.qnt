@@ -1,6 +1,6 @@
 // Host controller tool dispatch, timeout handoff, over-capacity detach,
-// uncommitted-job deferral, refused commit cleanup, atomic delivery failure,
-// sync grace, FIFO queue, and single delivery.
+// uncommitted-job deferral, refused commit cleanup (finished, running, and queued),
+// atomic delivery failure, sync grace, FIFO queue, and single delivery.
 module async_dispatch_protocol {
   const ALLOW_SIGNAL_LEAK_ON_HANDOFF: bool
   const ALLOW_DROP_NON_IDEMPOTENT_SYNC: bool
@@ -18,9 +18,12 @@ module async_dispatch_protocol {
     fgDropSafe: bool,
     bgSlotted: int,
     bgOverflow: int,
-    bgQueued: int,
+    q0: str,
+    q1: str,
     bgFinished: int,
     uncommitted: str,
+    bgOrphanSlotted: int,
+    bgOrphanOverflow: int,
     bgOrphanFinished: int,
     bgDeferred: int,
     bgDelivered: int,
@@ -38,9 +41,12 @@ module async_dispatch_protocol {
     fgDropSafe: true,
     bgSlotted: 0,
     bgOverflow: 0,
-    bgQueued: 0,
+    q0: "none",
+    q1: "none",
     bgFinished: 0,
     uncommitted: "none",
+    bgOrphanSlotted: 0,
+    bgOrphanOverflow: 0,
     bgOrphanFinished: 0,
     bgDeferred: 0,
     bgDelivered: 0,
@@ -51,6 +57,9 @@ module async_dispatch_protocol {
     totalStarted: 0,
   }
 
+  pure def queuedCount(s: State): int =
+    (if (s.q0 != "none") 1 else 0) + (if (s.q1 != "none") 1 else 0)
+
   pure def uncommittedSlotted(u: str): int =
     if (u == "running_slotted") 1 else 0
 
@@ -59,6 +68,24 @@ module async_dispatch_protocol {
 
   pure def uncommittedFinished(u: str): int =
     if (u == "finished") 1 else 0
+
+  // Helper: release one slotted job and promote q0 if a slot opens.
+  pure def releaseSlot(s: State): State = {
+    val canPromote = s.q0 != "none" and s.bgSlotted - 1 < MAX_RUNNING
+    if (canPromote) {
+      val promoted = s.q0
+      {
+        ...s,
+        bgSlotted: s.bgSlotted,
+        q0: s.q1,
+        q1: "none",
+        uncommitted: if (promoted == "uncommitted") "running_slotted" else s.uncommitted,
+        bgOrphanSlotted: if (promoted == "orphan") s.bgOrphanSlotted + 1 else s.bgOrphanSlotted,
+      }
+    } else {
+      { ...s, bgSlotted: s.bgSlotted - 1 }
+    }
+  }
 
   action init = {
     k' = EMPTY
@@ -123,13 +150,16 @@ module async_dispatch_protocol {
   action StartAlwaysAsync = all {
     k.fgPhase == "idle",
     k.uncommitted == "none",
-    k.bgSlotted + k.bgOverflow + k.bgQueued < MAX_RUNNING + MAX_QUEUED,
+    k.bgSlotted + k.bgOverflow + queuedCount(k) < MAX_RUNNING + MAX_QUEUED,
     k.totalStarted < 4,
     val startsRunning = k.bgSlotted < MAX_RUNNING or ALLOW_OVER_CAPACITY
+    val nextQ0 = if (startsRunning) k.q0 else if (k.q0 == "none") "uncommitted" else k.q0
+    val nextQ1 = if (startsRunning) k.q1 else if (k.q0 != "none") "uncommitted" else k.q1
     k' = k
       .with("fgPhase", "bg_uncommitted")
       .with("bgSlotted", if (startsRunning) k.bgSlotted + 1 else k.bgSlotted)
-      .with("bgQueued", if (startsRunning) k.bgQueued else k.bgQueued + 1)
+      .with("q0", nextQ0)
+      .with("q1", nextQ1)
       .with("uncommitted", if (startsRunning) "running_slotted" else "queued")
       .with("totalStarted", k.totalStarted + 1),
   }
@@ -138,12 +168,9 @@ module async_dispatch_protocol {
   action FinishUncommitted = all {
     k.uncommitted == "running_slotted" or k.uncommitted == "running_overflow",
     val wasSlotted = k.uncommitted == "running_slotted"
-    val promote = if (wasSlotted and k.bgQueued > 0 and k.bgSlotted - 1 < MAX_RUNNING) 1 else 0
-    k' = k
-      .with("bgSlotted", if (wasSlotted) k.bgSlotted - 1 + promote else k.bgSlotted)
-      .with("bgOverflow", if (wasSlotted) k.bgOverflow else k.bgOverflow - 1)
-      .with("bgQueued", k.bgQueued - promote)
-      .with("bgFinished", k.bgFinished + 1)
+    val base = if (wasSlotted) releaseSlot(k) else k.with("bgOverflow", k.bgOverflow - 1)
+    k' = base
+      .with("bgFinished", base.bgFinished + 1)
       .with("uncommitted", "finished"),
   }
 
@@ -151,21 +178,33 @@ module async_dispatch_protocol {
   action CommitBackgrounded = all {
     k.fgPhase == "bg_uncommitted",
     k.uncommitted != "none",
+    val nextQ0 = if (k.q0 == "uncommitted") "committed" else k.q0
+    val nextQ1 = if (k.q1 == "uncommitted") "committed" else k.q1
     k' = k
       .with("fgPhase", "done_backgrounded")
+      .with("q0", nextQ0)
+      .with("q1", nextQ1)
       .with("uncommitted", "none")
       .with("bgDeferred", 0),
   }
 
-  // Run aborts before ToolOutcome::Backgrounded commits; stream end clears deferred marks
-  // so the orphaned finished job is discarded on the next delivery instead of staying stuck.
+  // Run aborts before ToolOutcome::Backgrounded commits in ANY uncommitted state
+  // (running_slotted, running_overflow, queued, or already finished).
+  // Stream end clears deferred marks; active or queued orphans finish later and
+  // are discarded with no durable observation and no stuck slot.
   action RefuseCommit = all {
     k.fgPhase == "bg_uncommitted",
-    k.uncommitted == "finished",
+    k.uncommitted != "none",
+    val nextQ0 = if (k.q0 == "uncommitted") "orphan" else k.q0
+    val nextQ1 = if (k.q1 == "uncommitted") "orphan" else k.q1
     k' = k
       .with("fgPhase", "done_refused")
+      .with("q0", nextQ0)
+      .with("q1", nextQ1)
       .with("uncommitted", "none")
-      .with("bgOrphanFinished", k.bgOrphanFinished + 1)
+      .with("bgOrphanSlotted", k.bgOrphanSlotted + uncommittedSlotted(k.uncommitted))
+      .with("bgOrphanOverflow", k.bgOrphanOverflow + uncommittedOverflow(k.uncommitted))
+      .with("bgOrphanFinished", k.bgOrphanFinished + uncommittedFinished(k.uncommitted))
       .with("bgDeferred", if (ALLOW_STUCK_DEFERRED_ON_REFUSE) k.bgDeferred else 0),
   }
 
@@ -184,20 +223,37 @@ module async_dispatch_protocol {
 
   // A committed slotted background job finishes and promotes the next FIFO queued job.
   action FinishSlottedBg = all {
-    k.bgSlotted - uncommittedSlotted(k.uncommitted) > 0,
-    val promote = if (k.bgQueued > 0 and k.bgSlotted - 1 < MAX_RUNNING) 1 else 0
-    k' = k
-      .with("bgSlotted", k.bgSlotted - 1 + promote)
-      .with("bgQueued", k.bgQueued - promote)
-      .with("bgFinished", k.bgFinished + 1),
+    k.bgSlotted - uncommittedSlotted(k.uncommitted) - k.bgOrphanSlotted > 0,
+    val base = releaseSlot(k)
+    k' = base.with("bgFinished", base.bgFinished + 1),
   }
 
   // A committed overflow detached job finishes without releasing a concurrency slot.
   action FinishOverflowBg = all {
-    k.bgOverflow - uncommittedOverflow(k.uncommitted) > 0,
+    k.bgOverflow - uncommittedOverflow(k.uncommitted) - k.bgOrphanOverflow > 0,
     k' = k
       .with("bgOverflow", k.bgOverflow - 1)
       .with("bgFinished", k.bgFinished + 1),
+  }
+
+  // An orphaned slotted job (whose Backgrounded commit was refused) finishes later,
+  // frees its slot (promoting FIFO queue), and awaits discard on DeliverJobs.
+  action FinishOrphanSlotted = all {
+    k.bgOrphanSlotted > 0,
+    val base = releaseSlot(k.with("bgOrphanSlotted", k.bgOrphanSlotted - 1))
+    k' = base
+      .with("bgFinished", base.bgFinished + 1)
+      .with("bgOrphanFinished", base.bgOrphanFinished + 1),
+  }
+
+  // An orphaned overflow detached job finishes later and awaits discard on DeliverJobs.
+  action FinishOrphanOverflow = all {
+    k.bgOrphanOverflow > 0,
+    k' = k
+      .with("bgOverflow", k.bgOverflow - 1)
+      .with("bgOrphanOverflow", k.bgOrphanOverflow - 1)
+      .with("bgFinished", k.bgFinished + 1)
+      .with("bgOrphanFinished", k.bgOrphanFinished + 1),
   }
 
   // Terminal manage_job output read consumes one committed finished job before delivery.
@@ -210,22 +266,16 @@ module async_dispatch_protocol {
 
   // manage_job cancel stops one committed slotted job, marks it consumed, and promotes FIFO queue.
   action ManageJobCancel = all {
-    k.bgSlotted - uncommittedSlotted(k.uncommitted) > 0,
-    val promote = if (k.bgQueued > 0 and k.bgSlotted - 1 < MAX_RUNNING) 1 else 0
-    k' = k
-      .with("bgSlotted", k.bgSlotted - 1 + promote)
-      .with("bgQueued", k.bgQueued - promote)
-      .with("bgConsumed", k.bgConsumed + 1),
+    k.bgSlotted - uncommittedSlotted(k.uncommitted) - k.bgOrphanSlotted > 0,
+    val base = releaseSlot(k)
+    k' = base.with("bgConsumed", base.bgConsumed + 1),
   }
 
   // Host /tasks stop cancels one committed slotted job without consuming.
   action HostCancel = all {
-    k.bgSlotted - uncommittedSlotted(k.uncommitted) > 0,
-    val promote = if (k.bgQueued > 0 and k.bgSlotted - 1 < MAX_RUNNING) 1 else 0
-    k' = k
-      .with("bgSlotted", k.bgSlotted - 1 + promote)
-      .with("bgQueued", k.bgQueued - promote)
-      .with("bgFinished", k.bgFinished + 1),
+    k.bgSlotted - uncommittedSlotted(k.uncommitted) - k.bgOrphanSlotted > 0,
+    val base = releaseSlot(k)
+    k' = base.with("bgFinished", base.bgFinished + 1),
   }
 
   // deliver_pending commits all committed finished jobs atomically, defers an uncommitted
@@ -235,10 +285,8 @@ module async_dispatch_protocol {
     val uncommFin = uncommittedFinished(k.uncommitted)
     val commFin = k.bgFinished - uncommFin - k.bgOrphanFinished
     if (k.bgFinished == 0) {
-      // ALLOW_DOUBLE_DELIVER fault path
       k' = k.with("bgDelivered", k.bgDelivered + 1)
     } else if (uncommFin == 1 and ALLOW_DELIVER_BEFORE_COMMIT) {
-      // Fault: marks uncommitted job reported with no kernel record, losing its completion.
       k' = k
         .with("bgFinished", 0)
         .with("bgOrphanFinished", 0)
@@ -292,6 +340,8 @@ module async_dispatch_protocol {
       AbortFgRun,
       FinishSlottedBg,
       FinishOverflowBg,
+      FinishOrphanSlotted,
+      FinishOrphanOverflow,
       ManageJobConsume,
       ManageJobCancel,
       HostCancel,
@@ -301,15 +351,20 @@ module async_dispatch_protocol {
     }
   }
 
-  val CapacityRespected = k.bgSlotted <= MAX_RUNNING and k.bgQueued <= MAX_QUEUED
+  val CapacityRespected = k.bgSlotted <= MAX_RUNNING and queuedCount(k) <= MAX_QUEUED
   val NonIdempotentSyncTimeoutIsUncertain =
     (not(k.fgDropSafe) and k.fgPhase == "done_error") == false
   val HandoffSeversRunAbort = k.bgCancelledByRunAbort == 0
   val SingleDelivery = k.bgDelivered + k.bgConsumed + k.bgDiscarded <= k.totalStarted
   val NoLostCompletion = k.bgLost == 0
   val NoStuckDeferred = (k.uncommitted != "finished") implies (k.bgDeferred == 0)
+  val OrphanCountsBounded = all {
+    k.bgOrphanSlotted <= k.bgSlotted,
+    k.bgOrphanOverflow <= k.bgOverflow,
+    k.bgOrphanFinished <= k.bgFinished,
+  }
   val JobConservation =
-    k.bgSlotted + k.bgOverflow + k.bgQueued + k.bgFinished
+    k.bgSlotted + k.bgOverflow + queuedCount(k) + k.bgFinished
       + k.bgDelivered + k.bgConsumed + k.bgDiscarded + k.bgLost == k.totalStarted
 
   val Safe = all {
@@ -319,6 +374,7 @@ module async_dispatch_protocol {
     SingleDelivery,
     NoLostCompletion,
     NoStuckDeferred,
+    OrphanCountsBounded,
     JobConservation,
   }
 
@@ -346,6 +402,14 @@ module async_dispatch_protocol {
     .then(StartAlwaysAsync).then(FinishUncommitted).then(DeliverJobs)
     .then(RefuseCommit).then(DeliverJobs)
     .expect(Safe and k.bgDeferred == 0 and k.bgDiscarded == 1 and k.bgFinished == 0)
+  run refusedActiveJobFinishesAndDiscardsTest = init
+    .then(StartAlwaysAsync).then(RefuseCommit).then(FinishOrphanSlotted).then(DeliverJobs)
+    .expect(Safe and k.bgSlotted == 0 and k.bgOrphanSlotted == 0 and k.bgDiscarded == 1 and k.bgDelivered == 0)
+  run refusedQueuedJobPromotesFinishesAndDiscardsTest = init
+    .then(StartAlwaysAsync).then(CommitBackgrounded).then(ResetFg)
+    .then(StartAlwaysAsync).then(RefuseCommit)
+    .then(FinishSlottedBg).then(FinishOrphanSlotted).then(DeliverJobs)
+    .expect(Safe and k.bgSlotted == 0 and k.bgOrphanSlotted == 0 and k.bgDelivered == 1 and k.bgDiscarded == 1)
   run failedDeliveryRetainsJobsForRetryTest = init
     .then(StartAlwaysAsync).then(CommitBackgrounded).then(FinishSlottedBg)
     .then(DeliverJobsFails).then(DeliverJobs)

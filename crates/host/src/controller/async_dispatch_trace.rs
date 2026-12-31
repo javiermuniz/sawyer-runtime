@@ -46,9 +46,12 @@ struct DispatchView {
     fg_drop_safe: bool,
     bg_slotted: usize,
     bg_overflow: usize,
-    bg_queued: usize,
+    q0: String,
+    q1: String,
     bg_finished: usize,
     uncommitted: String,
+    bg_orphan_slotted: usize,
+    bg_orphan_overflow: usize,
     bg_orphan_finished: usize,
     bg_deferred: usize,
     bg_delivered: usize,
@@ -195,6 +198,9 @@ struct DispatchDriver {
     bg_spawn_gates: Arc<Mutex<VecDeque<Gate>>>,
     slotted_gates: VecDeque<Gate>,
     overflow_gates: VecDeque<Gate>,
+    orphan_slotted_gates: VecDeque<Gate>,
+    orphan_overflow_gates: VecDeque<Gate>,
+    queued_kinds: VecDeque<String>,
     detached_signals: Vec<AbortSignal>,
     committed_finished_ids: VecDeque<String>,
     orphan_finished_ids: VecDeque<String>,
@@ -296,6 +302,9 @@ impl Default for DispatchDriver {
             bg_spawn_gates,
             slotted_gates: VecDeque::new(),
             overflow_gates: VecDeque::new(),
+            orphan_slotted_gates: VecDeque::new(),
+            orphan_overflow_gates: VecDeque::new(),
+            queued_kinds: VecDeque::new(),
             detached_signals: Vec::new(),
             committed_finished_ids: VecDeque::new(),
             orphan_finished_ids: VecDeque::new(),
@@ -347,10 +356,27 @@ impl DispatchDriver {
         }
     }
 
-    /// Pull any newly promoted queued job gates into `slotted_gates`.
+    /// Pull any newly promoted queued job gates into their matching queue.
     fn absorb_promoted_gates(&mut self) {
         while let Some(gate) = self.bg_spawn_gates.lock().unwrap().pop_front() {
-            self.slotted_gates.push_back(gate);
+            let kind = self
+                .queued_kinds
+                .pop_front()
+                .expect("promoted job must match a queued entry");
+            match kind.as_str() {
+                "committed" => self.slotted_gates.push_back(gate),
+                "orphan" => self.orphan_slotted_gates.push_back(gate),
+                "uncommitted" => {
+                    let pending = self
+                        .pending_bg
+                        .as_mut()
+                        .expect("uncommitted queued job promoted before commit");
+                    pending.gate = Some(gate);
+                    pending.slotted = true;
+                    self.uncommitted = "running_slotted".into();
+                }
+                other => panic!("unexpected queued kind: {other}"),
+            }
         }
     }
 
@@ -562,6 +588,21 @@ impl State<DispatchDriver> for Projection {
         let bg_running = driver.jobs.running_count();
         let bg_overflow = bg_running.saturating_sub(bg_slotted);
         let bg_queued = driver.jobs.queued_count();
+        assert_eq!(
+            driver.queued_kinds.len(),
+            bg_queued,
+            "driver queue kinds must match supervisor queued_count"
+        );
+        let q0 = driver
+            .queued_kinds
+            .front()
+            .cloned()
+            .unwrap_or_else(|| "none".into());
+        let q1 = driver
+            .queued_kinds
+            .get(1)
+            .cloned()
+            .unwrap_or_else(|| "none".into());
         let bg_finished = driver.jobs.unreported_terminal_count();
         let bg_deferred = driver.jobs.deferred_count();
         let cp = driver.runtime.snapshot_shared().unwrap();
@@ -572,9 +613,12 @@ impl State<DispatchDriver> for Projection {
                 fg_drop_safe: driver.fg_drop_safe,
                 bg_slotted,
                 bg_overflow,
-                bg_queued,
+                q0,
+                q1,
                 bg_finished,
                 uncommitted: driver.uncommitted.clone(),
+                bg_orphan_slotted: driver.orphan_slotted_gates.len(),
+                bg_orphan_overflow: driver.orphan_overflow_gates.len(),
                 bg_orphan_finished: driver.orphan_finished_ids.len(),
                 bg_deferred,
                 bg_delivered,
@@ -715,6 +759,7 @@ impl Driver for DispatchDriver {
                     slotted: !is_queued,
                 });
                 self.uncommitted = if is_queued {
+                    self.queued_kinds.push_back("uncommitted".into());
                     "queued".into()
                 } else {
                     "running_slotted".into()
@@ -737,6 +782,11 @@ impl Driver for DispatchDriver {
                     .unwrap();
                 self.jobs.on_backgrounded_committed(&pending.job_id);
                 self.settle_to_idle(pending.owner);
+                for kind in &mut self.queued_kinds {
+                    if kind == "uncommitted" {
+                        *kind = "committed".into();
+                    }
+                }
                 if let Some(gate) = pending.gate {
                     if pending.slotted {
                         self.slotted_gates.push_back(gate);
@@ -782,7 +832,20 @@ impl Driver for DispatchDriver {
                     .unwrap();
                 let owner = self.runtime.claim().unwrap();
                 self.settle_to_idle(owner);
-                self.orphan_finished_ids.push_back(pending.job_id);
+                for kind in &mut self.queued_kinds {
+                    if kind == "uncommitted" {
+                        *kind = "orphan".into();
+                    }
+                }
+                if let Some(gate) = pending.gate {
+                    if pending.slotted {
+                        self.orphan_slotted_gates.push_back(gate);
+                    } else {
+                        self.orphan_overflow_gates.push_back(gate);
+                    }
+                } else if self.uncommitted == "finished" {
+                    self.orphan_finished_ids.push_back(pending.job_id);
+                }
                 self.uncommitted = "none".into();
                 self.fg_phase = "done_refused".into();
             },
@@ -825,6 +888,21 @@ impl Driver for DispatchDriver {
                 let _ = gate.finish.send(());
                 self.pump();
                 self.committed_finished_ids.push_back(id);
+            },
+            FinishOrphanSlotted => {
+                let gate = self.orphan_slotted_gates.pop_front().unwrap();
+                let id = gate.job_id.clone().unwrap();
+                let _ = gate.finish.send(());
+                self.pump();
+                self.absorb_promoted_gates();
+                self.orphan_finished_ids.push_back(id);
+            },
+            FinishOrphanOverflow => {
+                let gate = self.orphan_overflow_gates.pop_front().unwrap();
+                let id = gate.job_id.clone().unwrap();
+                let _ = gate.finish.send(());
+                self.pump();
+                self.orphan_finished_ids.push_back(id);
             },
             ManageJobConsume => {
                 let id = self.committed_finished_ids.pop_front().unwrap();

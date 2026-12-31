@@ -1278,6 +1278,161 @@ fn missing_tool_prompt_fills_one_placeholder_and_equals_native_text() {
     );
 }
 
+#[test]
+fn run_owned_clears_deferred_jobs_when_stream_ends() {
+    use crate::controller::jobs::{JobDelivery, JobLimits, JobSupervisor, Spawner};
+    let runtime = Runtime::open(
+        Checkpoint::new(Id("lane".into()), "scope".into(), vec![], Limits::default()),
+        Box::new(MemoryStore),
+    )
+    .unwrap();
+    let spawner: Spawner = Arc::new(|fut| {
+        std::thread::spawn(move || block_on(fut));
+    });
+    let delay: crate::controller::api::Delay = Arc::new(|_| futures::future::pending().boxed());
+    let jobs = JobSupervisor::new(
+        runtime.clone(),
+        runtime.continuations(),
+        spawner,
+        delay,
+        JobLimits::default(),
+    );
+    // Start a job whose call_id is still open (running) in the kernel, finish it,
+    // and trigger deliver_pending so JobSupervisor marks it deferred.
+    runtime
+        .admit(AdmittedControl {
+            id: Id("u1".into()),
+            lane: Id("lane".into()),
+            scope: "scope".into(),
+            principal: "user".into(),
+            kind: ControlKind::Steer(
+                Message {
+                    id: Id("m1".into()),
+                    role: Role::User,
+                    content: vec![Content::Text("go".into())],
+                    metadata: MessageMetadata::default(),
+                }
+                .into(),
+            ),
+        })
+        .unwrap();
+    let owner = runtime.claim().unwrap();
+    let Effect::Model { operation, .. } = owner.advance().unwrap() else {
+        panic!("expected model effect");
+    };
+    let call = Call {
+        id: Id("c-deferred".into()),
+        name: "noop".into(),
+        arguments: Arguments::Complete(json!({})),
+        metadata: Default::default(),
+    };
+    runtime
+        .transaction(|cp| {
+            cp.model_result(
+                &operation,
+                ModelResult {
+                    message: Message {
+                        id: Id("a1".into()),
+                        role: Role::Assistant,
+                        content: vec![Content::ToolCall(call)],
+                        metadata: MessageMetadata::default(),
+                    },
+                    truncated: false,
+                    usage: Value::Null,
+                },
+            )
+        })
+        .unwrap();
+    let Effect::Authorize {
+        operation: auth,
+        policy_revision,
+        run,
+        round,
+        epoch,
+        scope,
+        call,
+    } = owner.advance().unwrap()
+    else {
+        panic!("expected authorize effect");
+    };
+    runtime
+        .transaction(|cp| {
+            cp.authorize(Grant {
+                authorization: auth,
+                run,
+                round,
+                epoch,
+                scope,
+                policy_revision,
+                call,
+                effect: EffectClass::ReadOnly,
+                parallel: true,
+                host: Value::Null,
+            })
+        })
+        .unwrap();
+    let Effect::Execute(_dispatch) = owner.advance().unwrap() else {
+        panic!("expected execute effect");
+    };
+    let job_id = jobs.allocate_id();
+    let _record = jobs
+        .enqueue_background(
+            job_id,
+            "c-deferred".into(),
+            "noop".into(),
+            "noop".into(),
+            1,
+            JobDelivery::Immediate,
+            Box::new(|_| {
+                Box::pin(stream::once(async {
+                    ToolEvent::Complete(ToolCompletion::Known {
+                        output: ToolOutput::text("done"),
+                        error: false,
+                    })
+                }))
+            }),
+        )
+        .unwrap();
+    for _ in 0..50 {
+        if jobs.running_count() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let early = jobs.deliver_pending(true).unwrap();
+    assert!(!early.woke);
+    assert_eq!(jobs.deferred_count(), 1);
+
+    // Attach `jobs` to a ControllerHost and run `run_owned` to completion;
+    // the wrapper must clear deferred marks when the stream ends.
+    drop(owner);
+    let header = reply(vec![], StopReason::Stop);
+    let (base, _, _) = make_host(&header, vec![], vec![], None, ToolExecutionMode::Parallel);
+    let dispatch = Arc::new(dispatch::Inputs {
+        lists: base.dispatch.lists.clone(),
+        mode: base.dispatch.mode,
+        verify: base.dispatch.verify.clone(),
+        signal: base.dispatch.signal.clone(),
+        clock: base.dispatch.clock.clone(),
+        delay: base.dispatch.delay.clone(),
+        job_timeout: None,
+        sync_grace: std::time::Duration::ZERO,
+        jobs: Some(jobs.clone()),
+        diagnostics: base.dispatch.diagnostics.clone(),
+        families: base.dispatch.families.clone(),
+    });
+    let wrapped = Arc::new(ControllerHost {
+        model: base.model.clone(),
+        context: base.context.clone(),
+        dispatch,
+        authorizer: base.authorizer.clone(),
+        delay: base.delay.clone(),
+    });
+    let (stream, _) = run_owned(runtime.claim().unwrap(), wrapped, None);
+    let _events: Vec<_> = block_on(stream.collect());
+    assert_eq!(jobs.deferred_count(), 0);
+}
+
 #[path = "host_nested_tests.rs"]
 mod nested;
 

@@ -181,7 +181,14 @@ pub(super) fn run_owned(
     let Some(jobs) = jobs else {
         return (stream, stats);
     };
+    struct ClearDeferredOnDrop(super::jobs::JobSupervisor);
+    impl Drop for ClearDeferredOnDrop {
+        fn drop(&mut self) {
+            self.0.clear_deferred();
+        }
+    }
     let notified = AgentEventStream::new(async_stream::stream! {
+        let guard = ClearDeferredOnDrop(jobs);
         let mut stream = stream;
         while let Some(event) = futures::StreamExt::next(&mut stream).await {
             if let crate::AgentEvent::ToolExecutionEnd { result, .. } = &event {
@@ -189,13 +196,13 @@ pub(super) fn run_owned(
                     == Some("background_job")
                 {
                     if let Some(id) = result.details.get("id").and_then(serde_json::Value::as_str) {
-                        jobs.on_backgrounded_committed(id);
+                        guard.0.on_backgrounded_committed(id);
                     }
                 }
             }
             yield event;
         }
-        jobs.clear_deferred();
+        drop(guard);
     });
     (notified, stats)
 }
