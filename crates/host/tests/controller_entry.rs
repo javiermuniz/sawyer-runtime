@@ -155,6 +155,9 @@ fn configuration(
             lists: lists(vec![(tool, ToolExecutionMode::Parallel)]),
             mode: ToolExecutionMode::Parallel,
             signal: AbortSignal::new(),
+            job_timeout: None,
+            sync_grace: std::time::Duration::ZERO,
+            jobs: None,
         },
         authorization: AuthorizationConfiguration {
             authorizer: policy,
@@ -370,7 +373,7 @@ fn policy_mismatch_after_committed_successor_can_run_again_on_same_lane() {
     s.config.tools.lists = ToolLists::new(
         "wrong",
         ToolList::unlabeled(vec![(
-            Arc::new(Echo(s.calls.clone())),
+            Arc::new(Echo(s.calls.clone())) as Arc<dyn Tool>,
             ToolExecutionMode::Parallel,
         )]),
     )

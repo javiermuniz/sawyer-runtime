@@ -116,7 +116,7 @@ fn list(number: usize, kept: &Arc<dyn Tool>, starts: &Starts) -> ToolList {
     }
     ToolList {
         label: Some(LABELS[number].into()),
-        tools,
+        tools: tools.into_iter().map(Into::into).collect(),
         system: Some(TEXTS[number].into()),
         withheld,
     }
@@ -172,11 +172,15 @@ fn controller_with(
         model: fixture.model.clone(),
         context: fixture.context.clone(),
         dispatch: Arc::new(dispatch::Inputs {
-            lists: Arc::new(Lists::new(lists.clone(), None, None)),
+            lists: Arc::new(Lists::new(lists.clone(), vec![], vec![])),
             mode: ToolExecutionMode::Parallel,
             verify: Arc::new(|grant| checked(grant) != 0),
             signal: AbortSignal::new(),
             clock: fixture.dispatch.clock.clone(),
+            delay: fixture.delay.clone(),
+            job_timeout: None,
+            sync_grace: std::time::Duration::ZERO,
+            jobs: None,
             diagnostics: Arc::new(dispatch::Diagnostics::default()),
             families: Default::default(),
         }),

@@ -5,7 +5,9 @@ use sawyer_runtime::{
     protocol::{Id, Limits},
     store::{MemoryStore, Runtime},
 };
-use sawyer_runtime_interfaces::{AbortSignal, ToolDefinition, ToolEventStream, ToolInvocation};
+use sawyer_runtime_interfaces::{
+    AbortSignal, Tool, ToolDefinition, ToolEventStream, ToolExecutionMode, ToolInvocation,
+};
 use serde_json::json;
 
 struct Named(&'static str);
@@ -112,7 +114,7 @@ proptest! {
         let valid = (1..=MAX_LABEL_BYTES).contains(&label.len())
             && label.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '-'));
         prop_assert_eq!(valid_label(&label), valid);
-        let result = ToolLists::new("policy", ToolList::labeled(label.clone(), vec![]));
+        let result = ToolLists::new("policy", ToolList::labeled(label.clone(), Vec::<ToolRegistration>::new()));
         prop_assert_eq!(result.is_ok(), valid);
         if !valid {
             prop_assert!(matches!(result, Err(ToolListError::Label(text)) if text == label));
@@ -206,11 +208,11 @@ fn the_first_list_with_no_label_has_the_policy_text() {
 #[test]
 fn a_list_that_the_session_cannot_store_is_refused() {
     assert!(matches!(
-        ToolLists::new("", ToolList::unlabeled(vec![])),
+        ToolLists::new("", ToolList::unlabeled(Vec::<ToolRegistration>::new())),
         Err(ToolListError::EmptyPolicy)
     ));
     assert!(matches!(
-        ToolLists::new("p#tools:plan:3", ToolList::unlabeled(vec![])),
+        ToolLists::new("p#tools:plan:3", ToolList::unlabeled(Vec::<ToolRegistration>::new())),
         Err(ToolListError::LabeledPolicy(policy)) if policy == "p#tools:plan:3"
     ));
     // With a label, the same policy text is not ambiguous.
@@ -374,8 +376,11 @@ fn a_controller_adds_its_skill_tool_to_each_list() {
     let session = ToolLists::new("initial", ToolList::unlabeled(tools(&["read"]))).unwrap();
     let lists = Lists::new(
         session.clone(),
-        Some("open_skill"),
-        Some((Arc::new(Named("open_skill")), ToolExecutionMode::Parallel)),
+        vec!["open_skill"],
+        vec![ToolRegistration::from((
+            Arc::new(Named("open_skill")) as Arc<dyn Tool>,
+            ToolExecutionMode::Parallel,
+        ))],
     );
     let first = lists.current().unwrap();
     assert!(first.catalog.get("open_skill").is_some());
@@ -406,9 +411,9 @@ fn a_controller_adds_its_skill_tool_to_each_list() {
     assert!(lists.current().is_none());
     assert!(session.of("initial#tools:clash:2").is_some());
     // The name is reserved also for a controller whose skills give no tool.
-    let no_tool = Lists::new(session.clone(), Some("open_skill"), None);
+    let no_tool = Lists::new(session.clone(), vec!["open_skill"], vec![]);
     assert!(no_tool.current().is_none());
-    let no_skills = Lists::new(session, None, None);
+    let no_skills = Lists::new(session, vec![], vec![]);
     assert!(no_skills.current().is_some());
 }
 
@@ -421,8 +426,11 @@ fn the_list_of_the_host_now_is_one_read() {
     let session = ToolLists::new("initial", ToolList::unlabeled(tools(&["read"]))).unwrap();
     let lists = Lists::new(
         session.clone(),
-        Some("open_skill"),
-        Some((Arc::new(Named("open_skill")), ToolExecutionMode::Parallel)),
+        vec!["open_skill"],
+        vec![ToolRegistration::from((
+            Arc::new(Named("open_skill")) as Arc<dyn Tool>,
+            ToolExecutionMode::Parallel,
+        ))],
     );
     // The one read, then the change, then the use of the list.
     let read = session.current();
@@ -493,8 +501,11 @@ fn a_session_holds_the_lists_of_one_run_only() {
     let session = ToolLists::new("initial", ToolList::unlabeled(tools(&["read"]))).unwrap();
     let lists = Lists::new(
         session.clone(),
-        Some("open_skill"),
-        Some((Arc::new(Named("open_skill")), ToolExecutionMode::Parallel)),
+        vec!["open_skill"],
+        vec![ToolRegistration::from((
+            Arc::new(Named("open_skill")) as Arc<dyn Tool>,
+            ToolExecutionMode::Parallel,
+        ))],
     );
     for run in 0..100 {
         // Each run has a new owner. Two changes come while the run is live.

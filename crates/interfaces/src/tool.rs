@@ -2,7 +2,7 @@
 //!
 //! Declarations are inputs to trusted host policy, never authority to execute.
 //! The kernel's grant stays in the host; this crate cannot construct one.
-use crate::{AbortSignal, NestedCalls, ToolError, ToolOutput};
+use crate::{AbortSignal, NestedCalls, TimeoutPolicy, ToolBehavior, ToolError, ToolOutput};
 use futures::stream::BoxStream;
 use serde_json::Value;
 
@@ -34,6 +34,8 @@ pub struct ToolCheck {
 pub struct ToolInvocation {
     pub call_id: String,
     pub arguments: Value,
+    /// Pre-allocated job identity for async and always-async invocations.
+    pub job_id: Option<String>,
 }
 
 /// Exhaustive by design: a wildcard arm can hide a new end that means an
@@ -70,6 +72,27 @@ pub trait Tool: Send + Sync {
         Ok(ToolCheck::default())
     }
 
+    /// Execution lifecycle of this tool. The default is [`ToolBehavior::Async`].
+    fn behavior(&self) -> ToolBehavior {
+        ToolBehavior::Async
+    }
+
+    /// Timeout policy for synchronous runs of this tool.
+    fn timeout_policy(&self) -> TimeoutPolicy {
+        TimeoutPolicy::RuntimeDefault
+    }
+
+    /// Return true if dropping this tool on abort or timeout is safe and leaves
+    /// no unknown external change.
+    fn abort_by_drop(&self) -> bool {
+        false
+    }
+
+    /// Optional concise label for one invocation in job lists and UI views.
+    fn label_for(&self, _arguments: &Value) -> Option<String> {
+        None
+    }
+
     fn execute(&self, invocation: ToolInvocation, signal: AbortSignal) -> ToolEventStream<'_>;
 
     /// Execute with a handle that makes nested calls to other tools. The host
@@ -79,6 +102,7 @@ pub trait Tool: Send + Sync {
     /// Each nested call needs its own authorization. The result of this call
     /// commits only after each nested call has a known end.
     ///
+    /// A tool that makes nested calls must declare [`ToolBehavior::Sync`].
     /// A tool that makes nested calls must make each effect through a nested
     /// call. It must make no effect of its own. The host cannot check this.
     /// The reason is the rule for a nested call of a sequential tool: such a

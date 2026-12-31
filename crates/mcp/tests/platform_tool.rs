@@ -87,6 +87,7 @@ fn invocation() -> ToolInvocation {
     ToolInvocation {
         call_id: "local:do-not-send".into(),
         arguments: json!({"exact":"input"}),
+        job_id: None,
     }
 }
 
@@ -134,6 +135,7 @@ async fn platform_pre_aborted_or_invalid_invocation_and_closed_catalog_never_sub
             ToolInvocation {
                 call_id: "unused".into(),
                 arguments: args,
+                job_id: None,
             },
             signal,
         );
@@ -283,6 +285,7 @@ async fn platform_null_arguments_keep_the_native_empty_object_rule() {
         ToolInvocation {
             call_id: "null".into(),
             arguments: Value::Null,
+            job_id: None,
         },
         AbortSignal::new(),
     );

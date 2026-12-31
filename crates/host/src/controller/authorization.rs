@@ -118,6 +118,7 @@ pub(crate) fn authorize_checked(
     identity: Identity,
     catalog: Arc<super::catalog::ToolCatalog>,
     mode: ToolExecutionMode,
+    background_enabled: bool,
     policy: Arc<dyn Authorizer>,
 ) -> BoxFuture<'static, Result<Authorization, PreflightFailure>> {
     Box::pin(async move {
@@ -130,10 +131,22 @@ pub(crate) fn authorize_checked(
                 .arguments
                 .parsed()
                 .ok_or(PreflightFailure::InvalidArguments)?;
+            let effective_bg = background_enabled && !identity.is_nested();
+            let (stripped, _) = super::catalog::extract_run_in_background(
+                entry.behavior,
+                entry.inject_background_param,
+                effective_bg,
+                &arguments,
+            )
+            .map_err(|message| {
+                PreflightFailure::Arguments(sawyer_runtime_messages::ToolValidationError {
+                    message,
+                })
+            })?;
             let coerced = sawyer_runtime_messages::validation::validate_execution_arguments(
                 &identity.call.name,
                 &entry.definition.parameters,
-                &arguments,
+                &stripped,
             )
             .map_err(PreflightFailure::Arguments)?;
             entry

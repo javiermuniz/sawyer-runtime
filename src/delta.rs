@@ -304,6 +304,9 @@ pub struct CheckpointDelta {
     /// One replacement for each nested call that changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) nested: Option<RecordPatch<NestedRecord>>,
+    /// One replacement for each background job record that changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) jobs: Option<RecordPatch<JobRecord>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) unknown_archive: Option<RecordPatch<UnknownRecord>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -356,6 +359,7 @@ impl CheckpointDelta {
             controls,
             tools,
             nested,
+            jobs,
             unknown_archive,
             interrupted,
             events,
@@ -393,6 +397,7 @@ impl CheckpointDelta {
             controls: RecordPatch::between(&before.controls, controls),
             tools: RecordPatch::between(&before.tools, tools),
             nested: RecordPatch::between(&before.nested, nested),
+            jobs: RecordPatch::between(&before.jobs, jobs),
             unknown_archive: RecordPatch::between(&before.unknown_archive, unknown_archive),
             interrupted: RecordPatch::between(&before.interrupted, interrupted),
             events: RecordPatch::between(&before.events, events),
@@ -430,6 +435,7 @@ impl CheckpointDelta {
             controls,
             tools,
             nested,
+            jobs,
             unknown_archive,
             interrupted,
             events,
@@ -521,6 +527,9 @@ impl CheckpointDelta {
         }
         if let Some(patch) = nested {
             result.nested = patch.apply(&before.nested)?;
+        }
+        if let Some(patch) = jobs {
+            result.jobs = patch.apply(&before.jobs)?;
         }
         if let Some(patch) = unknown_archive {
             result.unknown_archive = patch.apply(&before.unknown_archive)?;

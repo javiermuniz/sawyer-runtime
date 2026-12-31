@@ -68,6 +68,7 @@ fn bridge(
         ToolInvocation {
             call_id: "same-id:with:colons".into(),
             arguments: json!({"coerced":42}),
+            job_id: None,
         },
         operation(),
         "exact.remote_name".into(),
@@ -241,6 +242,7 @@ fn receipt_encoding_failure_becomes_uncertain_and_is_counted_privately() {
         ToolInvocation {
             call_id: "same-id:with:colons".into(),
             arguments: json!({"coerced":42}),
+            job_id: None,
         },
         operation(),
         "exact.remote_name".into(),
@@ -345,6 +347,7 @@ fn real_pump_receipt_encoding_failure_requests_recovery_without_end_or_redispatc
                         ToolInvocation {
                             call_id: dispatch.grant.call.id.0,
                             arguments,
+                            job_id: None,
                         },
                         dispatch.operation,
                         dispatch.grant.call.name,

@@ -6,7 +6,7 @@ pub mod tool_output;
 pub use cancellation::{AbortSignal, AbortWait};
 pub use model::ApiProvider;
 pub use options::{ProviderResponse, SimpleStreamOptions, StreamOptions};
-pub use tool_output::{ToolError, ToolExecutionMode, ToolOutput};
+pub use tool_output::{TimeoutPolicy, ToolBehavior, ToolError, ToolExecutionMode, ToolOutput};
 
 pub mod nested;
 pub mod skills;

@@ -21,6 +21,9 @@ pub enum Slot {
     /// it holds such a record. A reader before checkpoint version 19 does not
     /// know the section.
     Nested,
+    /// Durable background job records. A snapshot has this section only if it
+    /// holds a job record.
+    Jobs,
     UnknownArchive,
     ErasedUnknown,
     Interrupted,
@@ -137,12 +140,14 @@ targets! {
  Messages:Records<Message> =>Message, Indices:Vec<usize> =>usize,
  Controls:Records<ControlRecord> =>ControlRecord, Tools:Records<ToolRecord> =>ToolRecord,
  Nested:Records<NestedRecord> =>NestedRecord,
+ Jobs:Records<JobRecord> =>JobRecord,
  Unknown:Records<UnknownRecord> =>UnknownRecord, Audit:Vec<UnknownAudit> =>UnknownAudit,
  Interrupted:Records<InterruptedModel> =>InterruptedModel, Events:Records<Event> =>Event,
  MessagePatch:Vec<(usize,Record<Message>)> =>(usize,Record<Message>),
  ControlPatch:Vec<(usize,Record<ControlRecord>)> =>(usize,Record<ControlRecord>),
  ToolPatch:Vec<(usize,Record<ToolRecord>)> =>(usize,Record<ToolRecord>),
  NestedPatch:Vec<(usize,Record<NestedRecord>)> =>(usize,Record<NestedRecord>),
+ JobsPatch:Vec<(usize,Record<JobRecord>)> =>(usize,Record<JobRecord>),
  UnknownPatch:Vec<(usize,Record<UnknownRecord>)> =>(usize,Record<UnknownRecord>),
  InterruptedPatch:Vec<(usize,Record<InterruptedModel>)> =>(usize,Record<InterruptedModel>),
  EventPatch:Vec<(usize,Record<Event>)> =>(usize,Record<Event>),
@@ -235,8 +240,8 @@ fn context<'a>(v: &'a mut ContextState, out: &mut Targets<'a>) {
         out.push((Slot::ContextActive, Target::Messages(request(v))))
     }
 }
-/// The reader takes the presence of the nested section from the file.
-fn checkpoint(cp: &mut Checkpoint, nested_section: bool) -> Targets<'_> {
+/// The reader takes the presence of optional sections from the file.
+fn checkpoint(cp: &mut Checkpoint, nested_section: bool, jobs_section: bool) -> Targets<'_> {
     let Checkpoint {
         version: _,
         lane: _,
@@ -266,6 +271,7 @@ fn checkpoint(cp: &mut Checkpoint, nested_section: bool) -> Targets<'_> {
         controls,
         tools,
         nested,
+        jobs,
         unknown_archive,
         erased_unknown,
         interrupted,
@@ -282,6 +288,9 @@ fn checkpoint(cp: &mut Checkpoint, nested_section: bool) -> Targets<'_> {
     if nested_section {
         out.push((Slot::Nested, Target::Nested(nested)));
     }
+    if jobs_section {
+        out.push((Slot::Jobs, Target::Jobs(jobs)));
+    }
     out.extend([
         (Slot::UnknownArchive, Target::Unknown(unknown_archive)),
         (Slot::ErasedUnknown, Target::Audit(erased_unknown)),
@@ -293,9 +302,9 @@ fn checkpoint(cp: &mut Checkpoint, nested_section: bool) -> Targets<'_> {
     }
     out
 }
-fn image(v: &mut Envelope, nested_section: bool) -> Targets<'_> {
+fn image(v: &mut Envelope, nested_section: bool, jobs_section: bool) -> Targets<'_> {
     match &mut v.body {
-        Body::Live(v) => checkpoint(&mut v.checkpoint, nested_section),
+        Body::Live(v) => checkpoint(&mut v.checkpoint, nested_section, jobs_section),
         Body::Deleted(v) => {
             let crate::repository::envelope::Audit {
                 unknown,
@@ -400,6 +409,7 @@ fn delta(v: &mut CheckpointDelta) -> Targets<'_> {
         controls,
         tools,
         nested,
+        jobs,
         unknown_archive,
         interrupted,
         events,
@@ -421,6 +431,9 @@ fn delta(v: &mut CheckpointDelta) -> Targets<'_> {
     }
     if let Some(p) = nested {
         out.push((Slot::Nested, Target::NestedPatch(replacements(p))))
+    }
+    if let Some(p) = jobs {
+        out.push((Slot::Jobs, Target::JobsPatch(replacements(p))))
     }
     if let Some(p) = unknown_archive {
         out.push((Slot::UnknownArchive, Target::UnknownPatch(replacements(p))))
@@ -521,6 +534,7 @@ impl Serialize for Skeleton<'_, Checkpoint> {
             controls: _,
             tools: _,
             nested: _,
+            jobs: _,
             unknown_archive: _,
             erased_unknown: _,
             interrupted: _,
@@ -608,6 +622,7 @@ impl Serialize for Skeleton<'_, CheckpointDelta> {
             controls,
             tools,
             nested,
+            jobs,
             unknown_archive,
             interrupted,
             events,
@@ -662,6 +677,7 @@ impl Serialize for Skeleton<'_, CheckpointDelta> {
             controls,
             tools,
             nested,
+            jobs,
             unknown_archive,
             interrupted,
             events
@@ -897,6 +913,9 @@ pub(super) fn snapshot(cp: &Checkpoint) -> Sections<'_> {
     if !cp.nested.is_empty() {
         sections.push(Slot::Nested, Rows::Nested(&cp.nested));
     }
+    if !cp.jobs.is_empty() {
+        sections.push(Slot::Jobs, Rows::Jobs(&cp.jobs));
+    }
     sections.push(Slot::UnknownArchive, Rows::Unknown(&cp.unknown_archive));
     sections.push(Slot::ErasedUnknown, Rows::Audit(&cp.erased_unknown));
     sections.push(Slot::Interrupted, Rows::Interrupted(&cp.interrupted));
@@ -920,8 +939,15 @@ pub(super) fn join_image(
         Body::Deleted(_) => None,
     };
     let nested_section = s.iter().any(|section| section.slot == Slot::Nested);
+    let jobs_section = s.iter().any(|section| section.slot == Slot::Jobs);
     let links = inputs::links(&s, version)?;
-    join(image(v, nested_section), &s, r, version, false)?;
+    join(
+        image(v, nested_section, jobs_section),
+        &s,
+        r,
+        version,
+        false,
+    )?;
     if let Body::Live(live) = &mut v.body {
         let cp = &mut *live.checkpoint;
         if links
@@ -970,6 +996,9 @@ pub(super) fn transaction<'a>(
     }
     if let Some(p) = &v.nested {
         sections.push(Slot::Nested, Rows::NestedPatch(&p.replacements));
+    }
+    if let Some(p) = &v.jobs {
+        sections.push(Slot::Jobs, Rows::JobsPatch(&p.replacements));
     }
     if let Some(p) = &v.unknown_archive {
         sections.push(Slot::UnknownArchive, Rows::UnknownPatch(&p.replacements));

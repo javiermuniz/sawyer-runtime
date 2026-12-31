@@ -154,7 +154,7 @@ struct Inner {
 enum Commit<'a> {
     IfChanged,
     Delete(Id),
-    Deliver(&'a Mutex<BTreeSet<Id>>, Id),
+    Deliver(&'a Mutex<BTreeSet<Id>>, Vec<Id>),
 }
 
 struct Shared {
@@ -224,13 +224,13 @@ impl Shared {
                 }
                 inner.store.commit_delete(&next, &cancel_id)
             }
-            Commit::Deliver(receipts, id) => {
+            Commit::Deliver(receipts, ids) => {
                 // Lock the lane before the receipts. Never grant permission on a failed commit.
                 let mut receipts = receipts
                     .lock()
                     .map_err(|_| Error::Storage("poisoned child receipts".into()))?;
                 inner.store.commit_shared(&next).map(|()| {
-                    receipts.insert(id);
+                    receipts.extend(ids);
                 })
             }
             Commit::IfChanged => inner.store.commit_shared(&next),
@@ -383,13 +383,18 @@ impl Runtime {
 
     /// Only the supervising host creates and retains this capability, once per
     /// supervisor. Separate calls create independent receipt sets.
-    /// Volatile permission for the host supervising children of this particular
+    /// Volatile permission for the host supervising background work of this
     /// runtime. Another open, including one of the same lane, cannot reuse it.
-    pub fn child_continuations(&self) -> ChildContinuations {
-        ChildContinuations {
+    pub fn continuations(&self) -> Continuations {
+        Continuations {
             runtime: Arc::downgrade(&self.0),
             receipts: Default::default(),
         }
+    }
+
+    /// Backwards-compatible alias for [`Self::continuations`].
+    pub fn child_continuations(&self) -> ChildContinuations {
+        self.continuations()
     }
 
     pub fn claim(&self) -> Result<Owner, Error> {
@@ -487,11 +492,13 @@ impl FollowUpPacing {
 /// A receipt here can fund one continuation only while it is live, pending,
 /// and eligible in the durable control log. Ordinary admission cannot add it.
 #[derive(Clone)]
-pub struct ChildContinuations {
+pub struct Continuations {
     runtime: Weak<Shared>,
     receipts: Arc<Mutex<BTreeSet<Id>>>,
 }
-impl ChildContinuations {
+/// Compatibility alias for [`Continuations`].
+pub type ChildContinuations = Continuations;
+impl Continuations {
     /// The supervising host verifies its child and records delivery with the
     /// observation in one transaction. A replay returns None and creates no
     /// permission. The model never calls this entry.
@@ -510,8 +517,41 @@ impl ChildContinuations {
                 return Err(Error::Admission);
             }
             let receipt = next.admit(control, durability)?;
-            let commit = Commit::Deliver(&self.receipts, receipt.id.clone());
+            let commit = Commit::Deliver(&self.receipts, vec![receipt.id.clone()]);
             Ok((Some(receipt), Some(commit)))
+        })
+    }
+
+    /// Commit a batch of observation controls in one atomic transaction.
+    /// Each entry pairs an observation control with a flag that enables waking.
+    pub fn deliver_batch<R>(
+        &self,
+        prepare: impl FnOnce(&mut Checkpoint) -> Result<(R, Vec<(AdmittedControl, bool)>), Error>,
+    ) -> Result<(R, bool), Error> {
+        let shared = self.runtime.upgrade().ok_or(Error::StaleOwner)?;
+        shared.transaction(|current, next, durability| {
+            let (result, controls) = prepare(next)?;
+            let mut wake_ids = Vec::new();
+            for (control, wake) in controls {
+                if !matches!(control.kind, ControlKind::Observation(_))
+                    || next.controls.iter().any(|c| c.id == control.id)
+                {
+                    return Err(Error::Admission);
+                }
+                let receipt = next.admit(control, durability.clone())?;
+                if wake {
+                    wake_ids.push(receipt.id);
+                }
+            }
+            let woke = !wake_ids.is_empty();
+            let commit = if woke {
+                Some(Commit::Deliver(&self.receipts, wake_ids))
+            } else if next != current {
+                Some(Commit::IfChanged)
+            } else {
+                None
+            };
+            Ok(((result, woke), commit))
         })
     }
 
@@ -553,12 +593,19 @@ impl Owner {
         self.follow_up_pacing = Some(pacing);
     }
 
-    pub fn use_child_continuations(&mut self, children: &ChildContinuations) -> Result<(), Error> {
-        if !children.runtime.ptr_eq(&Arc::downgrade(&self.runtime.0)) {
+    pub fn use_continuations(&mut self, continuations: &Continuations) -> Result<(), Error> {
+        if !continuations
+            .runtime
+            .ptr_eq(&Arc::downgrade(&self.runtime.0))
+        {
             return Err(Error::StaleOwner);
         }
-        self.children = Some(children.clone());
+        self.children = Some(continuations.clone());
         Ok(())
+    }
+
+    pub fn use_child_continuations(&mut self, children: &ChildContinuations) -> Result<(), Error> {
+        self.use_continuations(children)
     }
 
     fn with_child_receipts<T>(

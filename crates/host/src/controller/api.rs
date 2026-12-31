@@ -1,6 +1,8 @@
 //! Construction owns no runtime, performs no I/O and chooses no host policy.
 use super::{
-    catalog, context_operation, dispatch, host,
+    catalog::{self, ToolRegistration},
+    context_operation, dispatch, host,
+    jobs::{JobSupervisor, MANAGE_JOB_NAME},
     lists::{Lists, ToolLists},
     model, pump, skills,
 };
@@ -14,7 +16,7 @@ use sawyer_runtime_interfaces::{
     AbortSignal, ApiProvider, SimpleStreamOptions, StreamOptions, ToolExecutionMode,
 };
 use sawyer_runtime_messages::{AssistantMessage, Message, Model, ThinkingLevel};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 pub type Delay = Arc<dyn Fn(u64) -> BoxFuture<'static, ()> + Send + Sync>;
@@ -36,6 +38,13 @@ pub struct ToolConfiguration {
     pub lists: ToolLists,
     pub mode: ToolExecutionMode,
     pub signal: AbortSignal,
+    /// Foreground wait limit for tools and jobs. `None` disables the timeout.
+    pub job_timeout: Option<Duration>,
+    /// Grace window after sending `AbortSignal` to a timed-out `Sync` tool.
+    pub sync_grace: Duration,
+    /// Session-scoped background job supervisor. When `Some`, `Async` and
+    /// `AlwaysAsync` tools can run in the background and `manage_job` is added.
+    pub jobs: Option<JobSupervisor>,
 }
 pub struct AuthorizationConfiguration {
     pub authorizer: Arc<dyn super::authorization::Authorizer>,
@@ -102,15 +111,34 @@ impl Controller {
             clock,
             delay,
         } = configuration;
-        // A controller with skills reserves the name of their tool, also
-        // when the skills give no tool. The session refuses a list that has
-        // or withholds a tool of that name: the list of the host now, and
-        // each later list of `ToolLists::change`.
-        let reserved = skills.as_ref().map(|_| skills::NAME);
+        // Reserve controller-owned built-in tool names (`open_skill`, `manage_job`).
+        let mut reserved = Vec::new();
+        let mut extras = Vec::new();
+        let has_skills = skills.is_some();
         let (skill_tool, skill_prompt) = skills.and_then(skills::configure).unzip();
-        let taken = reserved.is_some_and(|name| tools.lists.reserve(name).is_err());
-        let lists = Arc::new(Lists::new(tools.lists, reserved, skill_tool));
-        if taken || lists.current().is_none() {
+        if has_skills {
+            reserved.push(skills::NAME);
+        }
+        if let Some(tool) = skill_tool {
+            extras.push(tool);
+        }
+        let background_enabled = tools.jobs.is_some();
+        if let Some(jobs) = &tools.jobs {
+            if jobs.exposes_manage_job() {
+                reserved.push(MANAGE_JOB_NAME);
+                extras.push(
+                    ToolRegistration::new(jobs.manage_job_tool())
+                        .with_execution_mode(ToolExecutionMode::Parallel),
+                );
+            }
+        }
+        for &name in &reserved {
+            if tools.lists.reserve(name).is_err() {
+                return Err(catalog::CatalogError::DuplicateName(name.into()).into());
+            }
+        }
+        let lists = Arc::new(Lists::new(tools.lists, reserved, extras));
+        if lists.current().is_none() {
             return Err(catalog::CatalogError::DuplicateName(skills::NAME.into()).into());
         }
         let model = Arc::new(
@@ -122,7 +150,8 @@ impl Controller {
                 model.truncated_calls,
                 model.classify_failure,
             )?
-            .with_skill_prompt(skill_prompt),
+            .with_skill_prompt(skill_prompt)
+            .with_background_enabled(background_enabled),
         );
         let prompts = context.prompts;
         let context = Arc::new(context_operation::Inputs::new(
@@ -140,6 +169,10 @@ impl Controller {
             verify: authorization.verify,
             signal: tools.signal,
             clock,
+            delay: delay.clone(),
+            job_timeout: tools.job_timeout,
+            sync_grace: tools.sync_grace,
+            jobs: tools.jobs,
             diagnostics: Arc::new(dispatch::Diagnostics::default()),
             families: Default::default(),
         });

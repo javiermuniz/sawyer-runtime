@@ -81,6 +81,8 @@ fn changes_conversation(kind: &EventKind) -> bool {
         | EventKind::BudgetRenewed(_)
         | EventKind::ErasedBudgetRenewal { .. }
         | EventKind::ErasedDismissal(_)
+        | EventKind::JobStarted { .. }
+        | EventKind::JobCompleted { .. }
         | EventKind::Paused
         | EventKind::Finished(_) => false,
     }

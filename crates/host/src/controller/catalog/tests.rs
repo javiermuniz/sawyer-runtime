@@ -103,8 +103,11 @@ fn model_tools_are_reused_only_for_the_same_catalog() {
     });
     assert_eq!(calls, 0);
     let original = cat.clone();
-    cat.insert(tool("extra", &Arc::default()), ToolExecutionMode::Parallel)
-        .unwrap();
+    cat.insert(ToolRegistration::from((
+        tool("extra", &Arc::default()),
+        ToolExecutionMode::Parallel,
+    )))
+    .unwrap();
     cat.with_model_context(None, vec![], |ctx| {
         assert_eq!(ctx.tools.as_ref().unwrap()[2].name, "extra")
     });

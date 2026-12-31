@@ -95,6 +95,13 @@ pub fn observe<'a>(
                     value: value.clone(),
                     code: *code,
                 }),
+                ToolState::Done(ToolOutcome::Backgrounded {
+                    job,
+                    value: old_value,
+                }) if !*error && old_value == value => ToolState::Done(ToolOutcome::Backgrounded {
+                    job: job.clone(),
+                    value: value.clone(),
+                }),
                 _ => ToolState::Done(ToolOutcome::Completed {
                     value: value.clone(),
                     error: *error,
@@ -161,8 +168,11 @@ pub fn observe<'a>(
                 .all(|t| t.paired
                     && matches!(
                         t.state,
-                        ToolState::Done(ToolOutcome::Completed { .. } | ToolOutcome::NotRun { .. })
-                            | ToolState::Suppressed(_)
+                        ToolState::Done(
+                            ToolOutcome::Completed { .. }
+                                | ToolOutcome::Backgrounded { .. }
+                                | ToolOutcome::NotRun { .. }
+                        ) | ToolState::Suppressed(_)
                     )),
             "removed round had unsettled records"
         );

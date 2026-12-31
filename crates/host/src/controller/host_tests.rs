@@ -225,6 +225,10 @@ fn make_host_with_classifier(
         verify: Arc::new(|grant| grant.host == json!("checked")),
         signal: AbortSignal::new(),
         clock: Arc::new(|| 1700000000123),
+        delay: Arc::new(|_| futures::future::ready(()).boxed()),
+        job_timeout: None,
+        sync_grace: std::time::Duration::ZERO,
+        jobs: None,
         diagnostics: Arc::new(dispatch::Diagnostics::default()),
         families: Default::default(),
     });
