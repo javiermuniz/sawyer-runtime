@@ -195,6 +195,7 @@ pub(super) fn run_owned(
             }
             yield event;
         }
+        jobs.clear_deferred();
     });
     (notified, stats)
 }

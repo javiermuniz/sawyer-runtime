@@ -700,6 +700,27 @@ impl JobSupervisor {
         }
     }
 
+    /// Clear all deferred marks when a run stream ends so orphaned or late-committed jobs drain.
+    pub(crate) fn clear_deferred(&self) {
+        let should_notify = {
+            let entries = lock(&self.0.entries);
+            let mut any = false;
+            for job in entries.iter() {
+                let mut inner = lock(&job.inner);
+                if inner.deferred {
+                    inner.deferred = false;
+                    if !inner.reported && inner.outcome.is_some() {
+                        any = true;
+                    }
+                }
+            }
+            any
+        };
+        if should_notify {
+            self.0.notify();
+        }
+    }
+
     /// Register an in-flight synchronous async call so `background_latest()` can detach it.
     pub(crate) fn register_foreground(
         &self,
