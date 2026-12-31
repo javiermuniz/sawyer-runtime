@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 #[serde(rename_all = "camelCase")]
 struct KernelView {
     state: String,
+    registered: bool,
     on_active_branch: bool,
     edits: usize,
     deliveries: usize,
@@ -182,6 +183,7 @@ impl State<JobsDriver> for Projection {
         Ok(Self {
             k: KernelView {
                 state,
+                registered: !cp.jobs.is_empty(),
                 on_active_branch,
                 edits,
                 deliveries,
@@ -200,6 +202,20 @@ impl Driver for JobsDriver {
         switch!(step {
             init => {
                 *self = Self::default();
+            },
+            CompleteBeforeRegister => {
+                let job_id = self.job_id.clone();
+                let receipt = self
+                    .continuations
+                    .deliver(|cp| {
+                        cp.prepare_job_completion(
+                            &job_id,
+                            JobState::Completed { error: false },
+                            Some("early completion".into()),
+                        )
+                    })
+                    .unwrap();
+                assert!(receipt.is_none());
             },
             HandoffQueued => {
                 self.handoff(JobState::Queued);

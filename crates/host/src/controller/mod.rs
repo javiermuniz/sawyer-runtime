@@ -24,6 +24,8 @@ mod catalog;
 mod context_operation;
 mod diagnostics;
 pub use diagnostics::{DiagnosticSnapshot, RunDiagnostics};
+#[cfg(test)]
+mod async_dispatch_trace;
 mod dispatch;
 mod drain;
 mod end;

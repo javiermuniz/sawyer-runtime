@@ -69,6 +69,9 @@ signal_leak HandoffSeversRunAbort
 drop_non_idempotent NonIdempotentSyncTimeoutIsUncertain
 over_capacity CapacityRespected
 double_deliver SingleDelivery
+deliver_before_commit NoLostCompletion
+stuck_deferred NoStuckDeferred
+partial_failure NoLostCompletion
 ASYNC_DISPATCH_CASES
     echo "$model: $((SECONDS-start)) s"
     continue
@@ -338,6 +341,7 @@ jobs jobs_duplicate_delivery counterexampleTest
 jobs jobs_stale_branch counterexampleTest
 jobs jobs_reopen_wakes counterexampleTest
 jobs jobs_consumed_delivers counterexampleTest
+jobs jobs_complete_before_register counterexampleTest
 CASES
 
   if [[ "$model" == jobs ]]; then
@@ -353,6 +357,7 @@ duplicate_delivery AtMostOneDelivery
 stale_branch StaleNeverCompletes
 reopen_wakes ReopenNeverWakes
 consumed_delivers ConsumedSuppressesDelivery
+complete_before_register CompletionRequiresRegistration
 JOBS_CASES
   fi
 

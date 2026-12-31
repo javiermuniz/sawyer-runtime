@@ -932,6 +932,33 @@ impl JobSupervisor {
             .any(|job| job.delivery == JobDelivery::GroupJoin && !lock(&job.inner).reported)
     }
 
+    #[cfg(test)]
+    pub(crate) fn slotted_count(&self) -> usize {
+        *lock(&self.0.running_slots)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deferred_count(&self) -> usize {
+        lock(&self.0.entries)
+            .iter()
+            .filter(|job| {
+                let inner = lock(&job.inner);
+                !inner.reported && inner.deferred
+            })
+            .count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unreported_terminal_count(&self) -> usize {
+        lock(&self.0.entries)
+            .iter()
+            .filter(|job| {
+                let inner = lock(&job.inner);
+                !inner.reported && !inner.consumed && inner.outcome.is_some()
+            })
+            .count()
+    }
+
     pub fn forget_reported(&self) {
         lock(&self.0.entries).retain(|job| !lock(&job.inner).reported);
     }
