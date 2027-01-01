@@ -616,6 +616,17 @@ pub fn is_job_observation(control: &ControlRecord) -> bool {
             .is_some_and(|id| message.id.0.strip_prefix(JOB_MESSAGE_PREFIX) == Some(id))
 }
 
+/// Return true if `message` is a runtime background job observation message.
+pub fn is_job_observation_message(message: &Message) -> bool {
+    message.role == Role::User
+        && message
+            .id
+            .0
+            .strip_prefix(JOB_MESSAGE_PREFIX)
+            .is_some_and(|suffix| !suffix.is_empty())
+        && crate::input::source(message).is_some_and(|source| source.sender == "job")
+}
+
 /// Exhaustive by design: a wildcard arm can hide a new end that means an
 /// effect can exist.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

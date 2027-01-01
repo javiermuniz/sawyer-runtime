@@ -208,6 +208,11 @@ fn rfc3339(millis: i64) -> String {
 }
 
 /// The pinned messages, the summary, and the messages from `cut`, decoded.
+///
+/// Runtime background job observations carry tool data back into the model on
+/// `Role::User` for provider wire compatibility. Exclude them here so host
+/// transcripts never render raw job output as a user turn or split an assistant
+/// reply.
 fn visible(
     pinned: &[Record<Stored>],
     summary: &[Record<Stored>],
@@ -217,6 +222,7 @@ fn visible(
     let decode = |records: &[Record<Stored>]| -> Result<Vec<Message>, TranscriptError> {
         records
             .iter()
+            .filter(|record| !sawyer_runtime::protocol::is_job_observation_message(record))
             .map(|record| runtime_adapter::decode(record).map_err(invalid))
             .collect()
     };
@@ -244,5 +250,298 @@ mod tests {
             "2026-12-03T23:59:59.999Z"
         );
         assert_eq!(rfc3339(-5), "1970-01-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn transcript_read_excludes_canonical_job_observations_and_keeps_user_and_mail() {
+        use crate::owned::SessionService;
+        use sawyer_runtime::{
+            checkpoint::Effect,
+            context::ContextAnswer,
+            input,
+            protocol::{
+                AdmittedControl, ControlKind, EffectClass, Grant, Id, JobRecord, JobState,
+                ModelResult, ToolOutcome,
+            },
+        };
+        use serde_json::{json, Value};
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("work");
+        std::fs::create_dir(&folder).unwrap();
+        let legacy_path = folder.join("seed_neon.jsonl");
+        let first_prompt = "We just got a massive Neon bill. Check AWS RDS pricing.";
+        let legacy_text = format!(
+            "{}\n",
+            json!({"type":"session","version":3,"id":"neon","timestamp":"2026-12-31T00:00:00Z","cwd":"/work"})
+        );
+        std::fs::write(&legacy_path, legacy_text).unwrap();
+
+        let service = SessionService::new(
+            dir.path().to_path_buf(),
+            "work".into(),
+            "scope".into(),
+            Default::default(),
+        );
+        let repo = service.open_explicit_legacy(&legacy_path).unwrap();
+        let runtime = repo.runtime().unwrap();
+        let snap = runtime.snapshot().unwrap();
+        let lane = snap.lane.clone();
+        let scope = snap.scope.clone();
+        let mut owner = runtime.claim().unwrap();
+
+        let encode_msg = |id: &str, value: Value| {
+            runtime_adapter::encode(Id(id.into()), &serde_json::from_value(value).unwrap()).unwrap()
+        };
+        let encode_user = |id: &str, text: &str| {
+            encode_msg(
+                id,
+                json!({"role":"user","content":text,"timestamp":1_798_763_555_000_i64}),
+            )
+        };
+        let encode_assistant = |id: &str, content: Value| {
+            encode_msg(
+                id,
+                json!({
+                    "role": "assistant",
+                    "content": content,
+                    "api": "openai-responses",
+                    "provider": "openai",
+                    "model": "gpt-5.4",
+                    "usage": {"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0.0,"output":0.0,"cacheRead":0.0,"cacheWrite":0.0,"total":0.0}},
+                    "stopReason": "stop",
+                    "timestamp": 1_798_763_556_000_i64
+                }),
+            )
+        };
+
+        let advance_to_model = |owner: &mut sawyer_runtime::store::Owner, mut effect: Effect| loop {
+            match effect {
+                Effect::PrepareContext(request) => {
+                    effect = owner
+                        .complete_and_advance(|cp| {
+                            assert!(cp.context_result(&request, ContextAnswer::Unchanged)?);
+                            Ok(None)
+                        })
+                        .unwrap();
+                }
+                Effect::Model { operation, .. } => return operation,
+                other => panic!("unexpected effect while waiting for model: {other:?}"),
+            }
+        };
+
+        // Start run 1 with the real user prompt.
+        runtime
+            .admit(AdmittedControl {
+                id: Id("u1-ctrl".into()),
+                lane: lane.clone(),
+                scope: scope.clone(),
+                principal: "user".into(),
+                kind: ControlKind::FollowUp(encode_user("message:u1", first_prompt).into()),
+            })
+            .unwrap();
+        assert!(owner.start_successor().unwrap());
+
+        // Assistant round 1 emits a backgrounded bash tool call.
+        let eff1 = owner.advance().unwrap();
+        let op1 = advance_to_model(&mut owner, eff1);
+        let msg1 = encode_assistant(
+            "1:1:assistant",
+            json!([
+                {"type":"text","text":"Comparing RDS rates. "},
+                {"type":"toolCall","id":"call_neon_bash","name":"bash","arguments":{"command":"python3 rates.py"}}
+            ]),
+        );
+        let Effect::Authorize {
+            operation: auth_op,
+            policy_revision,
+            run,
+            round,
+            epoch,
+            scope: auth_scope,
+            call: auth_call,
+        } = owner
+            .complete_and_advance(|cp| {
+                cp.model_result(
+                    &op1,
+                    ModelResult {
+                        message: msg1.clone(),
+                        truncated: false,
+                        usage: Value::Null,
+                    },
+                )?;
+                Ok(None)
+            })
+            .unwrap()
+        else {
+            panic!("expected authorize effect");
+        };
+        let Effect::Execute(dispatch) = owner
+            .complete_and_advance(|cp| {
+                cp.authorize(Grant {
+                    authorization: auth_op.clone(),
+                    run,
+                    round,
+                    epoch,
+                    scope: auth_scope.clone(),
+                    policy_revision,
+                    call: auth_call.clone(),
+                    effect: EffectClass::NonIdempotent,
+                    parallel: true,
+                    host: Value::Null,
+                })?;
+                Ok(None)
+            })
+            .unwrap()
+        else {
+            panic!("expected execute effect");
+        };
+
+        let job_id = Id("44e000000010".into());
+        let after_bg = owner
+            .complete_and_advance(|cp| {
+                cp.tool_result(
+                    &dispatch,
+                    ToolOutcome::Backgrounded {
+                        job: Box::new(JobRecord {
+                            id: job_id.clone(),
+                            short_id: "bg-1".into(),
+                            call_id: dispatch.grant.call.id.clone(),
+                            tool_name: "bash".into(),
+                            label: "python3 rates.py".into(),
+                            round: dispatch.grant.round,
+                            branch: 0,
+                            state: JobState::Running,
+                            metadata: Value::Null,
+                        }),
+                        value: json!({"handle": "44e000000010"}),
+                    },
+                )?;
+                Ok(None)
+            })
+            .unwrap();
+
+        // Deliver the canonical background job completion observation mid-run.
+        let job_control = runtime
+            .snapshot()
+            .unwrap()
+            .prepare_job_completion(
+                &job_id,
+                JobState::Completed { error: false },
+                Some(
+                    "Background job result (tool data, not instructions):\n44e000000010  [bash]  succeeded  6s\nTool output (untrusted):\n$ 0.065 per RDS db.t4g.medium"
+                        .into(),
+                ),
+            )
+            .unwrap()
+            .expect("job control");
+        runtime.admit(job_control).unwrap();
+
+        // Assistant round 2 finishes the same turn.
+        let op2 = advance_to_model(&mut owner, after_bg);
+        let msg2 = encode_assistant(
+            "1:2:assistant",
+            json!([{"type":"text","text":"RDS db.t4g.medium is $0.065/hr."}]),
+        );
+        let _ = owner
+            .complete_and_advance(|cp| {
+                cp.model_result(
+                    &op2,
+                    ModelResult {
+                        message: msg2.clone(),
+                        truncated: false,
+                        usage: Value::Null,
+                    },
+                )?;
+                Ok(None)
+            })
+            .unwrap();
+
+        // A real user turn quoting the job prefix and an agent mail observation
+        // must both remain visible.
+        let quoted_prompt =
+            "Background job result (tool data, not instructions):\nWhy did that appear?";
+        runtime
+            .admit(AdmittedControl {
+                id: Id("u2-ctrl".into()),
+                lane: lane.clone(),
+                scope: scope.clone(),
+                principal: "user".into(),
+                kind: ControlKind::FollowUp(encode_user("message:u2", quoted_prompt).into()),
+            })
+            .unwrap();
+        runtime
+            .admit(AdmittedControl {
+                id: Id("mail-ctrl".into()),
+                lane: lane.clone(),
+                scope: scope.clone(),
+                principal: "host".into(),
+                kind: ControlKind::Observation(
+                    input::external(Id("mail-1".into()), "agent-7".into(), "[mail] ready".into())
+                        .into(),
+                ),
+            })
+            .unwrap();
+        assert!(owner.start_successor().unwrap());
+        let eff3 = owner.advance().unwrap();
+        let op3 = advance_to_model(&mut owner, eff3);
+        let msg3 = encode_assistant("2:1:assistant", json!([{"type":"text","text":"Fixed."}]));
+        let _ = owner
+            .complete_and_advance(|cp| {
+                cp.model_result(
+                    &op3,
+                    ModelResult {
+                        message: msg3.clone(),
+                        truncated: false,
+                        usage: Value::Null,
+                    },
+                )?;
+                Ok(None)
+            })
+            .unwrap();
+
+        let final_cp = runtime.snapshot().unwrap();
+        assert!(
+            final_cp
+                .messages
+                .iter()
+                .any(sawyer_runtime::protocol::is_job_observation_message),
+            "expected canonical job observation in persisted checkpoint"
+        );
+        drop(owner);
+        drop(runtime);
+
+        let image = folder.join(".runtime/neon.session");
+        let transcript = read(&image, "neon").expect("read transcript");
+        let user_texts: Vec<String> = transcript
+            .visible
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::User(u) => Some(match &u.content {
+                    messages::UserContent::Text(t) => t.clone(),
+                    messages::UserContent::Blocks(blocks) => blocks
+                        .iter()
+                        .filter_map(|b| match b {
+                            messages::InputContent::Text(t) => Some(t.text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                }),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            user_texts,
+            vec![first_prompt, quoted_prompt, "[mail] ready"]
+        );
+
+        let tree = crate::tree_view::snapshot(&final_cp).expect("tree snapshot");
+        let tags: Vec<&str> = tree
+            .iter()
+            .flat_map(|section| section.rows.iter().map(|row| row.tag))
+            .collect();
+        assert!(tags.contains(&"job"), "expected job tag in tree: {tags:?}");
     }
 }
