@@ -109,6 +109,17 @@ fn record_label(entry: &SessionEntry) -> (&'static str, String) {
 }
 
 fn message_label(message: &Message) -> (&'static str, String) {
+    if sawyer_runtime::protocol::is_job_observation_message(message) {
+        let text = message
+            .content
+            .iter()
+            .filter_map(|part| match part {
+                Content::Text(s) => Some(s.chars()),
+                _ => None,
+            })
+            .flatten();
+        return ("job", preview(text, true));
+    }
     match message.role {
         Role::Tool => ("tool", String::new()),
         Role::User => (
